@@ -128,9 +128,9 @@ jobs:
               echo '### 探针 A 产物检查'
               echo '```text'
               echo '--- vtool -show (实际 minOS) ---'
-              vtool -show probe-build/probe103 2>&1 | head -14
+              vtool -show probe-build/probe103 2>&1 | head -14 || true
               echo '--- otool -L 关键依赖 ---'
-              otool -L probe-build/probe103 | grep -E 'swift|UIKit|AVFoundation|AVKit' | head -10
+              otool -L probe-build/probe103 2>/dev/null | grep -E 'swift|UIKit|AVFoundation|AVKit' | head -10 || true
               echo '```'
             } | tee -a "$SUM"
           fi
@@ -184,7 +184,7 @@ jobs:
           OBJC
 
           rc_objc=1
-          if xcrun -sdk iphoneos clang -fobjc-arc -miphoneos-version-min=10.3 -framework UIKit -framework AVKit -framework Foundation -lobjc probe-build/probe.m -o probe-build/probe_objc > probe-build/objc103.log 2>&1; then
+          if xcrun -sdk iphoneos clang -fobjc-arc -miphoneos-version-min=10.3 -framework UIKit -framework AVKit -framework AVFoundation -framework Foundation probe-build/probe.m -o probe-build/probe_objc > probe-build/objc103.log 2>&1; then
             rc_objc=0
           fi
           {
@@ -196,7 +196,7 @@ jobs:
               echo "- 结果：**编译失败** (exit ${rc_objc})"
             fi
             echo '```text'
-            grep -E 'error|warning' probe-build/objc103.log | head -10 || echo '(无警告/错误行)'
+            grep -E 'error|warning|Undefined|ld:' probe-build/objc103.log | head -10 || echo '(无警告/错误行)'
             echo '```'
           } | tee -a "$SUM"
 
@@ -204,7 +204,7 @@ jobs:
             {
               echo '### 探针 C 产物检查'
               echo '```text'
-              vtool -show probe-build/probe_objc 2>&1 | head -14
+              vtool -show probe-build/probe_objc 2>&1 | head -14 || true
               echo '```'
             } | tee -a "$SUM"
           fi
@@ -225,23 +225,23 @@ jobs:
               return UICollectionViewFlowLayout()
           }
           SWIFT
-          bad_rc=1; good_rc=1
-          xcrun -sdk iphoneos swiftc -target arm64-apple-ios10.3 -sdk "$SDK_PATH" -c probe-build/bad.swift -o probe-build/bad.o > probe-build/bad.log 2>&1 || bad_rc=0
-          xcrun -sdk iphoneos swiftc -target arm64-apple-ios10.3 -sdk "$SDK_PATH" -c probe-build/guarded.swift -o probe-build/good.o > probe-build/good.log 2>&1 || good_rc=0
-          # bad 预期失败(报错)，good 预期成功
+          bad_ok=1; good_ok=1
+          if xcrun -sdk iphoneos swiftc -target arm64-apple-ios10.3 -sdk "$SDK_PATH" -c probe-build/bad.swift -o probe-build/bad.o > probe-build/bad.log 2>&1; then bad_ok=0; fi
+          if xcrun -sdk iphoneos swiftc -target arm64-apple-ios10.3 -sdk "$SDK_PATH" -c probe-build/guarded.swift -o probe-build/good.o > probe-build/good.log 2>&1; then good_ok=0; fi
+          # bad 预期编译失败（availability 报错），good 预期编译成功
           {
             echo
             echo '## 探针 D：Swift availability 守卫检查'
-            if [ "$bad_rc" -eq 1 ]; then
+            if [ "$bad_ok" -eq 1 ]; then
               echo '- iOS 13+ API 无守卫：**被拒绝** ✅（编译器会拦截误用新 API）'
             else
               echo '- iOS 13+ API 无守卫：**未被拦截** ❌（需要额外可用性检查手段）'
             fi
-            if [ "$good_rc" -eq 0 ]; then
+            if [ "$good_ok" -eq 0 ]; then
               echo '- `#available` 守卫版本：**编译通过** ✅'
             else
               echo '- `#available` 守卫版本：**编译失败** ❌'
-              echo '```text'; grep -E 'error' probe-build/good.log | head -5; echo '```'
+              echo '```text'; grep -E 'error' probe-build/good.log | head -5 || true; echo '```'
             fi
             echo '```text'
             grep -E 'is only available|error' probe-build/bad.log | head -5 || echo '(无错误行)'
