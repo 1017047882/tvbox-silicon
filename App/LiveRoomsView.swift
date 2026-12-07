@@ -7,8 +7,11 @@ import TVCore
 struct LivePlatformView: View {
     let platform: LivePlatform
     var initialQuery = ""
+    @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var areas: [LiveArea] = []
+    @State private var areaGroups: [LiveAreaGroup] = []
+    @State private var selectedGroup: LiveAreaGroup?
     @State private var area: LiveArea?
     @State private var rooms: [LiveRoom] = []
     @State private var page = 0
@@ -16,9 +19,28 @@ struct LivePlatformView: View {
     @State private var loader: Task<Void, Never>?
     @State private var error: String?
     @State private var query = ""
-    /// Read again on appearing: Douyin becomes searchable once signed in.
-    @State private var searchable = true
+    /// Read again on appearing: Douyin becomes searchable once signed in. It starts as the platform is: iOS 26 leaves
+    /// the search field's magnifying glass on the page, and on every page after it, when a field goes as its page opens (#893).
+    @State private var searchable: Bool
+    /// The plugin said it shows nothing until the viewer signs in (Kuaishou, Xiaohongshu).
+    @State private var needsSignIn = false
+    #if !os(tvOS)
+    @State private var signInFlow: LivePluginLoginFlow?
+    @State private var signingIn = false
+    #endif
+    @State private var qrPlan: LivePluginQRPlan?
+    @State private var qrSignIn = false
+    /// The home page of a plugin platform, while its "Recommended" area is selected.
+    @State private var feed: LivePluginCatalog.HomeFeed?
+    @State private var deviceCode = false
+    @State private var deviceSignIn = false
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    init(platform: LivePlatform, initialQuery: String = "") {
+        self.platform = platform
+        self.initialQuery = initialQuery
+        _searchable = State(initialValue: platform.searchable)
+    }
 
     var body: some View {
         WithPerceptionTracking {
@@ -42,68 +64,205 @@ struct LivePlatformView: View {
             if areas.isEmpty { reload() }
         }
         .onDisappear { loader?.cancel(); loader = nil }
+<<<<<<< HEAD
 
+=======
+        #if !os(tvOS)
+        .sheet(isPresented: $signingIn) {
+            if let plugin = platform.plugin.flatMap(LivePlugins.shared.installed), let signInFlow { LivePluginWebSignIn(plugin: plugin, flow: signInFlow) }
+        }
+        .sheet(isPresented: $qrSignIn) {
+            if let plugin = platform.plugin.flatMap(LivePlugins.shared.installed), let qrPlan {
+                LivePluginQRPage(plugin: plugin, plan: qrPlan, useWebPage: signInFlow == nil ? nil : { signingIn = true })
+            }
+        }
+        .sheet(isPresented: $deviceSignIn) {
+            if let plugin = platform.plugin.flatMap(LivePlugins.shared.installed) { LivePluginDevicePage(plugin: plugin) }
+        }
+        #else
+        .navigationDestination(isPresented: $deviceSignIn) {
+            if let plugin = platform.plugin.flatMap(LivePlugins.shared.installed) { LivePluginDevicePage(plugin: plugin) }
+        }
+        // A page, not a sheet: sheets over a pushed page hang on tvOS 27.
+        .navigationDestination(isPresented: $qrSignIn) {
+            if let plugin = platform.plugin.flatMap(LivePlugins.shared.installed), let qrPlan { LivePluginQRPage(plugin: plugin, plan: qrPlan) }
+        }
+        #endif
+        // Signed in (here or in Settings): show the rooms.
+        .onReceive(NotificationCenter.default.publisher(for: LivePluginAccounts.changed).receive(on: RunLoop.main)) { note in
+            if needsSignIn, note.object as? String == platform.plugin { reload() }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
     }
 
+    private var areaPinScope: String { PinnedTabs.scope(kind: "livePlatform", owner: platform.id) }
     @ViewBuilder private var browse: some View {
         if platform.account == "douyin" && !searchable { DouyinSignInBanner() }
-        if areas.count > 1 {
-            ChipRow {
+        if areaGroups.count > 1 {
+            ChipRow(scrollTo: selectedGroup?.id) {
+                // Lazy: a platform can list hundreds of categories, and hundreds of glass chips made at once in one
+                // glass container stuttered as the row scrolled (#3587). Only the chips in view are made.
                 GlassGroup(spacing: 8) {
+<<<<<<< HEAD
                     HStack(spacing: 8) {
                         ForEach(areas) { value in
                             WithPerceptionTracking {
                             Chip(title: value.name, selected: area == value) { select(value) }
 
                             }
+=======
+                    LazyHStack(spacing: 8) {
+                        ForEach(store.pinnedTabs.arrange(areaGroups, scope: areaPinScope, id: \.id)) { group in
+                            let pinned = store.pinnedTabs.contains(scope: areaPinScope, id: group.id)
+                            Chip(title: group.name, selected: selectedGroup?.id == group.id, symbol: pinned ? "pin.fill" : nil) { select(group) }
+                                .id(group.id)
+                                .pinTabMenu(pinned: pinned) {
+                                    store.pinnedTabs.toggle(scope: areaPinScope, id: group.id)
+                                    if !pinned { select(group) }
+                                }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                         }
                     }
                 }.padding(.vertical, 4)
             }
-        } else if areas.isEmpty && loader != nil { ChipSkeletonRow() }
-        if let error {
-            ErrorStateCard(title: L10n.text("Unable to Load Channels"), message: L10n.text("Try again, or choose another source to keep watching."),
-                           details: error, retry: { reload() }, goBack: { dismiss() }, busy: loader != nil)
-                .padding(.vertical, 24).tvFocusSection()
+        } else if areaGroups.isEmpty && loader != nil {
+            ChipSkeletonRow()
         }
-        LiveRoomGrid(rooms: rooms) { room in if room.id == rooms.last?.id { more() } }
+        if let selectedGroup, selectedGroup.isHierarchical, selectedGroup.areas.count > 1 {
+            // Second-level areas pin within their own group, never across the platform's other groups.
+            let subPinScope = areaPinScope + "|" + selectedGroup.id
+            ChipRow(scrollTo: area?.id) {
+                GlassGroup(spacing: 8) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(store.pinnedTabs.arrange(selectedGroup.areas, scope: subPinScope, id: \.id)) { value in
+                            let pinned = store.pinnedTabs.contains(scope: subPinScope, id: value.id)
+                            Chip(title: value.name, selected: area == value, symbol: pinned ? "pin.fill" : nil) { select(value) }
+                                .id(value.id)
+                                .pinTabMenu(pinned: pinned) {
+                                    store.pinnedTabs.toggle(scope: subPinScope, id: value.id)
+                                    if !pinned { select(value) }
+                                }
+                        }
+                    }
+                }.padding(.vertical, 4)
+            }
+        }
+        if let error {
+            #if !os(tvOS)
+            if needsSignIn, signInFlow != nil || qrPlan != nil || deviceCode {
+                // The Mac has no camera app to hand: the code first. A phone can't scan its own screen: the page first.
+                EmptyPage(symbol: "person.crop.circle.badge.exclamationmark", title: L10n.text("Sign In to %@", platform.name),
+                          message: L10n.text("%@ shows its live rooms once you sign in. The sign-in stays on this device.", platform.name),
+                          action: L10n.text("Sign In"), actionSymbol: "person.crop.circle", perform: {
+                              if deviceCode { deviceSignIn = true; return }
+                              #if os(macOS)
+                              if qrPlan != nil { qrSignIn = true } else { signingIn = true }
+                              #else
+                              if signInFlow != nil { signingIn = true } else { qrSignIn = true }
+                              #endif
+                          }) { EmptyView() }
+                    .padding(.vertical, 24)
+            } else {
+                failure(error)
+            }
+            #else
+            if needsSignIn, qrPlan != nil || deviceCode {
+                EmptyPage(symbol: "person.crop.circle.badge.exclamationmark", title: L10n.text("Sign In to %@", platform.name),
+                          message: L10n.text("%@ shows its live rooms once you sign in. The sign-in stays on this device.", platform.name),
+                          action: deviceCode ? L10n.text("Sign In") : L10n.text("Sign In by QR Code"), actionSymbol: "qrcode",
+                          perform: { if deviceCode { deviceSignIn = true } else { qrSignIn = true } }) { EmptyView() }
+                    .padding(.vertical, 24).tvFocusSection()
+            } else {
+                failure(error)
+            }
+            #endif
+        }
+        if let feed, let area, LiveCatalog.isHome(area), feed.sections.count > 1 || !feed.banners.isEmpty {
+            LiveHomeFeedView(feed: feed, areas: areas) { select($0) }
+        } else {
+            LiveRoomGrid(rooms: rooms) { room in if room.id == rooms.last?.id { more() } }
+        }
         if loader != nil && rooms.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 60) }
         if loader == nil && error == nil && page > 0 && rooms.isEmpty {
+<<<<<<< HEAD
             TVEmptyState(L10n.text("No Live Rooms"), systemImage: "dot.radiowaves.left.and.right")
                 .frame(maxWidth: .infinity)
+=======
+            EmptyResults(symbol: "dot.radiowaves.left.and.right", title: L10n.text("No Live Rooms"))
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
+    }
+
+    private func failure(_ error: String) -> some View {
+        let shown = ErrorPresentation.summarize(error, fallback: L10n.text("Try again, or choose another source to keep watching."))
+        return ErrorState(title: L10n.text("Unable to Load Channels"), message: shown.message,
+                   details: shown.details, retry: { reload() }, goBack: { dismiss() }, busy: loader != nil)
+            .padding(.vertical, 24).tvFocusSection()
+    }
+
+    /// Shows `error`, and whether signing in to the plugin's platform would help.
+    private func show(_ error: Error) async {
+        let code = (error as? LivePluginError)?.code
+        needsSignIn = platform.plugin != nil && (code == "AUTH_REQUIRED" || code == "AUTH_EXPIRED")
+        #if !os(tvOS)
+        if needsSignIn, signInFlow == nil, let id = platform.plugin { signInFlow = await LivePlugins.shared.loginFlow(id) }
+        #endif
+        if needsSignIn, qrPlan == nil, let id = platform.plugin { qrPlan = await LivePlugins.shared.qrLogin(id) }
+        if needsSignIn, !deviceCode, let id = platform.plugin { deviceCode = await LivePlugins.shared.signsInByDeviceCode(id) }
+        self.error = ErrorPresentation.reason(for: error)
     }
 
     private func reload() {
         loader?.cancel()
-        areas = []; rooms = []; page = 0; exhausted = false; error = nil
+        areas = []; areaGroups = []; selectedGroup = nil; rooms = []; page = 0; exhausted = false; error = nil; needsSignIn = false; feed = nil
         loader = Task {
             do {
-                let found = try await LiveCatalog.areas(platform)
+                let found = try await LiveCatalog.areaGroups(platform)
                 guard !Task.isCancelled else { return }
-                areas = found
-                var chosen = found.first
+                areaGroups = found
+                areas = found.flatMap(\.areas)
+                // Pinned groups come first; so do a group's pinned areas.
+                var group = store.pinnedTabs.firstPinned(found, scope: areaPinScope, id: \.id) ?? found.first
+                var chosen = group.flatMap { store.pinnedTabs.firstPinned($0.areas, scope: areaPinScope + "|" + $0.id, id: \.id) ?? $0.areas.first }
                 #if DEBUG
                 // `-qaLiveArea <name>` opens that area, for screenshots.
-                if let name = UserDefaults.standard.string(forKey: "qaLiveArea"), let match = found.first(where: { $0.name == name }) { chosen = match }
+                if let name = UserDefaults.standard.string(forKey: "qaLiveArea"), let match = areas.first(where: { $0.name == name }) {
+                    chosen = match
+                    group = found.first(where: { $0.areas.contains(match) })
+                }
                 #endif
+                selectedGroup = group
                 area = chosen
                 loader = nil
                 more()
             } catch {
                 guard !Task.isCancelled else { return }
                 Diagnostics.shared.failure("live", "\(platform.id) areas", error)
-                self.error = error.localizedDescription; loader = nil
+                await show(error); loader = nil
             }
         }
     }
 
+    private func select(_ group: LiveAreaGroup) {
+        guard group.id != selectedGroup?.id, let first = defaultArea(in: group) else { return }
+        selectedGroup = group
+        selectArea(first)
+    }
+
     private func select(_ value: LiveArea) {
         guard value != area else { return }
+        if let group = areaGroups.first(where: { $0.areas.contains(value) }) { selectedGroup = group }
+        selectArea(value)
+    }
+
+    private func selectArea(_ value: LiveArea) {
         loader?.cancel(); loader = nil
-        area = value; rooms = []; page = 0; exhausted = false; error = nil
+        area = value; rooms = []; page = 0; exhausted = false; error = nil; feed = nil
         more()
+    }
+
+    private func defaultArea(in group: LiveAreaGroup) -> LiveArea? {
+        group.areas.first { ["全部", "all", "全部直播"].contains($0.name.lowercased()) } ?? group.areas.first
     }
 
     /// The next page of the selected area.
@@ -112,7 +271,17 @@ struct LivePlatformView: View {
         let next = page + 1
         loader = Task {
             do {
-                let found = try await LiveCatalog.rooms(platform, area: area, page: next)
+                var found: [LiveRoom]
+                if LiveCatalog.isHome(area) {
+                    // One page: the feed's sections, also flattened for when it has a single one.
+                    let home = next == 1 ? try await LiveCatalog.homeFeed(platform) : LivePluginCatalog.HomeFeed()
+                    guard !Task.isCancelled else { return }
+                    if next == 1 { feed = home }
+                    var seen = Set<String>()
+                    found = home.sections.flatMap(\.rooms).filter { seen.insert($0.id).inserted }
+                } else {
+                    found = try await LiveCatalog.rooms(platform, area: area, page: next)
+                }
                 guard !Task.isCancelled else { return }
                 var seen = Set(rooms.map(\.id))
                 let fresh = found.filter { seen.insert($0.id).inserted }
@@ -122,10 +291,96 @@ struct LivePlatformView: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 Diagnostics.shared.failure("live", "\(platform.id) rooms page=\(next)", error)
-                if rooms.isEmpty { self.error = error.localizedDescription } else { exhausted = true }
+                if rooms.isEmpty { await show(error) } else { exhausted = true }
             }
             loader = nil
         }
+    }
+}
+
+/// A plugin platform's home page: its banners in a row that scrolls sideways, then each section under its
+/// title. A section whose category is among the platform's areas opens it from the title.
+private struct LiveHomeFeedView: View {
+    let feed: LivePluginCatalog.HomeFeed
+    let areas: [LiveArea]
+    let open: (LiveArea) -> Void
+
+    var body: some View {
+        if !feed.banners.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: Layout.cardSpacing) {
+                    ForEach(feed.banners) { banner in LiveBannerCard(banner: banner) }
+                }
+                .padding(.vertical, Self.bleed)
+            }
+            .scrollClipDisabled()
+            .tvFocusSection()
+        }
+        ForEach(feed.sections) { section in
+            let target = section.more.flatMap { more in areas.first { $0.id == more.id } }
+            VStack(alignment: .leading, spacing: 14) {
+                SectionHeader(title: section.title, action: target.map { area in { open(area) } })
+                // The category has the rest: two rows' worth here.
+                LiveRoomGrid(rooms: target == nil ? section.rooms : Array(section.rooms.prefix(Self.preview)))
+            }
+            .tvFocusSection()
+        }
+    }
+
+    private static var bleed: CGFloat {
+        #if os(tvOS)
+        24
+        #else
+        4
+        #endif
+    }
+    private static var preview: Int {
+        #if os(tvOS)
+        8
+        #else
+        8
+        #endif
+    }
+}
+
+/// One banner of a platform's home page: its picture, wide, with the title over its foot. Opens the room.
+private struct LiveBannerCard: View {
+    @Environment(Store.self) private var store
+    let banner: LivePluginCatalog.HomeFeed.Banner
+    /// Set once the banner's own picture has loaded; until then, and when it never does, the room's cover shows.
+    @State private var loaded: CGFloat?
+
+    var body: some View {
+        Button { if let room = banner.room { store.playing = room.channel } } label: {
+            Color.clear.aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .overlay { PosterImage(url: banner.room?.cover, headers: [:]) }
+                .overlay { PosterImage(url: banner.image, headers: [:], aspect: $loaded).opacity(loaded == nil ? 0 : 1) }
+                .overlay(alignment: .bottomLeading) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(banner.title.isEmpty ? banner.room?.title ?? "" : banner.title).font(.headline).lineLimit(1)
+                        let caption = banner.subtitle.isEmpty ? banner.room?.host ?? "" : banner.subtitle
+                        if !caption.isEmpty { Text(caption).font(.caption).opacity(0.8).lineLimit(1) }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom))
+                }
+                .posterClip(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .frame(width: Self.width)
+        }
+        .cardButton()
+        .accessibilityLabel(banner.title)
+    }
+
+    private static var width: CGFloat {
+        #if os(tvOS)
+        760
+        #elseif os(macOS)
+        440
+        #else
+        300
+        #endif
     }
 }
 
@@ -141,17 +396,29 @@ private struct LiveRoomSearch: View {
         WithPerceptionTracking {
         Group {
             if let error {
+<<<<<<< HEAD
                 TVEmptyState(L10n.text("Search Failed"), systemImage: "exclamationmark.magnifyingglass", description: Text(error))
                     .frame(maxWidth: .infinity)
             } else if rooms.isEmpty {
                 if searching { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 60) }
                 else { TVEmptyState.search(text: query).frame(maxWidth: .infinity) }
+=======
+                let shown = ErrorPresentation.summarize(error, fallback: L10n.text("Check your network connection and try again."))
+                ErrorState(title: L10n.text("Search Failed"), message: shown.message,
+                           details: shown.details, symbol: "exclamationmark.magnifyingglass")
+                    .padding(.vertical, 24)
+            } else if rooms.isEmpty {
+                if searching { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 60) }
+                else { EmptyResults.search(query) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             } else {
                 LiveRoomGrid(rooms: rooms)
             }
         }
         .task(id: query) {
-            searching = true; error = nil
+            // The view is reused as query changes; drop the last keyword's rooms so they don't show as this
+            // keyword's while the new search is debounced and in flight (as LiveSearchResults does below).
+            searching = true; error = nil; rooms = []
             // Wait for the typing to pause.
             try? await tvSleep(for: .milliseconds(450))
             guard !Task.isCancelled else { return }
@@ -160,7 +427,7 @@ private struct LiveRoomSearch: View {
             catch {
                 guard !Task.isCancelled else { return }
                 Diagnostics.shared.failure("live", "\(platform.id) search", error)
-                self.error = error.localizedDescription; rooms = []
+                self.error = ErrorPresentation.reason(for: error); rooms = []
             }
             if !Task.isCancelled { searching = false }
         }
@@ -197,6 +464,7 @@ struct LiveRoomGrid: View {
 struct LiveSearchResults: View {
     let query: String
     let sources: [LiveSource]
+    @Environment(Store.self) private var store
     @State private var found: [LivePlatform: [LiveRoom]] = [:]
     @State private var failures: [LivePlatform: String] = [:]
     @State private var playlists: [String: [Channel]] = [:]
@@ -223,12 +491,16 @@ struct LiveSearchResults: View {
                 VStack(alignment: .leading, spacing: Layout.headerSpacing) {
                     SectionHeader(title: L10n.text("Live Channels"))
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: Layout.cardMin), spacing: 12)], spacing: 12) {
-                        ForEach(channels.prefix(60)) { ChannelCard(channel: $0) }
+                        ForEach(channels.prefix(60)) { ChannelCard(channel: $0, play: watch) }
                     }
                 }
             }
             if finished && channels.isEmpty && platforms.allSatisfy({ found[$0]?.isEmpty != false }) {
+<<<<<<< HEAD
                 TVEmptyState.search(text: query).frame(maxWidth: .infinity)
+=======
+                EmptyResults.search(query)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             }
         }
         .task(id: query) {
@@ -263,6 +535,12 @@ struct LiveSearchResults: View {
         }
 
         }
+    }
+
+    /// Plays a channel found here with the rest of its playlist to switch through in the player (#1172).
+    private func watch(_ channel: Channel) {
+        let lists = playlistSources.map { (title: $0.name, channels: playlists[$0.id] ?? []) }
+        if let lineup = LiveLineup.first(holding: channel, in: lists) { store.watch(channel, in: lineup) } else { store.playing = channel }
     }
 
     private func section(_ platform: LivePlatform) -> some View {
@@ -409,11 +687,17 @@ struct LivePlatformCard: View {
         WithPerceptionTracking {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         Color.clear.aspectRatio(16.0 / 9.0, contentMode: .fit)
+<<<<<<< HEAD
             .background {
                 WithPerceptionTracking {
  backdrop
                 }
             }
+=======
+            // A cover fills the card and runs past it (some are portrait); clipping hides that but still lets it
+            // take clicks, so on the Mac the card above a portrait cover didn't open.
+            .background { backdrop.allowsHitTesting(false) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             // Shade under the caption so white text reads on any cover.
             .overlay {
                 WithPerceptionTracking {
@@ -431,11 +715,16 @@ struct LivePlatformCard: View {
                 }
             }
             .clipShape(shape)
+<<<<<<< HEAD
             .overlay {
                 WithPerceptionTracking {
  shape.strokeBorder(.white.opacity(focused ? 0.95 : 0.1), lineWidth: focused ? 4 : 1)
                 }
             }
+=======
+            .contentShape(shape)
+            .overlay { shape.strokeBorder(.white.opacity(focused ? 0.95 : 0.1), lineWidth: focused ? 4 : 1) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             .animation(.easeOut(duration: 0.3), value: room)
             .onAppear { LivePreviews.shared.load(platform) }
             .accessibilityElement(children: .ignore)
@@ -481,7 +770,7 @@ struct LivePlatformCard: View {
                             .labelStyle(.titleAndIcon).lineLimit(1).layoutPriority(1)
                     }
                 } else {
-                    Text(L10n.text("Built-in"))
+                    Text(platform.plugin != nil ? L10n.text("Plugin") : L10n.text("Recommended"))
                 }
             }
             .font(detailFont).foregroundStyle(.white.opacity(0.8))
@@ -499,7 +788,7 @@ struct LivePlatformCard: View {
     }
 }
 
-/// A built-in platform's icon: Bilibili's own mark; the others as their initial on the platform's colour.
+/// A live platform's icon: Bilibili's own mark, a plugin's own icon, the others as their initial on the platform's colour.
 struct LivePlatformMark: View {
     let platform: LivePlatform
     var size: CGFloat = 44
@@ -510,6 +799,7 @@ struct LivePlatformMark: View {
         let size = size >= 44 ? max(size, 56) : size
         #endif
         if platform.mark == "bilibili" { BilibiliMark(size: size) }
+        else if platform.plugin != nil { PluginIconView(file: platform.icon, fallback: platform.name, size: size) }
         // A split glyph has cyan and red offsets, like Douyin's.
         else { tile(platform.glyph, platform.color, size: size, split: platform.split) }
 

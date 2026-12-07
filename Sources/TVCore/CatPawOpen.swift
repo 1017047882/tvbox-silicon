@@ -12,6 +12,8 @@ public enum CatPawOpen {
         if path.hasSuffix(".js.md5") {
             let checksum = String(decoding: data.prefix(64), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             guard checksum.count == 32, checksum.allSatisfy(\.isHexDigit) else { return nil }
+            // The bundle this checksum names: a stored copy of an older one is downloaded again (#3455).
+            DeclaredChecksums.shared.declare(checksum, for: url.deletingPathExtension())
             return url.deletingPathExtension()
         }
         if path.hasSuffix(".js"), data.range(of: Data("catServerFactory".utf8)) != nil { return url }
@@ -37,14 +39,55 @@ public enum CatPawOpen {
 
     /// A bundle's media proxy address as a cloud stream, when it answers the bytes asked for. HEVC that an MP4 tags
     /// `hev1` then shows its picture instead of playing sound only (`CloudStreams.playableSampleEntries`).
+    /// A proxy whose drive refuses the link (an expired one, most often) makes the bundle forget its links (`forgetLinks`).
     public static func proxiedMedia(_ url: URL, headers: [String: String]) async -> CloudStreams.Source? {
-        guard isMediaProxy(url), let probe = try? await RangeConnection.open(url, headers: headers, from: 0, through: 1,
-                                                                            configuration: RangeConnection.configuration, counter: CloudCounter()) else { return nil }
+        guard isMediaProxy(url) else { return nil }
+        let probe: RangeConnection
+        do { probe = try await RangeConnection.open(url, headers: headers, from: 0, through: 1, configuration: RangeConnection.configuration, counter: CloudCounter()) }
+        catch {
+            if case .http(let status)? = error as? TVError, refusals.contains(status) { await forgetLinks(behind: url) }
+            return nil
+        }
         probe.close()
         guard probe.last == 1, probe.length > 0 else { return nil }
         return CloudStreams.Source(url: url, headers: headers, length: Int(probe.length), name: url.lastPathComponent)
     }
 
+<<<<<<< HEAD
+=======
+    /// A drive's answers to a link it no longer serves.
+    static let refusals: Set<Int> = [401, 403, 404, 410]
+    /// How long a bundle runs before the drive links it kept may have expired. Baidu's last about 8 hours; a bundle
+    /// younger than this isn't started again, so a drive refusing a fresh link (a deleted file, too many connections)
+    /// doesn't restart it each time.
+    static let staleLinksAfter: TimeInterval = 30 * 60
+
+    /// Starts the bundle behind `url` again when its drive refused the link the bundle gave. The 9280.kstore.vip bundle
+    /// (玩偶, 虎斑, 多多…) keeps the link of each file it played for as long as it runs, without an expiry, so once Baidu's
+    /// expired (`31360 expire time out error`) every play of that file answered the dead link at once, and Continue
+    /// Watching couldn't open the episode again until the app quit (#2135). Started again, the bundle forgets them: the
+    /// episode's next open gets a fresh link.
+    static func forgetLinks(behind url: URL) async {
+        #if os(macOS)
+        let restarted = await LocalJarHost.shared.restartCatPawOpen(behind: url, olderThan: staleLinksAfter)
+        #elseif os(iOS) || os(tvOS)
+        let restarted = await EmbeddedNodeHost.shared.restart(behind: url, olderThan: staleLinksAfter)
+        #else
+        let restarted = false
+        #endif
+        if restarted { Diagnostics.shared.record(.warning, "player", "catpaw drive refused the bundle's link; bundle started again to forget its saved links") }
+    }
+
+    /// A drive link in place of an expired one, for a stream the app fetches itself (`directMedia`). The bundle's proxy
+    /// address carries the link it gave, so asking again gives the same one: when that is refused, the bundle starts
+    /// again (`forgetLinks`) and the episode's next open gets a fresh link.
+    public static func renewedDirectMedia(_ proxied: CloudStreams.Source) async -> CloudStreams.Source? {
+        if let direct = await directMedia(proxied) { return direct }
+        await forgetLinks(behind: proxied.url)
+        return nil
+    }
+
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// The drive file behind a bundle's media proxy, for the app to fetch itself: then Node only signs in and resolves
     /// the link, and the bytes of a 4K file never pass through it. Relaying them through the bundle filled the heap of
     /// the phone's Node until it stopped (#530). Nil when the proxy doesn't reveal its link, or the link doesn't answer
@@ -77,7 +120,11 @@ public enum CatPawOpen {
         async let direct = head(link, headers: headers, session: session)
         async let relayed = head(proxied.url, headers: proxied.headers, session: session)
         guard let direct = await direct, let relayed = await relayed, direct.length == proxied.length, direct.bytes == relayed.bytes else {
+<<<<<<< HEAD
             Diagnostics.shared.record(.info, "player", "catpaw link host=\(link.host ?? "-") differs from its proxy; streaming through the bundle")
+=======
+            Diagnostics.shared.record(.info, "player", "catpaw link host=\(link.host() ?? "-") differs from its proxy; streaming through the bundle")
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             return nil
         }
         return CloudStreams.Source(url: link, headers: headers, length: direct.length, name: proxied.name)
@@ -90,8 +137,13 @@ public enum CatPawOpen {
         request.setValue("bytes=0-15", forHTTPHeaderField: "Range")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         guard let (data, response) = try? await session.data(for: request), let http = response as? HTTPURLResponse, http.statusCode == 206,
+<<<<<<< HEAD
               let range = http.value(forHTTPHeaderField: "Content-Range")?.tvFirstMatch(#"^bytes 0-(\d+)/(\d+)$"#),
               let length = Int(range[2]), length > 0, !data.isEmpty else { return nil }
+=======
+              let range = http.value(forHTTPHeaderField: "Content-Range")?.firstMatch(of: /^bytes 0-(\d+)\/(\d+)$/),
+              let length = Int(range.2), length > 0, !data.isEmpty else { return nil }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         return (data.prefix(16), length)
     }
 
@@ -149,11 +201,19 @@ public struct CatPawSignIn: Sendable {
 
     /// The sign-in a bundle's error asks for, or nil. Only messages that send the viewer to the config center count
     /// ("请先去配置中心登录百度网盘"), or that ask for the drive's cookie again (the catpaw.douer.me bundle's "夸克登录状态失效，
+<<<<<<< HEAD
     /// 请重新配置 Cookie", #651), not a drive's other failures ("百度网盘分享已失效").
     public static func provider(for message: String) -> String? {
         if message.range(of: "UC TV Token", options: .caseInsensitive) != nil { return "ucToken" }
         guard message.contains("配置中心")
                 || message.range(of: #"配置\s*\S{0,4}\s*cookie"#, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+=======
+    /// 请重新配置 Cookie", #651, and "请先在配置中填入115 Cookie", #1075), not a drive's other failures ("百度网盘分享已失效").
+    public static func provider(for message: String) -> String? {
+        if message.range(of: "UC TV Token", options: .caseInsensitive) != nil { return "ucToken" }
+        guard message.contains("配置中心")
+                || message.range(of: #"配置\s*\S{0,8}\s*cookie"#, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         let drives: [(name: String, provider: String)] = [
             ("夸克", "quark"), ("百度", "baidu"), ("115", "pan115"), ("天翼", "pan189"), ("光鸭", "guangya"), ("UC", "ucCookie"),
         ]

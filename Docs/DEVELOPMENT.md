@@ -15,6 +15,7 @@ Yingxia bundles a JVM, an Android ELF/JNI compatibility layer, and a DEX convert
 - [uv](https://docs.astral.sh/uv/) for the Python host. It installs a relocatable python-build-standalone CPython; `PYTHON_HOME` can select another relocatable prefix.
 - Python 3 for localization checks and plugin inspection scripts.
 - Git and network access once, to fetch FFmpeg's and dav1d's sources and dav1d's build tools (Meson and Ninja, from PyPI into the FFmpeg cache) for `Scripts/build-apple-ffmpeg.sh`.
+- Git and network access once, to fetch libass's, FreeType's, HarfBuzz's and FriBidi's sources (and Meson and Ninja again, into the libass cache) for `Scripts/build-apple-libass.sh`.
 
 The Mac app uses its bundled Java runtime; users do not need a separate Java installation. Physical iOS and tvOS devices require your own development team and signing configuration in Xcode. No account, certificate, or development team is preset.
 
@@ -28,11 +29,17 @@ Scripts/build-java-host.sh
 Scripts/build-script-host.sh
 Scripts/build-python-host.sh
 Scripts/build-apple-ffmpeg.sh
+Scripts/build-apple-libass.sh
 xcodegen generate
 ```
 
 `Scripts/build-apple-ffmpeg.sh` builds the small FFmpeg (LGPL, demuxers, the MP4 muxer, and the decoders the conversion path needs, with dav1d for AV1) that plays MKV, AVI, FLV, WMV and RMVB files; see [MKV playback](mkv-playback-plan.md). The first run takes about five minutes (more on a busy Mac). Builds are kept in `~/Library/Caches/tvbox-ffmpeg`, so other checkouts and worktrees of the same recipe only link `build/FFmpeg/FFmpeg.xcframework` to it; `Vendor/FFmpeg` points there. `Scripts/verify.sh` and the release scripts run it first.
 
+<<<<<<< HEAD
+=======
+`Scripts/build-apple-libass.sh` builds libass with FreeType, HarfBuzz and FriBidi (system fonts through CoreText, no fontconfig), which draws ASS/SSA subtitles with their styling; see [Subtitles](subtitles.md). It takes about two minutes, keeps its builds in `~/Library/Caches/tvbox-libass`, and links `build/LibASS/LibASS.xcframework` (`Vendor/LibASS` points there) the same way. `Scripts/verify.sh` and the release scripts run it too.
+
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 Node.js comes prebuilt, so contributors never build it. `Scripts/build-script-host.sh` downloads the official nodejs.org build pinned in the script (the version the Mac release ships) into `~/Library/Caches/tvbox-node`; `NODE_BIN` and `NODE_LICENSE` select another standalone binary. The iPhone, iPad and Apple TV builds run `Scripts/fetch-node-mobile.sh` themselves: it downloads the pinned release of [jo32/nodejs-mobile](https://github.com/jo32/nodejs-mobile/releases) (Node.js 26 LTS for iOS and tvOS, without a JIT), checks its SHA-256, keeps it in `~/Library/Caches/tvbox-nodejs-mobile` and links `build/NodeMobile` to it, so other checkouts and worktrees don't download it again. A Debug build that can't download it still builds, without CatPawOpen (猫源) sources; a Release build stops. To try a framework you built yourself (`docs/BUILDING.md` on that repository's `tvos-node26` branch), set `NODE_MOBILE_DIR` to a folder holding `NodeMobile.xcframework` and `LICENSE.node`. A new runtime ships as a new release there and a new pin (release tag and SHA-256s) in `Scripts/fetch-node-mobile.sh`.
 
 The runtime script uses `MAVEN_BIN` if set, otherwise the local Maven binary under `build/tools/` when available, then `mvn` from `PATH`. It writes the Mac runtime to `build/JavaHost/`, which the Mac target includes as a folder resource. This generated directory is not committed, so prepare it before building a fresh checkout.
@@ -56,15 +63,22 @@ xcodebuild -project TVBox.xcodeproj -scheme TVBox-macOS \
 open build/DerivedData-mac/Build/Products/Debug/TVBox-macOS.app
 ```
 
+Recommended service sources are ordinary opt-in subscriptions. The app bundles no default sources
+address, never fetches a recommended subscription automatically, and ignores the former
+`cloud-sources.json` cache. Enabling, disabling or removing the subscription also enables or clears
+its music channels, live platforms and source sign-ins. Relative scripts resolve against that
+subscription's own address. CLI probes require an explicit `SOURCES_URL` (or the music-channel
+command's subscription argument).
+
 ## Features
 
 - Import TVBox JSON subscriptions by URL, with a default URL prefilled. Several subscriptions merge into one source list (`SubscriptionMerge`); each source keeps its origin, and failing sources cool down and search last (`SourceHealth`).
 - Save subscription snapshots, origin URLs, import dates, and favorite channels. A failed refresh preserves the last successfully imported configuration.
 - Preserve plugin-specific fields such as `ext`, `spider`, and rules. Resolve relative URLs against the final response URL.
-- Browse M3U and TVBox TXT live playlists, filter groups, search channels, and save favorites. Support configured User-Agent and Referer headers. Built-in Bilibili, Douyu, Huya and Douyin live rooms sit beside them.
+- Browse M3U and TVBox TXT live playlists, filter groups, search channels, and save favorites. Support configured User-Agent and Referer headers. Recommended Bilibili, Douyu, Huya and Douyin live rooms sit beside them.
 - Browse standard type 1/type 4 JSON sources: home pages, categories, search, pagination, details, playback sources, episodes, and resolved media URLs.
 - Run type 3 plugin sources (JAR, JavaScript, and Python on Mac). Bundled lightweight ports of common sources (`Sources/TVCore/ScriptAssets/sites/`) run first on QuickJS, with the original plugin as the fallback.
-- Built-in Bilibili (video, live, QR sign-in, and casts from the Bilibili phone app on Apple TV and Mac) and Hongguo short dramas, appended to the displayed subscription.
+- Recommended Bilibili (video, live, QR sign-in, and casts from the Bilibili phone app on Apple TV and Mac) and short dramas, appended to the displayed subscription.
 - Play media with AVPlayer, display playback errors, and retry failed requests. On Mac, a private loopback HLS adapter handles supported image-prefixed MPEG-TS segments.
 - Playback history, Continue Watching, intro/outro skipping, automatic next episode and automatic danmaku ([library and cache notes](LIBRARY_CACHE.md)).
 - Offline downloads, resumable, played back through a loopback server (`Downloads.swift`, `DownloadTransfer.swift`, `LocalMediaServer.swift`). tvOS keeps them in Caches, which the system may purge.
@@ -73,24 +87,18 @@ open build/DerivedData-mac/Build/Products/Debug/TVBox-macOS.app
 
 Playback depends on the source, media format, device decoder, and network availability. Unsupported features include full CatVod/Android API compatibility, arbitrary desktop JVM applications, web video detection, magnet links, multiple-quality playback responses, XML collection APIs, EPG, and cloud sync. Complex playlist extensions and header requirements still need source-by-source verification.
 
-## Built-in Hongguo source
+## Protected MP4 playback
 
-Hongguo is appended alongside Bilibili to the displayed subscription, without changing
-the imported document. It uses the bundled QuickJS runtime on macOS, iOS and tvOS.
-The web catalog provides live-action, animated and AI dramas, four rankings, search,
-and complete episode IDs. Search currently exposes one batch because the website
-ignores its page parameter; category and ranking pagination follow the source.
-
-Playback first requests the exact episode through the app's signed model endpoint
-and its returned fallback endpoint. The adapter selects H.264/HEVC and resolves
-encrypted media URLs locally. Playback registers a virtual MP4 with AVFoundation's
+A recommended source's script can answer a play request with a Common Encryption (CENC)
+MP4 and its content key (`CENCStreams`); the app knows no service, only the format.
+Playback registers a virtual MP4 with AVFoundation's
 resource loader. Small HTTP Range requests read the MP4 sample tables (even when
 the moov is at the end), then fetch and decrypt only requested samples using native
 AES-CTR. Seeking reads the destination ranges without downloading the preceding
 media. Responses that ignore Range or return a different range are rejected.
-App media keeps the app endpoint's User-Agent. It omits Referer initially and retries
-HTTP 403 once with the app Referer, retaining the successful policy for subsequent
-ranges. Some CDN nodes reject the web browser headers even when another node works.
+Media requests carry the headers the script gives. When the script also gives retry
+headers (`retryHeader`), an HTTP 403 is retried once with them, and the policy that
+worked is kept for subsequent ranges.
 
 The player and resource loader use a roughly 60-second forward window. Decrypted
 ranges have a 16 MB memory limit and expire as the playhead advances or seeks;
@@ -98,18 +106,20 @@ stopping playback cancels pending requests and clears those ranges. Playback cre
 no complete movie on disk. Explicit offline downloads retain the complete-file
 preparation path through `preparePlayback(_:forDownload:)`, with disposable files
 eligible for cleanup after an hour at 512 MB, or after a day regardless of size.
-If app playback is unavailable, the adapter tries the selected episode's public web
-video. It does not substitute another episode or truncate the full episode list to
-the web preview count. Availability and quality still depend on the upstream response.
 
-`swift run TVBoxProbe --hongguo-check [series ID] [episode number]` checks catalog,
+A source whose entry has `yingxia.signIn` takes an account: its script's `account`
+function gives the QR code and reads the answers, and the app shows the code and keeps
+the sign-in on the device (`SourceAccount.swift`).
+
+`swift run TVBoxProbe --site-check <site key> [series ID] [episode number]` checks catalog,
 search, rankings, details, first-frame timing, bytes fetched before playback,
-paused buffering, and forward/backward seeking. `--hongguo-play <series ID> [episode number]`
-isolates playback from catalog/search availability. `HongguoTests`
-cover the QuickJS signing/crypto bridge, exact episode selection, parsing and CENC
+paused buffering, and forward/backward seeking. `--site-play <site key> <series ID> [episode number]`
+isolates playback from catalog/search availability; `--account <site key> start|check`
+runs a source's sign-in. `CENCTests`
+cover exact episode selection, parsing and CENC
 sample/subsample decryption using a NIST AES-CTR vector, middle-of-sample range reads,
 tail metadata, cache reuse, cancellation, the forward window, and invalid HTTP Range
-responses, app media headers, and bounded Referer retries. On tvOS, diagnostic logs
+responses, media headers, and bounded header retries. On tvOS, diagnostic logs
 are stored under `Library/Caches/com.tvbox.yingxia/Logs` so they can be retrieved
 from the app container after a device failure. Successful platform builds
 do not establish playback on physical iPhone or Apple TV devices.
@@ -147,7 +157,7 @@ Subscription-provided source names, channel names, categories, and video titles 
 | Path | Purpose |
 | --- | --- |
 | `App/` | Shared SwiftUI screens and platform-specific playback integration |
-| `Sources/TVCore/` | Subscription models, networking, catalogs, built-in sources, music, downloads, localization, and runtime boundaries |
+| `Sources/TVCore/` | Subscription models, networking, catalogs, recommended sources, music, downloads, localization, and runtime boundaries |
 | `Sources/TVCore/ScriptAssets/` | Bundled QuickJS source ports and their shared helpers |
 | `Sources/TVBoxProbe/` | Command-line plugin inspection, source checks, and basic DEX execution probes |
 | `Runtime/JavaHost/` | The Java plugin host for all platforms: Android API adapters, DEX conversion, and the native plugin bridge |
@@ -173,6 +183,8 @@ Scripts/verify.sh
 ```
 
 The localization check verifies translation coverage, format arguments, and static Swift key references. `Scripts/verify.sh` runs the Swift tests, native JNI bridge tests, Java host tests, and unsigned macOS, iOS device-SDK, and tvOS device-SDK builds. The native bridge tests (`Scripts/test-apple-runtime-bridge.sh`) use the installed JDK and controlled Java responses to exercise malformed Unicode, exceptions, and concurrent requests through the production bridge. Successful builds do not establish plugin compatibility or device playback support.
+
+`Scripts/test-playback-history.sh macOS` runs the production player's history regression tests in an isolated app. Use `iOS <simulator UUID>` for either an iPhone or iPad, or `tvOS <simulator UUID>` for Apple TV. It needs XcodeGen and ffmpeg, generates a local movie, and checks that a paused player cannot undo imported history on its timer or on close, while deliberate rewinds, resumed playback and episode changes still save. The Mac host uses its own sandbox; the tests use temporary history files and no iCloud account. `CloudSyncTests` separately exercises delayed uploads, legacy timestamps and deletions with two simulated devices.
 
 `Scripts/test-tv-ui.sh <tvOS simulator UUID>` drives the Siri Remote in a separate tvOS bundle (no JAR runtime, isolated data) against `Scripts/qa-server.py`: `TVNavigationUITests` opens a video page whose details never arrive (`-qaPage open-detail:qa-stall:1`) and checks that Back returns to the previous page instead of leaving the app. Focus starts in the tab sidebar, so the test moves right into the page.
 
@@ -241,6 +253,21 @@ The player uses Apple's AVKit inside SwiftUI. KSPlayer (https://github.com/kings
 After building the macOS target into `build/Verify-mac`, `bash Scripts/test-player.sh` generates a local test clip with FFmpeg and runs a native window/playback smoke check. It requires Apple silicon, Xcode, FFmpeg, and a logged-in desktop session.
 
 Host regression checks: `Scripts/test-java-host.sh` and `python3 Scripts/test-script-host.py`. Run these after preparing the corresponding runtimes.
+
+### iPad hardware keyboard
+
+The iPad player accepts Space to play/pause, Left/Right to seek 10 seconds, Shift-Left/Right to seek 60 seconds,
+Up/Down to adjust system volume, and M to toggle mute. Holding Right temporarily uses the
+touch-and-hold speed (2× when that setting is Off); releasing restores the chosen playback speed without seeking.
+The active player takes keyboard focus automatically. Text fields, sheets, menus, system shortcuts, Picture in Picture
+and casting keep their own input. Locking the player disables these shortcuts. Leaving the player, changing videos,
+pausing, losing focus or leaving the foreground cancels a pending or active hold. Live streams do not seek or boost.
+
+`PlaybackKeyboardTests` checks repeat handling, seek increments, hold/release and interrupted keys.
+The iPad `LibraryUITests` keyboard cases exercise playback, seeking, mute, text entry in a sheet, and focus restoration
+against the local QA video (`Scripts/test-library-ui.sh <iPad simulator UUID>`).
+The existing Back button's Escape shortcut is unchanged. Escape did not dispatch in the headless simulator,
+including with the new responder disabled; it still needs hardware validation, alongside system volume and held keys.
 
 ### Runtime diagnostic logs
 
@@ -325,7 +352,13 @@ Music searches four catalogs (QQ Music, NetEase Cloud Music, Migu and Kuwo) and 
 - **Player.** Albums and playlists, a queue with shuffle, repeat, Play Next and Add to Up Next, synced lyrics with translation, Recently Played and Continue Playing. Unplayable songs are skipped while a queue plays. iPhone and iPad publish Now Playing for the Lock Screen and Control Center (`MusicRemoteControl`). The Mac has a floating bar on every page and a full-window Now Playing; Apple TV has a full-screen player and a now-playing card atop the sidebar (tvOS 27; a sidebar item before that).
 - **QQ keyword search** uses the mobile method (`DoSearchForQQMusicMobile`), which still returns code 2001 at times; the other catalogs then carry the results.
 
-Tests: `MusicTests`, `MusicLibraryTests` and `MusicMiguKuwoTests` run offline. `TVBOX_MUSIC_LIVE=1 swift test --filter MusicLiveTests` resolves real sample songs and prints what each one got; run it by hand, not in CI. Debug launch arguments: `-qaSection music -qaQuery <text>`, plus `-qaMusicKind albums`, `-qaMusicOpen 1`, `-qaMusicPlay 1`, `-qaMusicLyrics 1`, `-qaNowPlaying artwork|lyrics|queue`, and `-musicVolume 0` to keep test runs silent.
+Tests: `MusicTests`, `MusicLibraryTests` and `MusicMiguKuwoTests` run offline. `TVBOX_MUSIC_LIVE=1 swift test --filter MusicLiveTests` resolves real sample songs and prints what each one got; run it by hand, not in CI. Debug launch arguments: `-qaSection music -qaQuery <text>`, plus `-qaMusicKind albums`, `-qaMusicOpen 1`, `-qaMusicPlay 1`, `-qaMusicLyrics 1`, `-qaNowPlaying artwork|lyrics|queue`, `-qaMusicNearEnd <s>` (jumps to s seconds before each song's end, to reach Repeat and the next song quickly), and `-musicVolume 0` to keep test runs silent.
+
+### Trakt
+
+Settings › Trakt (`App/TraktAccountView.swift`, `Sources/TVCore/Trakt*.swift`) signs in with Trakt's device code and, while signed in, sends `/scrobble/start`, `/pause` and `/stop` for videos that matched TMDB, never while Incognito is on. Register the app at <https://developer.trakt.tv/apps> and request Production access for device-code sign-in. Build with its `TRAKT_CLIENT_ID` (empty by default, which hides the row). `Scripts/testflight-upload.sh` and `Scripts/package-mac-release.sh` read it from the environment or from a `TRAKT_CLIENT_ID=...` line in `~/.config/yingxia/trakt.env`.
+
+QA (Debug builds, with any non-empty Client ID): `-qaTrakt http://127.0.0.1:<port>` points at a local server (`Scripts/qa-trakt-server.py`; `POST /qa/approve` approves the code), `-qaSection settings -qaPage trakt` opens the page, `-qaTraktSignIn 1` opens the sign-in sheet, `-qaTraktSignOut <seconds>` signs out, and `-qaTraktItem movie:<tmdb id>` (or `episode:<show>:<season>:<number>`) stands in for a TMDB match, so `-qaPlayURL` can scrobble. Unsigned simulator builds have no Keychain, so build them with `CODE_SIGN_IDENTITY=-`.
 
 ### Software update and What's New
 

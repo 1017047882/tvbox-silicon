@@ -7,6 +7,9 @@ import TVCore
 /// 30-point section headers, horizontal 136-point cards and circular people rails.
 struct DiscoverSearchView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(Store.self) private var store
+    /// This sheet's own name, so that the topmost catalog search sheet presents the player (#1618).
+    let token: UUID
     @State private var model = DiscoverSearchModel()
     @State private var path = NBNavigationPath()
     @State private var query = ""
@@ -16,9 +19,22 @@ struct DiscoverSearchView: View {
     @State private var expanded: Set<TMDBCatalog.SearchKind> = []
     @State private var focused = false
     @State private var revision = 0
+    #if os(iOS)
+    /// How far a swipe from the left edge has drawn the search aside (#2610).
+    @State private var swipeOffset: CGFloat = 0
+    #endif
     private var keyword: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var request: DiscoverSearchRequest { .init(keyword: keyword, feed: feed, filter: filter, revision: revision) }
     private let sections: [DiscoverFilterSection] = [.type, .genres, .years, .sort, .platform, .language, .region, .keywords]
+
+    /// A page this search pushed: the assistant's sparkles in its toolbar, as on any pushed page.
+    @ViewBuilder private func pushed(_ page: some View) -> some View {
+        #if os(tvOS)
+        page
+        #else
+        page.assistantPushedPage()
+        #endif
+    }
 
     var body: some View {
         WithPerceptionTracking {
@@ -51,6 +67,7 @@ struct DiscoverSearchView: View {
                     #if os(iOS)
                     .tvScrollDismissesKeyboard(.interactively)
                     #endif
+<<<<<<< HEAD
                     .safeAreaInset(edge: .top, spacing: 0) {
                         WithPerceptionTracking {
  topChrome
@@ -60,6 +77,17 @@ struct DiscoverSearchView: View {
                         WithPerceptionTracking {
  bottomChrome
                         }
+=======
+                    .safeAreaInset(edge: .top, spacing: 0) { topChrome }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        // The search bar belongs to this root page, so an interactive pop reveals it with the page
+                        // as soon as the swipe starts. Keep it hidden until the pop commits and the path is empty
+                        // again, then fade it back in (#1723).
+                        bottomChrome
+                            .opacity(path.isEmpty ? 1 : 0)
+                            .animation(.easeInOut(duration: 0.2), value: path.isEmpty)
+                            .allowsHitTesting(path.isEmpty)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                     }
                     if let section = filterSection {
                         Color.clear.contentShape(Rectangle()).onTapGesture { filterSection = nil }
@@ -83,20 +111,75 @@ struct DiscoverSearchView: View {
             .tvToolbar(.hidden, for: .navigationBar)
             #endif
             .routeDestinations()
+<<<<<<< HEAD
             .nbNavigationDestination(for: TMDBCatalog.Item.self) { DiscoverDetailView(item: $0) }
             .nbNavigationDestination(for: TMDBCatalog.SearchPerson.self) { DiscoverPersonView(id: $0.id, name: $0.name, profile: $0.profile) }
+=======
+            .navigationDestination(for: TMDBCatalog.Item.self) { pushed(DiscoverDetailView(item: $0)) }
+            .navigationDestination(for: TMDBCatalog.SearchPerson.self) { pushed(DiscoverPersonView(id: $0.id, name: $0.name, profile: $0.profile)) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
         .environment(\.openRoute, RouteOpener { path.append($0) })
         .tint(.primary)
+        #if os(iOS)
+        // The cover's own background is clear (`DiscoverSearchPresentation`), so the page under it shows while the
+        // search is drawn aside; this one moves with the search.
+        .background(Color(uiColor: .systemBackground))
+        .offset(x: swipeOffset)
+        .background {
+            DiscoverSearchEdgeSwipe(canBegin: { path.isEmpty }, changed: { swipeOffset = max(0, $0) }, ended: edgeSwipeEnded)
+        }
+        #endif
         .task(id: request) { expanded.removeAll(); await model.load(request) }
+<<<<<<< HEAD
         .tvOnChange(of: path.count) { _, value in if value > 0 { focused = false; filterSection = nil } }
 
         }
+=======
+        .onChange(of: path.count) { _, value in if value > 0 { focused = false; filterSection = nil } }
+        #if os(iOS)
+        // The player over this sheet: the app's own cover is under the sheet, and a presentation from there
+        // tears the sheet down, so the viewer lands back on the page under it (#1618). The topmost sheet
+        // presents it, so a sheet opened from this one leaves the player alone.
+        .fullScreenCover(item: Binding(get: { store.catalogSearchSheets.last == token ? store.playing.map(PlayerSlot.init) : nil },
+                                         set: { if $0 == nil { store.playing = nil } })) {
+            PlaybackView(channel: $0.channel).environment(store)
+        }
+        #endif
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
+
+    #if os(iOS)
+    /// Let go far or fast enough, the search slides off to the right and closes; otherwise it springs back.
+    private func edgeSwipeEnded(_ translation: CGFloat, _ velocity: CGFloat, _ width: CGFloat) {
+        if velocity > 500 || (translation > width * 0.35 && velocity > -300) {
+            withAnimation(.easeOut(duration: 0.2)) { swipeOffset = width } completion: { dismiss() }
+        } else {
+            withAnimation(.spring(duration: 0.3)) { swipeOffset = 0 }
+        }
+    }
+    #endif
 
     private var topChrome: some View {
         VStack(spacing: 19) {
-            Text(L10n.text("Search")).font(.system(size: 17, weight: .semibold)).frame(height: 44).frame(maxWidth: .infinity)
+            ZStack {
+                Text(L10n.text("Search")).font(.system(size: 17, weight: .semibold)).frame(height: 44).frame(maxWidth: .infinity)
+                // An explicit back button in the top-right: the only way out used to be the Safari-styled
+                // glyph at bottom-left, which readers mistook for "open in Safari" (#1734).
+                #if os(iOS)
+                HStack {
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 17, weight: .semibold))
+                            .frame(width: 36, height: 36)
+                            .glassSurface(.regular, in: Circle())
+                    }
+                    .accessibilityLabel(L10n.text("Back"))
+                    .accessibilityIdentifier("discover.search.back")
+                }.padding(.horizontal, 16)
+                #endif
+            }
             ScrollView(.horizontal) {
                 GlassGroup(spacing: 8) { HStack(spacing: 8) {
                     ForEach(sections, id: \.self) { section in
@@ -139,10 +222,6 @@ struct DiscoverSearchView: View {
     }
     private var bottomChrome: some View {
         HStack(spacing: 8) {
-            if !focused && filter == nil {
-                Button { dismiss() } label: { Image(systemName: "safari.fill").font(.system(size: 26)).frame(width: 48, height: 48).glassSurface(.regular, in: Circle()) }
-                    .accessibilityLabel(L10n.text("Close")).accessibilityIdentifier("discover.search.close")
-            }
             HStack(spacing: 12) {
                 if filter == nil {
                     Menu {
@@ -162,6 +241,20 @@ struct DiscoverSearchView: View {
                         .accessibilityLabel(L10n.text("Clear")).accessibilityIdentifier("discover.search.clear")
                 }
             }.padding(.horizontal, 18).frame(height: 48).glassSurface(.regular, in: Capsule())
+            #if os(iOS)
+            // Left to right across the search bar hides the keyboard (#2734): the list only
+            // dismisses it on a vertical scroll, which is easy to trigger by accident. The bar
+            // sits away from the screen edges, so this doesn't fight the interactive back swipe.
+            // iPhone and iPad only: the view is built for Apple TV and the Mac too, and tvOS has no DragGesture.
+            .gesture(
+                DragGesture(minimumDistance: 20)
+                    .onEnded { value in
+                        if value.translation.width > 40, abs(value.translation.width) > abs(value.translation.height) {
+                            focused = false
+                        }
+                    }
+            )
+            #endif
             if focused || filter != nil {
                 Button {
                     if focused { focused = false } else { filter = nil; filterSection = nil }
@@ -275,6 +368,7 @@ struct DiscoverSearchRow: View {
                 Text(item.name).font(.system(size: 17, weight: .bold)).lineLimit(1)
                 Text(([L10n.text(item.mediaType == .tv ? "Series" : "Movies"), item.year.map(String.init), item.genreNames.isEmpty ? nil : item.genreNames.replacingOccurrences(of: " / ", with: " · ")]).compactMap { $0 }.joined(separator: " · "))
                     .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
+<<<<<<< HEAD
                 if let rating = item.rating {
                     HStack(spacing: 5) {
                         HStack(spacing: 1) {
@@ -289,6 +383,9 @@ struct DiscoverSearchRow: View {
                         Text(rating, format: .number.precision(.fractionLength(1))).font(.system(size: 13)).foregroundStyle(.yellow)
                     }.frame(height: 18).accessibilityElement(children: .ignore).accessibilityLabel("TMDB \(rating.formatted(.number.precision(.fractionLength(1))))")
                 }
+=======
+                CatalogRatings(item: item, size: 14).frame(minHeight: 18)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 Text(item.overview.isEmpty ? " " : item.overview).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(2).lineSpacing(2)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 4)
         }.padding(8).frame(height: 136)
@@ -317,6 +414,84 @@ private struct DiscoverSearchPersonRow: View {
         }
     }
 }
+#if os(iOS)
+/// A swipe from the screen's left edge that draws the catalog search aside and closes it, as the swipe back does on a
+/// pushed page: the search is a full-screen cover, which has no swipe of its own, so the only way out was its Back
+/// button or another tab (#2610). It sits on the window, so it gets a touch at the edge before the rows that scroll
+/// sideways do, and starts only while this search is the topmost presentation (not under the player or a sheet) and at
+/// its root page, where a pushed title has the system's own swipe back.
+private struct DiscoverSearchEdgeSwipe: UIViewRepresentable {
+    var canBegin: () -> Bool
+    var changed: (CGFloat) -> Void
+    var ended: (_ translation: CGFloat, _ velocity: CGFloat, _ width: CGFloat) -> Void
+
+    func makeUIView(context: Context) -> Anchor {
+        let view = Anchor()
+        view.isUserInteractionEnabled = false
+        view.coordinator = context.coordinator
+        return view
+    }
+    func updateUIView(_ view: Anchor, context: Context) { context.coordinator.parent = self }
+    static func dismantleUIView(_ view: Anchor, coordinator: Coordinator) { coordinator.detach() }
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    final class Anchor: UIView {
+        weak var coordinator: Coordinator?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            coordinator?.attach(self)
+        }
+    }
+
+    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: DiscoverSearchEdgeSwipe
+        private weak var anchor: UIView?
+        private var pan: UIScreenEdgePanGestureRecognizer?
+        init(parent: DiscoverSearchEdgeSwipe) { self.parent = parent }
+
+        func attach(_ anchor: UIView) {
+            guard anchor.window !== pan?.view else { return }
+            detach()
+            guard let window = anchor.window else { return }
+            let pan = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handle(_:)))
+            pan.edges = .left
+            pan.delegate = self
+            pan.name = "discoverSearch.edgeSwipe"
+            window.addGestureRecognizer(pan)
+            self.pan = pan
+            self.anchor = anchor
+        }
+
+        func detach() {
+            if let pan { pan.view?.removeGestureRecognizer(pan) }
+            pan = nil
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let anchor, let window = anchor.window, touch.location(in: window).x < 40, parent.canBegin() else { return false }
+            var top = window.rootViewController
+            while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+            return top.map { anchor.isDescendant(of: $0.view) } ?? false
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            other is UIPanGestureRecognizer && other !== pan
+        }
+
+        @objc private func handle(_ pan: UIScreenEdgePanGestureRecognizer) {
+            guard let view = pan.view else { return }
+            let translation = pan.translation(in: view).x
+            switch pan.state {
+            case .began, .changed: parent.changed(translation)
+            case .ended: parent.ended(translation, pan.velocity(in: view).x, view.bounds.width)
+            case .cancelled, .failed: parent.ended(0, 0, view.bounds.width)
+            default: break
+            }
+        }
+    }
+}
+#endif
+
 /// Keep Duo's side display clear while allowing glass shadows through the vertical safe areas.
 private struct DiscoverSearchHorizontalClip: Shape {
     func path(in rect: CGRect) -> Path { Path(CGRect(x: rect.minX, y: rect.minY - 1000, width: rect.width, height: rect.height + 2000)) }
@@ -397,8 +572,8 @@ struct DiscoverSearchGroup {
     var groups: [TMDBCatalog.SearchKind: DiscoverSearchGroup] = [:]
     var loading = false
     var failed = false
-    var history: [String] = UserDefaults.standard.stringArray(forKey: "discover.search.keywords") ?? []
-    var opened: [TMDBCatalog.Item] = (UserDefaults.standard.data(forKey: "discover.search.opened").flatMap { try? JSONDecoder().decode([TMDBCatalog.Item].self, from: $0) }) ?? []
+    var history: [String] = Profiles.shared.currentDefaults.stringArray(forKey: "discover.search.keywords") ?? []
+    var opened: [TMDBCatalog.Item] = (Profiles.shared.currentDefaults.data(forKey: "discover.search.opened").flatMap { try? JSONDecoder().decode([TMDBCatalog.Item].self, from: $0) }) ?? []
     private var generation = 0
     var isEmpty: Bool { groups.values.allSatisfy { $0.count == 0 } }
     func load(_ request: DiscoverSearchRequest) async {
@@ -443,20 +618,36 @@ struct DiscoverSearchGroup {
             group.loadingMore = false; group.failedMore = true; groups[kind] = group
         }
     }
+    // Incognito (#3021) keeps neither searches nor titles opened from them.
     func remember(_ keyword: String) {
-        guard !keyword.isEmpty else { return }
+        guard !keyword.isEmpty, Incognito.remembers else { return }
         history.removeAll { $0.caseInsensitiveCompare(keyword) == .orderedSame }; history.insert(String(keyword.prefix(100)), at: 0)
-        history = Array(history.prefix(12)); UserDefaults.standard.set(history, forKey: "discover.search.keywords")
+        history = Array(history.prefix(12)); Profiles.shared.currentDefaults.set(history, forKey: "discover.search.keywords")
     }
-    func clearHistory() { history = []; UserDefaults.standard.removeObject(forKey: "discover.search.keywords") }
+    func clearHistory() { history = []; Profiles.shared.currentDefaults.removeObject(forKey: "discover.search.keywords") }
     func rememberOpened(_ item: TMDBCatalog.Item) {
+        guard Incognito.remembers else { return }
         opened.removeAll { $0.key == item.key }; opened.insert(item, at: 0); opened = Array(opened.prefix(12)); saveOpened()
     }
     func clearOpened() { opened = []; saveOpened() }
     func removeOpened(_ item: TMDBCatalog.Item) { opened.removeAll { $0.key == item.key }; saveOpened() }
-    private func saveOpened() { UserDefaults.standard.set(try? JSONEncoder().encode(opened), forKey: "discover.search.opened") }
+    private func saveOpened() { Profiles.shared.currentDefaults.set(try? JSONEncoder().encode(opened), forKey: "discover.search.opened") }
 }
 #if os(macOS)
+private struct DiscoverMacResultsGrid: View {
+    let items: [TMDBCatalog.Item]
+    let columns: [GridItem]
+    let open: (TMDBCatalog.Item) -> Void
+    var body: some View {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+            ForEach(items, id: \.key) { item in
+                Button { open(item) } label: { DiscoverSearchRow(item: item) }
+                    .buttonStyle(.plain).accessibilityIdentifier("discover.search.result.\(item.key)")
+            }
+        }
+    }
+}
+
 /// The Mac's catalog search, a page in the window rather than the iPhone's full-screen sheet: the search field sits in
 /// the toolbar, each filter opens in a popover, and results fill grids.
 struct DiscoverMacSearchView: View {
@@ -504,9 +695,15 @@ struct DiscoverMacSearchView: View {
             }
         }
         .navigationTitle(L10n.text("Search Catalog"))
+<<<<<<< HEAD
         .searchable(text: $query, isPresented: $searching, placement: .toolbar, prompt: Text(L10n.text("Search")))
         .onSubmit(of: .search) { model.remember(keyword) }
         .tvOnChange(of: query) { _, value in if value.count > 100 { query = String(value.prefix(100)) } }
+=======
+        .pageSearchable(text: $query, isPresented: $searching, placement: .toolbar, prompt: L10n.text("Search"))
+        .onSearchSubmit { model.remember(keyword) }
+        .onChange(of: query) { _, value in if value.count > 100 { query = String(value.prefix(100)) } }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -603,6 +800,7 @@ struct DiscoverMacSearchView: View {
                     }
                 }
             } else {
+<<<<<<< HEAD
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
                     WithPerceptionTracking {
                     ForEach(all ? group.items : Array(group.items.prefix(preview)), id: \.key) { item in
@@ -615,6 +813,10 @@ struct DiscoverMacSearchView: View {
 
                     }
                 }
+=======
+                DiscoverMacResultsGrid(items: all ? group.items : Array(group.items.prefix(preview)),
+                                       columns: columns, open: open)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 if all, group.hasMore {
                     Button { Task { await model.more(kind, request: request) } } label: {
                         Group { if group.loadingMore { ProgressView().appControlSize(.small) } else { Text(L10n.text(group.failedMore ? "Try Again" : "Load More")) } }

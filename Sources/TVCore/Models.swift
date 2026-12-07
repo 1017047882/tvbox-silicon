@@ -116,6 +116,40 @@ public enum JSONValue: Codable, Equatable, Sendable {
 }
 
 public enum WebAddress {
+    /// An address a person typed or pasted: full-width `：／` become ASCII, and a bare host such as
+    /// `example.com/config.json` or `192.168.1.5:8080/a` gets `http://` (as browsers do). Text with a
+    /// space, another scheme, or no dot in the host is left for `resolve` to reject.
+    public static func resolve(typed text: String) throws -> URL {
+        try resolve(schemed(typed: text))
+    }
+    /// A typed address as text, with `http://` in front of a bare `host.name/…` as `resolve(typed:)` reads it.
+    public static func schemed(typed text: String) -> String {
+        var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "：", with: ":").replacingOccurrences(of: "／", with: "/")
+        if value.range(of: "^[^\\s/?#:]+\\.[^\\s/?#:]+(:[0-9]+)?([/?#]\\S*)?$", options: .regularExpression) != nil {
+            value = "http://" + value
+        }
+        return value
+    }
+    /// The address of a server a person typed in Cloud Files' Add Server form (#3618). A bare `host:port` gets a
+    /// scheme even without a dot (`nas:8096`): `https://` for port 443, else `http://`. Port 443 always speaks TLS, so
+    /// `http://host:443` becomes `https://host`, and a scheme's own port (443, 80) is left out: some reverse proxies
+    /// turn away the `Host: host:443` an explicit port sends.
+    public static func server(typed text: String) throws -> URL {
+        var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\u{FF1A}", with: ":").replacingOccurrences(of: "\u{FF0F}", with: "/")
+        if value.range(of: "^[A-Za-z][A-Za-z0-9+.-]*://", options: .regularExpression) == nil,
+           value.range(of: "^[^\\s/?#:@]+(:[0-9]+)?([/?#]\\S*)?$", options: .regularExpression) != nil {
+            let tls = value.range(of: "^[^/?#]*:443([/?#]|$)", options: .regularExpression) != nil
+            value = (tls ? "https://" : "http://") + value
+        }
+        let url = try resolve(value)
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let port = parts.port else { return url }
+        let scheme = parts.scheme?.lowercased()
+        if port == 443 { parts.scheme = "https"; parts.port = nil } else if port == 80, scheme == "http" { parts.port = nil }
+        return parts.url ?? url
+    }
+
     public static func resolve(_ text: String, relativeTo base: URL? = nil) throws -> URL {
         var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // As browsers do (WHATWG URL), an absolute http(s) address ignores missing or extra slashes:
@@ -169,7 +203,10 @@ public struct Site: Identifiable, Codable, Hashable, Sendable {
     private var missingAPI: Bool { api.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     public func pluginURL(origin: URL, fallback: URL?) throws -> URL? {
         guard let address = raw["jar"]?.string, !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return fallback }
-        return try WebAddress.resolve(address.components(separatedBy: ";md5;")[0], relativeTo: origin)
+        let fields = address.components(separatedBy: ";md5;")
+        let url = try WebAddress.resolve(fields[0], relativeTo: origin)
+        if fields.count > 1 { DeclaredChecksums.shared.declare(fields[1], for: url) }
+        return url
     }
     func pluginExtension(origin: URL?) throws -> JSONValue? {
         if isBuiltIn { return builtInExtension }
@@ -229,7 +266,7 @@ public struct Site: Identifiable, Codable, Hashable, Sendable {
             #endif
             return L10n.text("Requires script engine")
         case .jar:
-            if isBuiltIn { return L10n.text("Built-in") }
+            if isBuiltIn { return L10n.text("Recommended") }
             if runsLitePort { return L10n.text("Lite JavaScript · JAR fallback") }
             #if os(macOS) || os(iOS) || os(tvOS)
             if EmbeddedJarHost.available { return L10n.text("Local JAR · Experimental") }
@@ -245,9 +282,14 @@ public struct LiveSource: Identifiable, Codable, Hashable, Sendable {
     public let name: String
     public let url: URL
     public let headers: [String: String]
+    /// The program guide its subscription entry names (`epg`): an XMLTV file, or an address with `{name}` (#802).
+    public let guide: String?
+    /// The subscription's JAR spider, for a playlist on Android TVBox's local server that only it can answer
+    /// (`LoopbackPlaylist`).
+    public var spider: LiveSpider?
     public var id: String { name + "|" + url.absoluteString }
-    public init(name: String, url: URL, headers: [String: String] = [:]) {
-        self.name = name; self.url = url; self.headers = headers
+    public init(name: String, url: URL, headers: [String: String] = [:], guide: String? = nil, spider: LiveSpider? = nil) {
+        self.name = name; self.url = url; self.headers = headers; self.guide = guide; self.spider = spider
     }
 }
 
@@ -258,10 +300,13 @@ public struct Subscription: Codable, Sendable {
     public let lives: [LiveSource]
     public let raw: [String: JSONValue]
     public var spiderURL: URL? {
-        guard let text = raw["spider"]?.string?.components(separatedBy: ";md5;").first else { return nil }
-        return try? WebAddress.resolve(text, relativeTo: origin)
+        guard let fields = raw["spider"]?.string?.components(separatedBy: ";md5;"),
+              let url = try? WebAddress.resolve(fields[0], relativeTo: origin) else { return nil }
+        if fields.count > 1 { DeclaredChecksums.shared.declare(fields[1], for: url) }
+        return url
     }
-    public static func parse(_ data: Data, origin: URL) throws -> Subscription {
+    /// `headers` are the ones written after the added address (`url|User-Agent=…`); a bare playlist's channels take them.
+    public static func parse(_ data: Data, origin: URL, headers: [String: String] = [:]) throws -> Subscription {
         let raw: [String: JSONValue]
         do { raw = try SubscriptionDocument.decode(data) } catch {
             // A lone Python or JavaScript spider imports as a subscription that holds just that source.
@@ -269,7 +314,7 @@ public struct Subscription: Codable, Sendable {
             // A bare M3U / TXT live playlist imports as a subscription that holds just that playlist.
             guard isLivePlaylist(data, origin: origin) else { throw error }
             return Subscription(origin: origin, importedAt: Date(), sites: [],
-                                lives: [LiveSource(name: L10n.text("Live TV"), url: origin)], raw: [:])
+                                lives: [LiveSource(name: L10n.text("Live TV"), url: origin, headers: headers)], raw: [:])
         }
         if raw["sites"] == nil, raw["lives"] == nil,
            raw["urls"] != nil || raw["storeHouse"] != nil {
@@ -281,12 +326,32 @@ public struct Subscription: Codable, Sendable {
                   let api = v["api"]?.string, let type = v["type"]?.int, seen.insert(key).inserted else { return nil }
             return Site(key: key, name: Site.localizedName(v) ?? v["name"]?.string ?? key, type: type, api: api, raw: v)
         }
-        let lives = (raw["lives"]?.array ?? []).compactMap { entry -> LiveSource? in
-            guard let v = entry.object, let address = v["url"]?.string,
-                  let url = (try? WebAddress.resolve(address, relativeTo: origin)) ?? LiveCatalog.platformAddress(address) else { return nil }
+        // A playlist on Android TVBox's local server may need the subscription's spider to answer it.
+        func spider() -> LiveSpider? {
+            LiveSpider.pick(sites, origin: origin, spider: raw["spider"]?.string?.components(separatedBy: ";md5;").first
+                .flatMap { try? WebAddress.resolve($0, relativeTo: origin) })
+        }
+        func live(_ v: [String: JSONValue], address: String, name: String?) -> LiveSource? {
+            let address = LoopbackPlaylist.normalize(address)
+            guard let url = (try? WebAddress.resolve(address, relativeTo: origin)) ?? LiveCatalog.platformAddress(address) else { return nil }
             var headers = v["header"]?.object?.compactMapValues(\.string) ?? [:]
             if let ua = v["ua"]?.string { headers["User-Agent"] = ua }
-            return LiveSource(name: Site.localizedName(v) ?? v["name"]?.string ?? L10n.text("Live TV"), url: url, headers: headers)
+            let guide = v["epg"]?.string.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+            return LiveSource(name: name ?? L10n.text("Live TV"), url: url, headers: headers, guide: guide,
+                              spider: LoopbackPlaylist.isLoopback(url) ? spider() : nil)
+        }
+        let lives = (raw["lives"]?.array ?? []).flatMap { entry -> [LiveSource] in
+            guard let v = entry.object else { return [] }
+            if let address = v["url"]?.string {
+                return live(v, address: address, name: Site.localizedName(v) ?? v["name"]?.string).map { [$0] } ?? []
+            }
+            // TVBox's first format: `{"group":"redirect","channels":[{"name":…,"urls":["proxy://do=live&…"]}]}`, where
+            // each channel is a playlist.
+            return (v["channels"]?.array ?? []).compactMap { channel -> LiveSource? in
+                guard let item = channel.object, let address = item["urls"]?.array?.first?.string,
+                      v["group"]?.string == "redirect" || address.lowercased().hasPrefix("proxy://") else { return nil }
+                return live(v, address: address, name: item["name"]?.string)
+            }
         }
         guard !sites.isEmpty || !lives.isEmpty else { throw TVError.invalidConfiguration }
         return Subscription(origin: origin, importedAt: Date(), sites: sites, lives: lives, raw: raw)
@@ -304,6 +369,51 @@ public struct Subscription: Codable, Sendable {
     }
 }
 
+extension Subscription {
+    /// The configuration's `hosts` redirects (`["original=alias", …]`), read as TVBox players read
+    /// them: split on the first `=`, a later entry for a name replacing an earlier one. Entries
+    /// without an alias, the legacy `=ip` form (which names no alias), and an alias that is not a
+    /// bare host are dropped.
+    public var hostRedirects: [HostRedirect] {
+        var order: [String] = [], byPattern: [String: String] = [:]
+        for entry in Self.hostEntries(raw["hosts"]) {
+            guard let equal = entry.firstIndex(of: "=") else { continue }
+            let pattern = String(entry[..<equal]).trimmingCharacters(in: .whitespaces).lowercased()
+            let target = String(entry[entry.index(after: equal)...]).trimmingCharacters(in: .whitespaces).lowercased()
+            guard !pattern.isEmpty, !target.isEmpty, target != "ip",
+                  !target.contains("/"), !target.contains("="), !target.contains(" ") else { continue }
+            if byPattern[pattern] == nil { order.append(pattern) }
+            byPattern[pattern] = target
+        }
+        return order.map { HostRedirect(pattern: $0, target: byPattern[$0]!) }
+    }
+
+    /// The configuration's `doh` providers, in order: what the viewer may choose from (`EncryptedDNS`).
+    public var dohProviders: [DohProvider] {
+        (raw["doh"]?.array ?? []).compactMap { item in
+            guard let fields = item.object, let url = fields["url"]?.string,
+                  let parsed = URL(string: url), parsed.scheme == "https" || parsed.scheme == "http" else { return nil }
+            return DohProvider(name: fields["name"]?.string ?? url, url: url,
+                               ips: fields["ips"]?.array?.compactMap(\.string) ?? [])
+        }
+    }
+
+    private static func hostEntries(_ value: JSONValue?) -> [String] {
+        if let text = value?.string { return text.isEmpty ? [] : [text] }
+        return value?.array?.compactMap(\.string) ?? []
+    }
+}
+
+/// Another address of a live channel, with the request headers it needs (#679).
+public struct ChannelLine: Codable, Hashable, Sendable {
+    public let url: URL
+    public let headers: [String: String]
+    public var catchup: ChannelCatchup?
+    public init(url: URL, headers: [String: String] = [:], catchup: ChannelCatchup? = nil) {
+        self.url = url; self.headers = headers; self.catchup = catchup
+    }
+}
+
 public struct Channel: Identifiable, Codable, Hashable, Sendable {
     public let name: String
     public let group: String
@@ -316,12 +426,56 @@ public struct Channel: Identifiable, Codable, Hashable, Sendable {
     public let resumePosition: Double?
     /// Subtitle files the source offers beside the video. Not saved: a plugin's addresses last one session.
     public var subtitles: [ExternalSubtitle] = []
+    /// Stretches the source marks as opening or ending credits. Not saved either.
+    public var skips: [PlaybackSkip] = []
+    /// The Bilibili part playing, for its chapters, subtitles and the account's watch progress. Not saved.
+    public var bilibiliPart: BilibiliAPI.Part? = nil
+    /// The qualities the source offers this episode in (原画, 代理…), when it offers more than one, and `quality` the one
+    /// playing: the player's Quality menu (#2371). Not saved.
+    public var qualities: [String] = []
+    public var quality: String? = nil
+    /// A live channel's other addresses, after `url`: a playlist that lists the channel more than once in a group, or
+    /// TVBox's `url1#url2`. The player tries the next when one doesn't play (#679). Saved with a favorite.
+    public var alternates: [ChannelLine] = []
+    /// The playlist's `tvg-id` (or `tvg-name`) for the channel, to find it in a program guide (#802). Saved.
+    public var guideID: String? = nil
+    /// Provider-declared history support for this address, saved with favorites.
+    public var catchup: ChannelCatchup? = nil
+    /// A finite programme generated from a catchup declaration; never a live-room or automatic next-channel item.
+    public var replay: ProgrammeReplay? = nil
+    /// Every address of the channel as a channel of its own, `url` first; just the channel when it has one.
+    public var lines: [Channel] {
+        [self] + alternates.map {
+            var line = Channel(name: name, group: group, url: $0.url, logo: logo, headers: $0.headers)
+            line.guideID = guideID
+            line.catchup = $0.catchup
+            return line
+        }
+    }
     public var displayGroup: String { group.isEmpty ? L10n.text("Ungrouped") : group }
     public var id: String { group + "|" + name + "|" + url.absoluteString }
     public init(name: String, group: String = "", url: URL, logo: URL? = nil, headers: [String: String] = [:], skipScope: String? = nil,
-                historyContext: PlaybackHistoryContext? = nil, resumePosition: Double? = nil, subtitles: [ExternalSubtitle] = []) {
+                historyContext: PlaybackHistoryContext? = nil, resumePosition: Double? = nil, subtitles: [ExternalSubtitle] = [],
+                skips: [PlaybackSkip] = [], bilibiliPart: BilibiliAPI.Part? = nil) {
         self.name = name; self.group = group; self.url = url; self.logo = logo; self.headers = headers; self.skipScope = skipScope
         self.historyContext = historyContext; self.resumePosition = resumePosition; self.subtitles = subtitles
+        self.skips = skips; self.bilibiliPart = bilibiliPart
     }
-    private enum CodingKeys: String, CodingKey { case name, group, url, logo, headers, skipScope, historyContext, resumePosition }
+    private enum CodingKeys: String, CodingKey { case name, group, url, logo, headers, skipScope, historyContext, resumePosition, alternates, guideID, catchup, replay }
+    /// Favorites saved before channels had lines have none.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        name = try values.decode(String.self, forKey: .name)
+        group = try values.decode(String.self, forKey: .group)
+        url = try values.decode(URL.self, forKey: .url)
+        logo = try values.decodeIfPresent(URL.self, forKey: .logo)
+        headers = try values.decode([String: String].self, forKey: .headers)
+        skipScope = try values.decodeIfPresent(String.self, forKey: .skipScope)
+        historyContext = try values.decodeIfPresent(PlaybackHistoryContext.self, forKey: .historyContext)
+        resumePosition = try values.decodeIfPresent(Double.self, forKey: .resumePosition)
+        alternates = try values.decodeIfPresent([ChannelLine].self, forKey: .alternates) ?? []
+        guideID = try values.decodeIfPresent(String.self, forKey: .guideID)
+        catchup = try values.decodeIfPresent(ChannelCatchup.self, forKey: .catchup)
+        replay = try values.decodeIfPresent(ProgrammeReplay.self, forKey: .replay)
+    }
 }

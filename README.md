@@ -12,8 +12,13 @@
 <p align="center">
   <a href="https://yingxia.getmegaportal.com"><b>yingxia.getmegaportal.com</b></a>
   &nbsp;·&nbsp;
+<<<<<<< HEAD
   <a href="https://download.getmegaportal.com/yingxia/1.8.13/Yingxia-1.8.13-macos-arm64.dmg">Download for Mac</a>
   (<a href="https://download.getmegaportal.com/yingxia/1.8.13/Yingxia-1.8.13-macos-x86_64.dmg">Intel</a>)
+=======
+  <a href="https://download.getmegaportal.com/yingxia/1.8.43/Yingxia-1.8.43-macos-arm64.dmg">Download for Mac</a>
+  (<a href="https://download.getmegaportal.com/yingxia/1.8.43/Yingxia-1.8.43-macos-x86_64.dmg">Intel</a>)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
   &nbsp;·&nbsp;
   <a href="#-get-it">iPhone, iPad &amp; Apple TV beta</a>
   &nbsp;·&nbsp;
@@ -24,7 +29,7 @@
 
 <p align="center">
   <img alt="SwiftUI" src="https://img.shields.io/badge/SwiftUI-native-0A84FF?logo=swift&logoColor=white">
-  <img alt="Platforms" src="https://img.shields.io/badge/tvOS%2017%20·%20iOS%2018%20·%20macOS%2015-1c1c1e?logo=apple&logoColor=white">
+  <img alt="Platforms" src="https://img.shields.io/badge/tvOS%2017%20·%20iOS%2017%20·%20macOS%2015-1c1c1e?logo=apple&logoColor=white">
   <a href="https://yingxia.getmegaportal.com/releases.json"><img alt="Latest version" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fyingxia.getmegaportal.com%2Freleases.json&query=%24.releases%5B0%5D.version&label=version&color=2dd4bf"></a>
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-8e8e93"></a>
 </p>
@@ -74,9 +79,15 @@ Yingxia (映匣) plays your TVBox subscriptions the way an Apple app should: liv
 
 | Platform | How |
 | --- | --- |
+<<<<<<< HEAD
 | **Mac** (macOS 15+, Apple silicon or Intel) | ✅ Free download for [Apple silicon](https://download.getmegaportal.com/yingxia/1.8.13/Yingxia-1.8.13-macos-arm64.dmg) or [Intel](https://download.getmegaportal.com/yingxia/1.8.13/Yingxia-1.8.13-macos-x86_64.dmg), signed and notarized. It updates itself. |
 | **iPhone & iPad** (iOS 17+) | 🧪 Public beta: [join on TestFlight](https://testflight.apple.com/join/dU6UNbzp). Or [download the IPA](https://download.getmegaportal.com/yingxia/1.8.13/Yingxia-1.8.13-ios.ipa) and [sideload it](Docs/INSTALL.md#install-on-iphone-or-ipad), or add the [AltStore source](Docs/INSTALL.md#altstore-and-sidestore). |
 | **Apple TV** (tvOS 17+) | 🧪 Public beta: [join on TestFlight](https://testflight.apple.com/join/SSgWEwSr) (open the invite on an iPhone or iPad signed in to the same Apple Account, then install from TestFlight on the TV). Or [download the IPA](https://download.getmegaportal.com/yingxia/1.8.13/Yingxia-1.8.13-tvos.ipa) and [sideload it](Docs/INSTALL.md#install-on-apple-tv). |
+=======
+| **Mac** (macOS 15+, Apple silicon or Intel) | ✅ Free download for [Apple silicon](https://download.getmegaportal.com/yingxia/1.8.43/Yingxia-1.8.43-macos-arm64.dmg) or [Intel](https://download.getmegaportal.com/yingxia/1.8.43/Yingxia-1.8.43-macos-x86_64.dmg), signed and notarized. It updates itself. |
+| **iPhone & iPad** (iOS 17+) | 🧪 Public beta on TestFlight: the public link is full, so send `/tf` with your iCloud or Gmail address to [@yingxia_sup_bot](https://t.me/yingxia_sup_bot) for an invitation to Yingxia Beta (100 places open every day at 20:00 UTC+8); Pro members send `/pro` for Yingxia Pro. Or [download the IPA](https://download.getmegaportal.com/yingxia/1.8.43/Yingxia-1.8.43-ios.ipa) and [sideload it](Docs/INSTALL.md#install-on-iphone-or-ipad), or add the [AltStore source](Docs/INSTALL.md#altstore-and-sidestore). |
+| **Apple TV** (tvOS 17+) | 🧪 Public beta: [join on TestFlight](https://testflight.apple.com/join/SSgWEwSr) (TestFlight on Apple TV needs tvOS 18 or later; open the invite on an iPhone or iPad signed in to the same Apple Account, then install from TestFlight on the TV). Or [download the IPA](https://download.getmegaportal.com/yingxia/1.8.43/Yingxia-1.8.43-tvos.ipa) and [sideload it](Docs/INSTALL.md#install-on-apple-tv). |
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 
 TestFlight is the easiest way: no computer needed, and new builds arrive on their own. TestFlight builds are always numbered 1.7.7 with the release's build number, for example 1.7.7 (31) for 1.7.12. The beta and a sideloaded copy use the same app ID, so keep one or the other. The [install guide](Docs/INSTALL.md) covers sideloading with your own Apple Account (a free one works), keeping the app signed, and fixing common problems.
 
@@ -106,6 +117,12 @@ Physical iPhone, iPad and Apple TV builds need your own signing team in Xcode. T
 | `Services/` | Cloudflare Workers for error reports, feedback and the App Review demo server |
 | `website/` | The [yingxia.getmegaportal.com](https://yingxia.getmegaportal.com) site, plus `releases.json`, the Mac appcasts and the AltStore source |
 | `Docs/` | Install guide, developer guide, runtime status, third-party notices |
+
+## Privacy when using Trakt
+
+Yingxia uses Trakt but is not endorsed or certified by Trakt.
+
+When you connect an account in Settings → Trakt, Yingxia sends the matched title's TMDB ID, episode number when applicable, and playback progress to Trakt so it can record your watch history. Trakt sign-in tokens stay in the Keychain on your device until you sign out. Choose **Sign Out** in Trakt settings to disconnect and remove those tokens. You can manage or delete activity already sent from your Trakt account. See [Yingxia's Privacy Policy](https://yingxia.getmegaportal.com/privacy/) for the rest of the app.
 
 ## 🙏 Acknowledgements
 

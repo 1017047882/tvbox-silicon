@@ -19,6 +19,7 @@ extension Store {
     private var active = false
     private var targets: [(MPRemoteCommand, Any)] = []
     private var artworkURL: URL?
+    /// Made once per cover: every new artwork object makes the Dynamic Island animate the cover again (#4099).
     private var artwork: MPMediaItemArtwork?
     private var artworkTask: Task<Void, Never>?
 
@@ -38,12 +39,19 @@ extension Store {
         var count: Int
         var seeking: Bool
         var video: Bool
+        var repeatMode: MusicRepeatMode
+        var shuffled: Bool
+        var advances: Bool
+        var rate: Double
+        var lyrics: String?
     }
 
     private var state: State {
         let music = store.music
         return State(track: music.track?.id, phase: music.phase, duration: music.duration, index: music.queue?.index,
-                     count: music.queue?.tracks.count ?? 0, seeking: music.seekingTo != nil, video: store.playing != nil)
+                     count: music.queue?.tracks.count ?? 0, seeking: music.seekingTo != nil, video: store.playing != nil,
+                     repeatMode: music.activeRepeat, shuffled: music.shuffled, advances: music.canAdvance,
+                     rate: music.playbackRate, lyrics: music.lyrics?.plainText)
     }
 
     private func observe() {
@@ -66,7 +74,15 @@ extension Store {
         }
         if !active { active = true; addTargets() }
         let commands = MPRemoteCommandCenter.shared()
-        commands.nextTrackCommand.isEnabled = music.queue?.hasNext == true
+        commands.nextTrackCommand.isEnabled = music.canAdvance
+        // Repeat One and All show on the Lock Screen, in Control Center and in the car; not for an audiobook (#3907).
+        commands.changeRepeatModeCommand.isEnabled = music.offersRepeat
+        commands.changeRepeatModeCommand.currentRepeatType = switch music.activeRepeat {
+        case .off: .off
+        case .all: .all
+        case .one: .one
+        }
+        commands.changeShuffleModeCommand.currentShuffleType = music.shuffled ? .items : .off
         commands.previousTrackCommand.isEnabled = true
 
         var info: [String: Any] = [
@@ -74,9 +90,13 @@ extension Store {
             MPMediaItemPropertyArtist: track.artistLine,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: music.seekingTo ?? music.position,
-            MPNowPlayingInfoPropertyPlaybackRate: music.phase == .playing ? 1.0 : 0.0,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            // An audiobook at 1.5x moves the Lock Screen's progress at 1.5x too, not ahead in jumps (#2540).
+            MPNowPlayingInfoPropertyPlaybackRate: music.phase == .playing ? music.playbackRate : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: music.playbackRate,
         ]
+        if let lyrics = music.lyrics?.plainText, !lyrics.isEmpty {
+            info[MPMediaItemPropertyLyrics] = lyrics
+        }
         if let album = track.album ?? music.queue?.source { info[MPMediaItemPropertyAlbumTitle] = album }
         if let duration = music.duration { info[MPMediaItemPropertyPlaybackDuration] = duration }
         if let queue = music.queue, queue.tracks.count > 1 {
@@ -98,7 +118,13 @@ extension Store {
         artworkTask?.cancel()
         guard let url else { return }
         artworkTask = Task { [weak self] in
-            guard let bitmap = await PosterPalette.image(url), !Task.isCancelled, let self, self.artworkURL == url else { return }
+            // Sources hand out covers about 300 pixels on a side, soft on the Lock Screen: ask for the
+            // size the Now Playing screen shows (`MusicArtwork`), which also finds its copy already decoded.
+            let side = MusicArtwork.side(nil)
+            let large = MusicCovers.upscaled(url, side: side) ?? url
+            var image = await PosterPalette.image(large, pixels: side)
+            if image == nil, large != url, !Task.isCancelled { image = await PosterPalette.image(url, pixels: side) }
+            guard let bitmap = image, !Task.isCancelled, let self, self.artworkURL == url else { return }
             self.artwork = Self.artwork(UIImage(cgImage: bitmap))
             self.update()
         }
@@ -129,10 +155,26 @@ extension Store {
         on(commands.pauseCommand) { music, _ in music.pause(); return .success }
         on(commands.togglePlayPauseCommand) { music, _ in music.toggle(); return .success }
         on(commands.nextTrackCommand) { music, _ in
-            guard music.queue?.hasNext == true else { return .noSuchContent }
+            guard music.canAdvance else { return .noSuchContent }
             music.next(); return .success
         }
         on(commands.previousTrackCommand) { music, _ in music.previous(); return .success }
+        // The car's and the Lock Screen's repeat and shuffle buttons (#1281).
+        on(commands.changeRepeatModeCommand) { music, event in
+            guard let event = event as? MPChangeRepeatModeCommandEvent else { return .commandFailed }
+            let mode: MusicRepeatMode = switch event.repeatType {
+            case .one: .one
+            case .all: .all
+            default: .off
+            }
+            music.setRepeat(mode)
+            return .success
+        }
+        on(commands.changeShuffleModeCommand) { music, event in
+            guard let event = event as? MPChangeShuffleModeCommandEvent else { return .commandFailed }
+            music.setShuffle(event.shuffleType != .off)
+            return .success
+        }
         on(commands.changePlaybackPositionCommand) { music, event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             music.seek(to: event.positionTime); return .success

@@ -76,7 +76,11 @@ struct XunleiSignInView: View {
                         }
                         .font(.headline).frame(maxWidth: .infinity)
                     }
+<<<<<<< HEAD
                     .settingsButton(prominent: true).tvLargeControl()
+=======
+                    .settingsButton(prominent: true).appControlSize(.large)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                     .disabled(busy || (challenge == nil ? XunleiSignIn.normalized(mobile) == nil : code.trimmingCharacters(in: .whitespaces).isEmpty))
                     if challenge != nil {
                         Button(L10n.text("Send Again")) { code = ""; challenge = nil; Task { await send() } }

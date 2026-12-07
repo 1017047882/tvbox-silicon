@@ -23,17 +23,34 @@ public struct PlaybackInfo: Equatable, Sendable {
     public var download: Double?
     /// The Dolby Vision profile the playing picture carries (its dvcC/dvvC box: 5, 8, …), else nil.
     public var dolbyVisionProfile: Int?
+<<<<<<< HEAD
     /// The source's Dolby Vision profile when the repackager served its picture without it: profile 7's two
     /// layers, which Apple devices don't decode, play as their HDR10 base.
+=======
+    /// The source's Dolby Vision profile when the repackager served its picture without it or as another profile:
+    /// profile 7's two layers, which Apple devices don't decode, play as profile 8.1 (the base layer and Dolby's
+    /// metadata), or as their HDR10 base when the picture is converted.
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     public var droppedDolbyVisionProfile: Int?
     /// Whether this device decodes the video's format in hardware; nil when unknown.
     public var hardwareDecoding: Bool?
     /// The rate frames reach the screen when Smooth Motion adds in-between frames (60), else nil.
     public var smoothedFrameRate: Double?
+<<<<<<< HEAD
+=======
+    /// The upscaler drawing the frames on screen (#3646): "SR" (Apple's super resolution), "Anime4K", "Waifu2x".
+    /// Nil unless it really upscales now: switched on, it steps aside for a picture as big as the screen, HDR or heat.
+    public var upscaler: String?
+    /// SDR to HDR turns the frames on screen into HDR ones.
+    public var convertedToHDR = false
+    /// The size in bytes of the file the video plays from (#3636), where the app knows it: a file here, a drive's
+    /// file, a web server's single file. A stream (HLS) has none.
+    public var fileSize: Int64?
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 
     public init() {}
 
-    public var isEmpty: Bool { video == nil && audio == nil && network() == nil }
+    public var isEmpty: Bool { video == nil && audio == nil && network() == nil && file() == nil }
 
     /// "HEVC · 3840×2160 · 23.98 fps · HDR10"
     public var video: String? {
@@ -72,6 +89,7 @@ public struct PlaybackInfo: Equatable, Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+<<<<<<< HEAD
     /// The tags over the seek bar, in MiraPlay's order: how the video is decoded, its range, its format, its size,
     /// its frame rate and its bitrate. ["HW", "DV P8", "H265", "4K", "24FPS", "25Mbps"]; with Smooth Motion
     /// "24→60FPS" (#519); profile 7 played as its HDR10 base "DV P7→HDR10".
@@ -98,6 +116,63 @@ public struct PlaybackInfo: Equatable, Sendable {
         return tags
     }
 
+=======
+    /// "File Size 12.3 GB"
+    public func file(language: String? = nil) -> String? {
+        guard let fileSize, fileSize > 0 else { return nil }
+        return L10n.text("File Size %@", Self.fileBytes(fileSize, spaced: true), language: language)
+    }
+
+    /// The tags over the seek bar, in MiraPlay's order: how the video is decoded, its range, its format, its size,
+    /// its frame rate, its bitrate and its file's size. ["HW", "DV P8", "H265", "4K", "24FPS", "25Mbps", "12.3GB"];
+    /// with Smooth Motion "24→60FPS" (#519); profile 7 played as 8.1 "DV P7→P8.1", as its HDR10 base "DV P7→HDR10".
+    /// Upscaled, the upscaler follows the size ("720P", "Anime4K"), and SDR made HDR is "SDR→HDR" (#3646).
+    public var badges: [String] { tags.map(\.text) }
+
+    /// One of the tags over the seek bar, with what it tells, which a tag style may hide or color (#3935).
+    public struct Tag: Hashable, Sendable {
+        public var kind: PlaybackTagStyle.Kind
+        public var text: String
+        public init(_ kind: PlaybackTagStyle.Kind, _ text: String) { self.kind = kind; self.text = text }
+    }
+
+    /// `badges` with what each tells.
+    public var tags: [Tag] {
+        var tags: [Tag] = []
+        if let hardwareDecoding, videoCodec != nil { tags.append(Tag(.decoding, hardwareDecoding ? "HW" : "SW")) }
+        let code = videoCodec.map(Self.fourCC)
+        if let dolbyVisionProfile, let source = droppedDolbyVisionProfile, source != dolbyVisionProfile {
+            tags.append(Tag(.range, "DV P\(source)→P\(dolbyVisionProfile).1"))
+        } else if let dolbyVisionProfile { tags.append(Tag(.range, "DV P\(dolbyVisionProfile)")) }
+        else if let code, Self.dolbyVision.contains(code) { tags.append(Tag(.range, "DV")) }
+        else if let range = transferFunction.flatMap(Self.dynamicRange) {
+            tags.append(Tag(.range, droppedDolbyVisionProfile.map { "DV P\($0)→" + range } ?? range))
+        } else if convertedToHDR { tags.append(Tag(.range, "SDR→HDR")) }
+        if let code, let short = Self.shortVideoName(code) { tags.append(Tag(.codec, short)) }
+        if let size = Self.sizeName(width: width, height: height) { tags.append(Tag(.resolution, size)) }
+        if let upscaler, !upscaler.isEmpty { tags.append(Tag(.resolution, upscaler)) }
+        if let frameRate, frameRate.isFinite, frameRate > 0 {
+            let source = Self.roundedRate(frameRate)
+            if let smoothedFrameRate, smoothedFrameRate.isFinite, Self.roundedRate(smoothedFrameRate) > source {
+                tags.append(Tag(.frameRate, "\(source)→\(Self.roundedRate(smoothedFrameRate))FPS"))
+            } else {
+                tags.append(Tag(.frameRate, "\(source)FPS"))
+            }
+        }
+        if let bitrate, bitrate.isFinite, bitrate > 0 { tags.append(Tag(.bitrate, Self.shortBits(bitrate))) }
+        // How big the file is (#3636): of two copies of a 4K film, the bigger one is usually the sharper.
+        if let fileSize, fileSize > 0 { tags.append(Tag(.fileSize, Self.fileBytes(fileSize, spaced: false))) }
+        return tags
+    }
+
+    /// 850 MB, 12.3 GB, 105 GB (decimal units, as the Files app counts); "850MB" in a tag.
+    static func fileBytes(_ bytes: Int64, spaced: Bool) -> String {
+        let value = Double(bytes)
+        let (amount, unit) = value >= 1e9 ? (value / 1e9, "GB") : value >= 1e6 ? (value / 1e6, "MB") : (value / 1e3, "KB")
+        return number(amount, digits: unit == "GB" && amount < 100 ? 1 : 0) + (spaced ? " " : "") + unit
+    }
+
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// 850Kbps, 2.5Mbps, 25Mbps.
     static func shortBits(_ perSecond: Double) -> String {
         if perSecond < 1_000_000 { return "\(Int((perSecond / 1000).rounded()))Kbps" }

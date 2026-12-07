@@ -1,5 +1,6 @@
 import Perception
 import SwiftUI
+import Accelerate
 import CoreImage
 import ImageIO
 import TVCore
@@ -17,21 +18,30 @@ struct DiscoverPaint: @unchecked Sendable {
 
 actor DiscoverPainter {
     static let shared = DiscoverPainter()
-    private let context = CIContext(options: [.cacheIntermediates: false])
+    private lazy var context = CIContext(options: [.cacheIntermediates: false])
     private var cache: [String: DiscoverPaint] = [:]
     private var order: [String] = []
     private var pending: [String: Task<DiscoverPaint?, Never>] = [:]
 
     /// `headers` for a source's poster; `soft` blurs the whole cover, for a poster standing in for a backdrop (Watch Now's
-    /// Up Next), whose sharp half would show its low resolution at the size of the screen.
-    func paint(_ source: URL, headers: [String: String] = [:], soft: Bool = false) async -> DiscoverPaint? {
-        let key = (soft ? "soft|" : "") + source.absoluteString
+    /// Up Next), whose sharp half would show its low resolution at the size of the screen. `shortFootWhenWide`: a
+    /// landscape picture (a video site's thumbnail) blurs and fades only its lowest third, not its lower half: in the
+    /// iPhone's portrait hero it is about half as tall as a poster, and the usual foot left most of it a blur.
+    func paint(_ source: URL, headers: [String: String] = [:], soft: Bool = false, shortFootWhenWide: Bool = false) async -> DiscoverPaint? {
+        let key = (soft ? "soft|" : "") + (shortFootWhenWide ? "wide|" : "") + source.absoluteString
         if let cached = cache[key] { return cached }
         if let task = pending[key] { return await task.value }
         // The rails use w500; the full-width cover needs enough pixels for the phone's display.
         let url = ["images.tmdb.org", "image.tmdb.org"].contains(source.host ?? "")
             ? URL(string: source.absoluteString.replacingOccurrences(of: "/w500/", with: "/w1280/").replacingOccurrences(of: "/w780/", with: "/w1280/")) ?? source : source
-        let task = Task { await self.render(url, headers: headers, soft: soft) }
+        let task = Task {
+            #if DEBUG
+            // QA: hold covers back to see the heroes' loading dots (-qaHeroCoverDelay <seconds>).
+            let qaDelay = UserDefaults.standard.double(forKey: "qaHeroCoverDelay")
+            if qaDelay > 0 { try? await Task.sleep(for: .seconds(qaDelay)) }
+            #endif
+            return await self.render(url, headers: headers, soft: soft, shortFootWhenWide: shortFootWhenWide)
+        }
         pending[key] = task
         let result = await task.value
         pending[key] = nil
@@ -43,10 +53,17 @@ actor DiscoverPainter {
         return result
     }
 
-    private func render(_ url: URL, headers: [String: String], soft: Bool) async -> DiscoverPaint? {
+    /// Where the foot starts, as fractions of the height from the bottom: sharp above `blurTop`, all blurred below
+    /// `blurBottom`, fading into the colour from `fadeTop` down to `fadeBottom`.
+    private struct Foot {
+        var blurTop = 0.62, blurBottom = 0.38, fadeTop = 0.52, fadeBottom = 0.015
+        static let short = Foot(blurTop: 0.36, blurBottom: 0.14, fadeTop: 0.3, fadeBottom: 0)
+    }
+
+    private func render(_ url: URL, headers: [String: String], soft: Bool, shortFootWhenWide: Bool) async -> DiscoverPaint? {
         var request = URLRequest(url: url)
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MetadataProxy.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -56,25 +73,97 @@ actor DiscoverPainter {
                 kCGImageSourceShouldCacheImmediately: true,
               ] as CFDictionary) else { return nil }
         let rgb = palette(decoded)
+        let foot = shortFootWhenWide && decoded.width > decoded.height ? Foot.short : Foot()
+        #if os(iOS)
+        // On Mac, Core Image can leave Metal's shared archive locked when the iOS app is suspended.
+        if ProcessInfo.processInfo.isiOSAppOnMac {
+            guard let result = Self.renderWithCoreGraphics(decoded, tint: rgb, soft: soft, foot: foot) else { return nil }
+            return DiscoverPaint(image: result, red: rgb.0, green: rgb.1, blue: rgb.2)
+        }
+        #endif
         let image = CIImage(cgImage: decoded)
         let rect = image.extent
         let blurred = image.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: rect.width * (soft ? 0.09 : 0.055)]).cropped(to: rect)
         let mask = CIFilter(name: "CILinearGradient", parameters: [
-            "inputPoint0": CIVector(x: 0, y: rect.height * 0.62),
-            "inputPoint1": CIVector(x: 0, y: rect.height * 0.38),
+            "inputPoint0": CIVector(x: 0, y: rect.height * foot.blurTop),
+            "inputPoint1": CIVector(x: 0, y: rect.height * foot.blurBottom),
             "inputColor0": CIColor.black, "inputColor1": CIColor.white,
         ])!.outputImage!.cropped(to: rect)
         let progressive = soft ? blurred : blurred.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: mask])
         let tint = CIColor(red: rgb.0, green: rgb.1, blue: rgb.2)
         let fade = CIFilter(name: "CILinearGradient", parameters: [
-            "inputPoint0": CIVector(x: 0, y: rect.height * 0.52),
-            "inputPoint1": CIVector(x: 0, y: rect.height * 0.015),
+            "inputPoint0": CIVector(x: 0, y: rect.height * foot.fadeTop),
+            "inputPoint1": CIVector(x: 0, y: rect.height * foot.fadeBottom),
             "inputColor0": CIColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 0),
             "inputColor1": tint,
         ])!.outputImage!.cropped(to: rect)
         let composited = fade.composited(over: progressive)
         guard let result = context.createCGImage(composited, from: rect) else { return nil }
         return DiscoverPaint(image: result, red: rgb.0, green: rgb.1, blue: rgb.2)
+    }
+
+    private static func renderWithCoreGraphics(_ image: CGImage, tint: (Double, Double, Double), soft: Bool, foot: Foot) -> CGImage? {
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        func bitmap(width: Int, height: Int) -> CGContext? {
+            CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                      space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        }
+
+        let width = image.width, height = image.height
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        guard let blurred = Self.blurred(image, sigma: soft ? 0.09 : 0.055, space: colorSpace),
+              let output = bitmap(width: width, height: height) else { return nil }
+        output.interpolationQuality = .high
+
+        func gradient(_ bottom: CGColor, _ top: CGColor, from lower: CGFloat, to upper: CGFloat) {
+            guard let ramp = CGGradient(colorsSpace: colorSpace, colors: [bottom, top] as CFArray, locations: [0, 1]) else { return }
+            output.drawLinearGradient(ramp, start: CGPoint(x: 0, y: rect.height * lower),
+                                      end: CGPoint(x: 0, y: rect.height * upper),
+                                      options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        }
+
+        if soft {
+            output.draw(blurred, in: rect)
+        } else {
+            output.draw(image, in: rect)
+            output.beginTransparencyLayer(auxiliaryInfo: nil)
+            output.draw(blurred, in: rect)
+            output.setBlendMode(.destinationIn)
+            gradient(CGColor(gray: 1, alpha: 1), CGColor(gray: 1, alpha: 0), from: foot.blurBottom, to: foot.blurTop)
+            output.endTransparencyLayer()
+        }
+
+        let color = CGColor(srgbRed: tint.0, green: tint.1, blue: tint.2, alpha: 1)
+        gradient(color, color.copy(alpha: 0) ?? color, from: foot.fadeBottom, to: foot.fadeTop)
+        return output.makeImage()
+    }
+
+    /// Core Image's Gaussian blur, on the CPU: a copy small enough to be quick, blurred with four box passes (as good as a
+    /// Gaussian at this size), which the full-size draw then enlarges smoothly. Without the blur, a copy that small
+    /// enlarged into visible squares. `sigma` is a fraction of the width, like the Core Image radius above.
+    /// At most 192 pixels wide; also the fill behind a portrait cover on a landscape card (`PosterImage.whole`).
+    static func blurred(_ image: CGImage, sigma: Double, space: CGColorSpace) -> CGImage? {
+        let width = min(image.width, 192)
+        let height = max(1, Int((Double(image.height) * Double(width) / Double(image.width)).rounded()))
+        let rowBytes = width * 4
+        guard let small = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: rowBytes,
+                                    space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = small.data, let scratch = malloc(rowBytes * height) else { return nil }
+        defer { free(scratch) }
+        small.interpolationQuality = .high
+        small.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        // n passes of a box w pixels wide spread a pixel as far as a Gaussian with the variance n(w^2 - 1)/12.
+        let deviation = Double(width) * sigma
+        let box = UInt32((3 * deviation * deviation + 1).squareRoot().rounded()) | 1
+        var picture = vImage_Buffer(data: pixels, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: rowBytes)
+        var spare = vImage_Buffer(data: scratch, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: rowBytes)
+        for _ in 0..<2 {
+            // Edge-extended, as `clampedToExtent()` is for Core Image; every channel is blurred alike, alpha included.
+            guard vImageBoxConvolve_ARGB8888(&picture, &spare, nil, 0, 0, box, box, nil, vImage_Flags(kvImageEdgeExtend)) == kvImageNoError,
+                  vImageBoxConvolve_ARGB8888(&spare, &picture, nil, 0, 0, box, box, nil, vImage_Flags(kvImageEdgeExtend)) == kvImageNoError
+            else { return nil }
+        }
+        return small.makeImage()
     }
 
     private func palette(_ image: CGImage) -> (Double, Double, Double) {
@@ -117,16 +206,34 @@ struct DiscoverBackdrop: View {
     let scrollY: CGFloat
     let trailer: TMDBMatch.Trailer?
     let playsTrailer: Bool
+    /// With no hero poster, the theme's canvas in the page's appearance, as on the other tabs, instead of the plain
+    /// near-black one (#4291).
+    var plainFollowsScheme = false
+    @Environment(\.colorScheme) private var scheme
+    /// The hero's own cover on Watch Now and Discover: dots while it loads and Halftone grow as it comes (HeroCover.swift).
+    var heroCover = false
+    var coverFailed = false
+    /// Watch Now's portrait hero on iPhone: the cover as wide as the page from its top, as a title's page shows its poster,
+    /// rather than filling the box zoomed in by a fifth, which cut off the top of the picture and its sides.
+    var fitsWidth = false
     @State private var videoReady = false
     /// Mac: the floating sidebar's width, which the split view reports as a leading inset.
     @State private var leadingInset: CGFloat = 0
+<<<<<<< HEAD
+=======
+    /// The width the backdrop spans once it runs under the safe areas. `width` is the page's, inside them: where the
+    /// screen has side insets (the iPhone Duo's side bars and cameras, a phone held sideways), art only `width` wide
+    /// stood in the middle with bare strips of its colour on both sides (#3026).
+    @State private var bleedWidth: CGFloat = 0
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     var body: some View {
         WithPerceptionTracking {
         #if os(tvOS)
         ZStack(alignment: .top) {
             Color(red: 0.018, green: 0.028, blue: 0.035)
             ZStack {
-                if let paint {
+                HeroCoverStage(paint: paint, failed: coverFailed, box: CGSize(width: width, height: heroHeight),
+                               visible: scrollY < heroHeight, ground: Color(red: 0.018, green: 0.028, blue: 0.035), enabled: heroCover) { paint in
                     Image(decorative: paint.image, scale: 1).resizable().scaledToFill()
                         .frame(width: width, height: heroHeight).clipped()
                 }
@@ -134,13 +241,14 @@ struct DiscoverBackdrop: View {
                     DiscoverTrailer(trailer: trailer).frame(width: width, height: heroHeight).clipped()
                 }
                 LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .leading, endPoint: .trailing)
-                LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: Color(red: 0.018, green: 0.028, blue: 0.035), location: 1)], startPoint: .top, endPoint: .bottom)
+                LinearGradient(stops: [.init(color: .clear, location: 0.6), .init(color: Color(red: 0.018, green: 0.028, blue: 0.035), location: 1)], startPoint: .top, endPoint: .bottom)
             }
             .frame(width: width, height: heroHeight)
             .offset(y: -max(0, scrollY) * 0.6)
             .opacity(Double(max(0, 1 - max(0, scrollY) / max(heroHeight, 1))))
         }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
         #else
+<<<<<<< HEAD
         mobileBackdrop
         #endif
 
@@ -160,6 +268,53 @@ struct DiscoverBackdrop: View {
                     }
                     .frame(width: width + leadingInset, height: heroHeight)
                     .clipped()
+=======
+        let artWidth = max(width, bleedWidth)
+        ZStack(alignment: .top) {
+            Group {
+                if let color = paint?.color { color }
+                else if plainFollowsScheme { ThemeCanvas(palette: ColorThemes.shared.current.palette, dark: scheme == .dark) }
+                else { Color(white: 0.06) }
+            }
+            HeroCoverStage(paint: paint, failed: coverFailed, box: CGSize(width: width, height: heroHeight),
+                           visible: scrollY < heroHeight, drift: -max(0, scrollY) * 0.78, enabled: heroCover) { paint in
+                // Fitting the width: the cover's own height (a poster's foot already fades into its colour), but no less
+                // than most of the box, so a landscape picture still fills it, cropped at the sides.
+                let pictureHeight = fitsWidth
+                    ? max(artWidth * CGFloat(paint.image.height) / CGFloat(max(paint.image.width, 1)), heroHeight * 0.6) : heroHeight
+                // The page's width for layout, the whole bleed for the art: in an overlay, so the wider art doesn't
+                // widen the page under the side bars.
+                Color.clear.frame(width: width, height: heroHeight).overlay(alignment: .top) {
+                    Image(decorative: paint.image, scale: 1).resizable().scaledToFill()
+                        .frame(width: artWidth, height: pictureHeight)
+                        // Fitting the width, pulling down stretches it from its top edge, which stays put.
+                        .scaleEffect(fitsWidth ? 1 + max(0, -scrollY) / max(pictureHeight, 1) : 1.2 + max(0, -scrollY) / max(heroHeight, 1),
+                                     anchor: fitsWidth ? .top : .center)
+                        .offset(y: fitsWidth ? -max(0, scrollY) * 0.78 : -scrollY * 0.78)
+                        .opacity(max(0, 1 - max(0, scrollY - heroHeight * 0.45) / (heroHeight * 0.55)))
+                        .opacity(videoReady ? 0 : 1)
+                        .frame(width: artWidth, height: heroHeight, alignment: .top).clipped()
+                        // The foot fades into the colour under it. Drawn over in that colour, not masked: a mask over art
+                        // that moves with the scroll was rendered offscreen again on every frame (#3412). The same
+                        // picture: the art shows through the gradient as it did through the mask.
+                        .overlay {
+                            LinearGradient(stops: [.init(color: paint.color.opacity(0), location: 0.72), .init(color: paint.color, location: 1)],
+                                           startPoint: .top, endPoint: .bottom)
+                        }
+                }
+            }
+            if let trailer, playsTrailer {
+                // On the Mac the video runs on under the sidebar, mirrored there, while staying centred on the page
+                // (the inset is 0 elsewhere); elsewhere it spans the bleed as the art does. An overlay, so the wider
+                // video doesn't widen the page.
+                Color.clear.frame(width: width, height: heroHeight).overlay(alignment: leadingInset > 0 ? .trailing : .center) {
+                    DiscoverTrailer(trailer: trailer, mirrorWidth: leadingInset) { ready in
+                        withAnimation(.easeOut(duration: 0.4)) { videoReady = ready }
+                    }
+                        .frame(width: artWidth + leadingInset, height: heroHeight)
+                        .clipped()
+                }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                     .offset(y: -max(0, scrollY) * 0.78)
                     .opacity(Double(max(0, 1 - max(0, scrollY) / max(heroHeight * 0.35, 1))))
                     .allowsHitTesting(false)
@@ -173,6 +328,19 @@ struct DiscoverBackdrop: View {
             .tvOnChange(of: trailer?.key) { _, _ in videoReady = false }
             .tvOnChange(of: playsTrailer) { _, plays in if !plays { videoReady = false } }
         }
+<<<<<<< HEAD
+=======
+        #if os(macOS)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.leading } action: { leadingInset = $0 }
+        #endif
+        // Measured inside the full bleed below: the whole span the colour fills.
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { bleedWidth = $0 }
+        .discoverFullBleed()
+        .accessibilityHidden(true)
+        .onChange(of: trailer?.key) { _, _ in videoReady = false }
+        .onChange(of: playsTrailer) { _, plays in if !plays { videoReady = false } }
+        #endif
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
     private var imageOpacity: Double {
         let fadeStart = heroHeight * 0.45

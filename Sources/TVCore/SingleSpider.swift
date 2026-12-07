@@ -21,12 +21,18 @@ extension Site {
 }
 
 extension Subscription {
+    /// A lone spider added by its own address (`singleSpider`): the subscription's file is the script its source runs.
+    var isSingleSpider: Bool { sites.count == 1 && sites[0].api == origin.absoluteString && raw["spider"] == nil }
     /// A lone spider script, a Python `base.spider` class or a CatVod JavaScript spider, added as
     /// a subscription of its own that holds just that source, as a TVBox configuration would list
     /// it: type 3, with the script's address as its api. Nil when `data` is neither.
     static func singleSpider(_ data: Data, origin: URL) -> Subscription? {
         let runtime: SourceRuntime
-        if Site.sniffedRuntime(data) == .python { runtime = .python }
+        // A file named `.py` is a Python spider, whatever it imports: a script that declares a bare
+        // `class Spider:` never imports base.spider, so its content says nothing, but the host runs it all the
+        // same (#2156).
+        if origin.pathExtension.lowercased() == "py", !data.starts(with: Data("PK".utf8)) { runtime = .python }
+        else if Site.sniffedRuntime(data) == .python { runtime = .python }
         else if Site.isJavaScriptSpider(data) { runtime = .javascript }
         else { return nil }
         let file = origin.deletingPathExtension().lastPathComponent
@@ -56,15 +62,37 @@ public enum ImportedFiles {
         #endif
     }
 
+    /// Which of several picked files are added as subscriptions. With a subscription among them (a JSON, a playlist),
+    /// only the first one is: scripts picked alongside it are its supporting files, which a bare `api` like `视频.js`
+    /// needs beside it (#2902). Picked on their own, every script is a spider of its own (#4408).
+    public static func subscriptions(among files: [URL]) -> [URL] {
+        if let subscription = files.first(where: { !isScript($0) }) { return [subscription] }
+        return files
+    }
+
+    static func isScript(_ file: URL) -> Bool { ["js", "py"].contains(file.pathExtension.lowercased()) }
+
     /// Copies a picked file in, replacing an earlier copy of the same name, and returns its address.
     public static func add(_ file: URL) throws -> URL {
         let name = file.lastPathComponent.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         guard !name.isEmpty else { throw TVError.invalidURL }
-        let data = try Data(contentsOf: file)
+        let data = try read(file)
         guard data.count <= 20_000_000 else { throw TVError.unsupported(L10n.text("The playlist exceeds 20 MB. Use a smaller subscription.")) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: directory.appendingPathComponent(name), options: .atomic)
         return address(name)
+    }
+
+    /// Reads a picked or opened file through a file coordinator, which first downloads an iCloud Drive file
+    /// that is only a placeholder on this device; a plain read fails on those.
+    public static func read(_ file: URL) throws -> Data {
+        var coordination: NSError?
+        var result: Result<Data, Error> = .failure(TVError.invalidURL)
+        NSFileCoordinator().coordinate(readingItemAt: file, options: .withoutChanges, error: &coordination) { url in
+            result = Result { try Data(contentsOf: url) }
+        }
+        if let coordination { throw coordination }
+        return try result.get()
     }
 
     /// Deletes the copy behind an address on the reserved host; any other address is left alone.
@@ -75,6 +103,21 @@ public enum ImportedFiles {
 
     public static func isImported(_ address: String) -> Bool { URL(string: address)?.host?.lowercased() == host }
 
+    /// The names of the files here, sorted (the assistant's script tools, App/Agent/Tools).
+    public static func names() -> [String] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names.filter { !$0.hasPrefix(".") }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// The copy named `name`, straight in the folder; nil for a name that would reach outside it.
+    public static func file(named name: String) -> URL? {
+        guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains("\\") else { return nil }
+        return directory.appending(path: name)
+    }
+
+    /// The address a subscription or source uses for the copy named `name`.
+    public static func address(named name: String) -> URL { address(name) }
+
     static func address(_ name: String) -> URL {
         var components = URLComponents()
         components.scheme = "https"; components.host = host; components.path = "/" + name
@@ -82,8 +125,13 @@ public enum ImportedFiles {
     }
 
     /// The copy behind an address on the reserved host: one file, straight in the folder.
+<<<<<<< HEAD
     private static func file(for url: URL) -> URL? {
         guard url.host?.lowercased() == host else { return nil }
+=======
+    static func file(for url: URL) -> URL? {
+        guard url.host()?.lowercased() == host else { return nil }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         let parts = url.pathComponents.filter { $0 != "/" }
         guard parts.count == 1, let name = parts.first, !name.hasPrefix(".") else { return directory.appendingPathComponent(".missing") }
         return directory.appendingPathComponent(name)
@@ -92,7 +140,28 @@ public enum ImportedFiles {
     /// What an address on the reserved host holds; nil for every other address, which loads as usual.
     static func data(at url: URL) throws -> Data? {
         guard let file = file(for: url) else { return nil }
-        guard let data = try? Data(contentsOf: file) else { throw TVError.unsupported(L10n.text("This file is no longer on this device. Add it again.")) }
+        guard let data = try? Data(contentsOf: file) else {
+            // A config added as a file can name files beside it (`./x.js`, `./py/x.py`), and only the config itself was
+            // added. That isn't a file from another device, so it says what is missing instead. A file right beside the
+            // config has a one-part address like a file added on its own, and said "hasn't reached this device" (#4153).
+            // A subscription's own file missing here, one added on another device, never gets this far: its row says so
+            // and it isn't loaded (`Store.fetch`, #842), so what is read here is a file a loaded config names.
+            throw TVError.unsupported(L10n.text("This source needs %@, a file next to its config. Only the config file itself was added, so add the config by its web address instead.", "." + url.path(percentEncoded: false)))
+        }
         return data
+    }
+
+    /// What a file's address says when its copy isn't here. The subscription list follows the viewer to their other
+    /// devices through iCloud, and a file's copy only when it is small (`syncedTexts`, #1235), so this is nearly always a
+    /// large file, or one still on its way, added on another device (#842).
+    /// Shown on a subscription's row, before anything is read from it.
+    public static var missingMessage: String {
+        L10n.text("This file hasn't reached this device. A small file added on another device syncs through iCloud; for a large one, use a web address instead.")
+    }
+
+    /// An address on the reserved host whose copy isn't on this device.
+    public static func isMissing(_ address: String) -> Bool {
+        guard let url = URL(string: address), let file = file(for: url) else { return false }
+        return !FileManager.default.fileExists(atPath: file.path)
     }
 }

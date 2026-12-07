@@ -16,7 +16,11 @@ public class HostCompatibilityTest {
             }
             return;
         }
+<<<<<<< HEAD
         reflectiveArrayCloneWorks(); conversionCacheReusesAndRepairs(); partialInitializationDoesNotHideWorkingSources(); recommendationsMerge(); androidBase64IsLenient(); stateSurvivesAndRestores(); interfaceCallsExecute(); sourceFailuresStaySpecific(); categoryFiltersReachTheSpider(); androidScreensAreNamed(); cloudLoginReturnsToTheApp(); asyncCloudLoginEndsPlayback(); packageContextExists(); androidLogHasEveryOverload(); androidDrawingWorks(); pluginKeepsItsOwnSlf4j(); conversionFailuresNameTheClass();
+=======
+        reflectiveArrayCloneWorks(); conversionCacheReusesAndRepairs(); partialInitializationDoesNotHideWorkingSources(); recommendationsMerge(); androidBase64IsLenient(); stateSurvivesAndRestores(); interfaceCallsExecute(); sourceFailuresStaySpecific(); categoryFiltersReachTheSpider(); androidScreensAreNamed(); cloudLoginReturnsToTheApp(); asyncCloudLoginEndsPlayback(); packageContextExists(); androidLogHasEveryOverload(); androidDrawingWorks(); pluginKeepsItsOwnSlf4j(); conversionFailuresNameTheClass(); spiderApiSpidersLink();
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         System.out.println("Java host regression checks passed (state, interface bytecode, HTTP failures, Android context).");
     }
 
@@ -76,6 +80,21 @@ public class HostCompatibilityTest {
         check(android.util.Log.w("test", "warning", null) == 0 && android.util.Log.getStackTraceString(null).isEmpty(), "Log rejected a null error");
     }
 
+    /** XBPQ/HBPQ-family spider: initApi(SpiderApi) made getMethod fail with NoClassDefFoundError (report f2569793770e). */
+    public static class ApiSpider extends Spider {
+        com.github.catvod.crawler.SpiderApi api;
+        @Override public void initApi(com.github.catvod.crawler.SpiderApi api) { this.api = api; super.initApi(api); }
+    }
+    private static void spiderApiSpidersLink() throws Exception {
+        check(ApiSpider.class.getMethod("init", android.content.Context.class) != null, "A spider with initApi could not be inspected");
+        var api = new com.github.catvod.crawler.SpiderApi();
+        new ApiSpider().initApi(api);
+        api.log("SpiderApi log");
+        check(api.webParse("https://example.invalid/", "") == null && api.multiReq(new com.google.gson.JsonArray()) == null, "Unsupported SpiderApi calls must answer null so the spider falls back");
+        String address = api.getAddress(true), port = api.getPort();
+        check(address.isEmpty() ? port.isEmpty() : address.endsWith("/") && address.contains(":" + port + "/"), "SpiderApi address and port disagree: " + address + " " + port);
+    }
+
     private static void pluginKeepsItsOwnSlf4j() throws Exception {
         // 动漫直链 bundles slf4j with an obfuscated API. The host's slf4j-simple binder took the place of its own:
         // "SimpleLoggerFactory does not implement the requested interface" and NoSuchMethodError in StaticLoggerBinder.
@@ -91,7 +110,7 @@ public class HostCompatibilityTest {
         }
         try (var loader = new PluginClassLoader(jar.toString(), folder.toString(), HostCompatibilityTest.class.getClassLoader())) {
             check(loader.loadClass("org.slf4j.impl.StaticLoggerBinder").getClassLoader() == loader, "The host's slf4j replaced the plugin's own");
-            check(loader.loadClass("org.slf4j.impl.SimpleLoggerFactory").getClassLoader() != loader, "A plugin without that class lost the host's");
+            check(loader.loadClass("org.slf4j.simple.SimpleLoggerFactory").getClassLoader() != loader, "A plugin without that class lost the host's");
         } finally {
             try (var paths = java.nio.file.Files.walk(folder)) {
                 for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) java.nio.file.Files.deleteIfExists(path);

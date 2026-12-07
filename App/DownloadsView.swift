@@ -1,6 +1,7 @@
 import Perception
 import SwiftUI
 import TVCore
+import UniformTypeIdentifiers
 #if !os(macOS)
 import UIKit
 #endif
@@ -8,55 +9,200 @@ import UIKit
 import BackgroundTasks
 #endif
 
+/// Cached media a page asked to take out of the app.
+struct CachedExportRequest: Identifiable {
+    let id = UUID()
+    let items: [CachedExport]
+}
+
+extension View {
+    /// Exports cached videos or songs: a save panel on the Mac, the share sheet on iPhone and iPad. Apple TV has no
+    /// Files app or share sheet, so its cache stays where it is.
+    func cachedExport(_ request: Binding<CachedExportRequest?>) -> some View {
+        modifier(CachedExportPresenter(request: request))
+    }
+}
+
+/// Shows the system's save panel or share sheet for a `CachedExportRequest`, and a small progress card while the
+/// files are copied. HLS and DASH are zipped first, which takes as long as the folder is big.
+private struct CachedExportPresenter: ViewModifier {
+    @Binding var request: CachedExportRequest?
+    @Environment(Store.self) private var store
+    @State private var busy: String?
+    #if os(iOS)
+    @State private var prepared: PreparedCachedExport?
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(macOS) || os(iOS)
+        content
+            .overlay {
+                if let busy { working(busy) }
+            }
+            .onChange(of: request?.id) { _, _ in
+                guard let request, !request.items.isEmpty else { return }
+                self.request = nil
+                start(request)
+            }
+            #if os(iOS)
+            .sheet(item: $prepared) { export in
+                CachedExportActivityView(items: export.urls) { prepared = nil }
+                    .onDisappear { export.cleanup() }
+            }
+            #endif
+        #else
+        content
+        #endif
+    }
+
+    private func start(_ request: CachedExportRequest) {
+        #if os(macOS)
+        saveOnMac(request)
+        #elseif os(iOS)
+        busy = L10n.text("Preparing to export…")
+        Task { @MainActor in
+            do {
+                let export = try await CachedExportWriter.prepare(request.items)
+                busy = nil
+                prepared = export
+            } catch {
+                busy = nil
+                store.error = error.localizedDescription
+            }
+        }
+        #endif
+    }
+
+    #if os(macOS)
+    /// One item gets a save panel with its own name; several get a folder to be written into.
+    private func saveOnMac(_ request: CachedExportRequest) {
+        if request.items.count == 1, let item = request.items.first {
+            let panel = NSSavePanel()
+            panel.canCreateDirectories = true
+            panel.nameFieldStringValue = item.filename
+            if let type = UTType(filenameExtension: URL(fileURLWithPath: item.filename).pathExtension) {
+                panel.allowedContentTypes = [type]
+            }
+            panel.begin { response in
+                guard response == .OK, let target = panel.url else { return }
+                busy = L10n.text("Exporting…")
+                Task { @MainActor in
+                    do { try await CachedExportWriter.export(item, to: target) }
+                    catch { store.error = error.localizedDescription }
+                    busy = nil
+                }
+            }
+        } else {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.allowsMultipleSelection = false
+            panel.canCreateDirectories = true
+            panel.prompt = L10n.text("Export")
+            panel.message = L10n.text("Choose a folder to export the cached items into.")
+            panel.begin { response in
+                guard response == .OK, let folder = panel.url else { return }
+                busy = L10n.text("Exporting…")
+                Task { @MainActor in
+                    do { try await CachedExportWriter.export(request.items, into: folder) }
+                    catch { store.error = error.localizedDescription }
+                    busy = nil
+                }
+            }
+        }
+    }
+    #endif
+
+    private func working(_ title: String) -> some View {
+        ZStack {
+            Color.black.opacity(0.18).ignoresSafeArea()
+            HStack(spacing: 12) {
+                ProgressView()
+                Text(title).font(.callout)
+            }
+            .padding(.horizontal, 20).padding(.vertical, 14)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .shadow(radius: 12)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+#if os(iOS)
+/// The system share sheet, which carries Save to Files, AirDrop and the rest.
+private struct CachedExportActivityView: UIViewControllerRepresentable {
+    let items: [URL]
+    let finished: () -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, _, _, _ in finished() }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+#endif
+
 /// Downloaded episodes, the download queue, and how much space they take.
 struct DownloadsView: View {
     @Environment(Store.self) private var store
-    @State private var deleting: DownloadShow?
+    @State private var action: CachedShowAction?
+    @State private var exportRequest: CachedExportRequest?
     /// Videos or songs, once there are songs; videos first unless only songs are saved.
     @State private var kind = Kind.videos
     /// How the downloaded shows are listed, and 倒序 (#653): the other way round.
+<<<<<<< HEAD
     @AppStorage("downloads.sort") private var sort = DownloadSort.date
     @AppStorage("downloads.reversed") private var reversed = false
+=======
+    @StoredSetting("downloads.sort") private var sort = DownloadSort.date
+    @StoredSetting("downloads.reversed") private var reversed = false
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     private var library: DownloadLibrary { .shared }
-    enum Kind: Hashable { case videos, music }
+    enum Kind: Hashable { case videos, music, comics }
 
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
         let pending = library.items.filter(\.isPending)
         let shows = DownloadShow.group(library.items.filter { $0.status == .completed }, by: sort, reversed: reversed)
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         Group {
             if hasMusic && kind == .music {
                 MusicDownloadsView(embedded: true)
-            } else if library.items.isEmpty {
+            } else if hasComics && kind == .comics {
+                #if !os(tvOS)
+                ComicDownloadsView(embedded: true)
+                #endif
+            } else if library.isEmpty {
                 // One message instead of an empty storage card above it: a 0 KB total says nothing new.
                 EmptyDownloads(available: library.usage.available) { store.section = .sites }
             } else {
-                content(pending: pending, shows: shows)
+                content
             }
         }
-        .modifier(DownloadKindBar(shown: hasMusic, kind: $kind))
-        .onAppear { if library.items.isEmpty && hasMusic { kind = .music } }
+        .modifier(DownloadKindBar(music: hasMusic, comics: hasComics, kind: $kind))
+        .onAppear { if library.isEmpty { kind = hasMusic ? .music : hasComics ? .comics : .videos } }
         .screenBackdrop()
-        .tabTitle(L10n.text("Downloads"))
+        .tabTitle(L10n.text("Offline Cache"))
         .task { await library.measure() }
+<<<<<<< HEAD
         .tvOnChange(of: library.items.filter { $0.status == .completed }.count) { Task { await library.measure() } }
+=======
+        .onChange(of: library.completedItems.count) { Task { await library.measure() } }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         #if os(macOS)
         // Space in one line under the window title, as Finder's status bar has it: beside a whole disk the
         // downloads were a sliver on a bar that was nearly all "Other".
-        .navigationSubtitle(library.items.isEmpty || (hasMusic && kind == .music) ? "" : storageSummary)
+        .navigationSubtitle(library.isEmpty || (hasMusic && kind == .music) || (hasComics && kind == .comics) ? "" : storageSummary)
         // Files may have been deleted or moved in Finder while the app was in the background.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await library.measure() }
         }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button { NSWorkspace.shared.open(hasMusic && kind == .music ? MusicDownloadLibrary.shared.root : library.root) } label: {
-                    Label(L10n.text("Show in Finder"), systemImage: "folder")
-                }
-                .help(L10n.text("Show in Finder"))
-            }
-        }
         #endif
+<<<<<<< HEAD
         .confirmationDialog(L10n.text("Delete all downloaded episodes of %@?", deleting?.title ?? ""),
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             Button(L10n.text("Delete Downloads"), role: .destructive) {
@@ -66,25 +212,38 @@ struct DownloadsView: View {
         }
 
         }
+=======
+        .cachedShowAction($action)
+        .cachedExport($exportRequest)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     /// Songs are saved apart, in Music; this page leads there too.
     private var hasMusic: Bool { !MusicDownloadLibrary.shared.items.isEmpty }
+    /// Comic chapters cached to read offline (#3700); none on Apple TV.
+    private var hasComics: Bool {
+        #if os(tvOS)
+        false
+        #else
+        !ComicDownloadLibrary.shared.items.isEmpty
+        #endif
+    }
 
     #if os(macOS)
     private var storageSummary: String {
-        let used = L10n.text("%@ used by downloads", DownloadFormat.size(library.usage.downloads + MusicDownloadLibrary.shared.size))
+        let used = L10n.text("%@ used by the cache", DownloadFormat.size(library.usage.downloads + MusicDownloadLibrary.shared.size + ComicDownloadLibrary.shared.size))
         guard let free = library.usage.available else { return used }
         return used + " · " + L10n.text("%@ free", DownloadFormat.size(free))
     }
     #endif
 
-    private func content(pending: [DownloadItem], shows: [DownloadShow]) -> some View {
+    private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                 #if !os(macOS)
-                StorageCard(usage: library.usage, songs: MusicDownloadLibrary.shared.size)
+                DownloadStorageSection()
                 #endif
+<<<<<<< HEAD
                 if !pending.isEmpty { queue(pending) }
                 if !shows.isEmpty {
                     VStack(alignment: .leading, spacing: Layout.headerSpacing) {
@@ -100,6 +259,10 @@ struct DownloadsView: View {
                         }
                     }.tvFocusSection()
                 }
+=======
+                DownloadQueueSection()
+                DownloadedShowsSection(sort: $sort, reversed: $reversed, action: $action, export: $exportRequest)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             }.pageContainer()
         }
         // TMDB's art for the shows this device hasn't matched yet, one at a time while the page is open.
@@ -165,14 +328,44 @@ struct DownloadsView: View {
             #endif
         }
     }
+}
+
+#if !os(macOS)
+private struct DownloadStorageSection: View {
+    private var library: DownloadLibrary { .shared }
+    /// Cached comic chapters, which Apple TV doesn't keep.
+    @MainActor static var comics: Int64 {
+        #if os(tvOS)
+        0
+        #else
+        ComicDownloadLibrary.shared.size
+        #endif
+    }
+    var body: some View {
+        StorageCard(usage: library.usage, songs: MusicDownloadLibrary.shared.size + DownloadStorageSection.comics)
+    }
+}
+#endif
+
+/// The active/queued downloads section, isolated so 1-second progress ticks don't invalidate the cached shows grid.
+private struct DownloadQueueSection: View {
+    private var library: DownloadLibrary { .shared }
+
+    var body: some View {
+        let pending = library.pendingItems
+        if !pending.isEmpty {
+            queue(pending)
+        }
+    }
 
     #if os(macOS)
     /// The queue as Safari's downloads list: one grouped box of rows, with quiet text controls above it.
     private func queue(_ pending: [DownloadItem]) -> some View {
-        let paused = pending.filter { $0.status == .paused || $0.status == .failed }
+        let allPaused = pending.allSatisfy { $0.status == .paused || $0.status == .failed }
+        let positions = Self.queuePositions(in: pending)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(L10n.text("Downloading")).font(.title3.weight(.semibold))
+                Text(L10n.text("Caching")).font(.title3.weight(.semibold))
                 Text("\(pending.count)").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
                 Spacer(minLength: 12)
                 Menu {
@@ -185,7 +378,7 @@ struct DownloadsView: View {
                 }
                 .menuStyle(.button).buttonStyle(.borderless).fixedSize()
                 Divider().frame(height: 12)
-                if paused.count == pending.count {
+                if allPaused {
                     Button(L10n.text("Resume All")) { library.resumeAll() }.buttonStyle(.borderless)
                 } else {
                     Button(L10n.text("Pause All")) { library.pauseAll() }.buttonStyle(.borderless)
@@ -193,13 +386,17 @@ struct DownloadsView: View {
             }
             .font(.subheadline)
             .padding(.horizontal, 4)
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(Array(pending.enumerated()), id: \.element.id) { index, item in
                     WithPerceptionTracking {
                     if index > 0 { Divider().padding(.leading, 70) }
+<<<<<<< HEAD
                     QueueRow(item: item, rate: library.rates[item.id], position: queuePosition(item, in: pending))
 
                     }
+=======
+                    QueueRow(item: item, rate: library.rates[item.id], position: positions[item.id])
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 }
             }
             .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -212,10 +409,15 @@ struct DownloadsView: View {
     }
     #else
     private func queue(_ pending: [DownloadItem]) -> some View {
-        let paused = pending.filter { $0.status == .paused || $0.status == .failed }
+        let allPaused = pending.allSatisfy { $0.status == .paused || $0.status == .failed }
+        let positions = Self.queuePositions(in: pending)
         return VStack(alignment: .leading, spacing: Layout.headerSpacing) {
             HStack(alignment: .center, spacing: 12) {
+<<<<<<< HEAD
                 SectionHeader(title: L10n.text("Downloading")).fixedSize().layoutPriority(1)
+=======
+                SectionHeader(title: L10n.text("Caching")).fixedSize().layoutPriority(1)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 Text("\(pending.count)").font(.headline).monospacedDigit().foregroundStyle(.secondary)
                 Spacer(minLength: 12)
                 Menu {
@@ -226,20 +428,38 @@ struct DownloadsView: View {
                     FittingLabel(title: L10n.text("%lld at a time", library.simultaneous), symbol: "square.stack.3d.down.right")
                 }
                 .controlButton()
+<<<<<<< HEAD
                 if paused.count == pending.count {
+=======
+                if allPaused {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                     Button { library.resumeAll() } label: { FittingLabel(title: L10n.text("Resume All"), symbol: "play.fill") }.controlButton()
                 } else {
                     Button { library.pauseAll() } label: { FittingLabel(title: L10n.text("Pause All"), symbol: "pause.fill") }.controlButton()
                 }
             }
+            #if os(tvOS)
             VStack(spacing: DownloadMetrics.rowSpacing) {
                 ForEach(pending) { item in
+<<<<<<< HEAD
                     WithPerceptionTracking {
                     QueueRow(item: item, rate: library.rates[item.id], position: queuePosition(item, in: pending))
 
                     }
                 }
             }
+=======
+                    QueueRow(item: item, rate: library.rates[item.id], position: positions[item.id])
+                }
+            }
+            #else
+            LazyVStack(spacing: DownloadMetrics.rowSpacing) {
+                ForEach(pending) { item in
+                    QueueRow(item: item, rate: library.rates[item.id], position: positions[item.id])
+                }
+            }
+            #endif
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
         // Liquid Glass controls over the glass rows, as on the watch page.
         .environment(\.glassControls, true)
@@ -248,9 +468,155 @@ struct DownloadsView: View {
     #endif
 
     /// 1 for the next download to start.
-    private func queuePosition(_ item: DownloadItem, in pending: [DownloadItem]) -> Int? {
-        guard item.status == .queued else { return nil }
-        return (pending.filter { $0.status == .queued }.firstIndex { $0.id == item.id } ?? 0) + 1
+    private static func queuePositions(in pending: [DownloadItem]) -> [String: Int] {
+        var result: [String: Int] = [:]
+        for item in pending where item.status == .queued {
+            result[item.id] = result.count + 1
+        }
+        return result
+    }
+}
+
+/// The finished shows section, observing only `completedItems` so download progress ticks don't re-group or re-diff it.
+private struct DownloadedShowsSection: View {
+    @Environment(Store.self) private var store
+    @Binding var sort: DownloadSort
+    @Binding var reversed: Bool
+    @Binding var action: CachedShowAction?
+    @Binding var export: CachedExportRequest?
+    @State private var confirmsDeleteAll = false
+    #if os(tvOS)
+    /// Apple TV asks for a second press instead of a dialog; moving off the button takes the question back.
+    @FocusState private var deleteAllFocused: Bool
+    #endif
+    private var library: DownloadLibrary { .shared }
+
+    var body: some View {
+        let shows = DownloadShow.group(library.completedItems, by: sort, reversed: reversed)
+        if !shows.isEmpty {
+            VStack(alignment: .leading, spacing: Layout.headerSpacing) {
+                // Sections of their own, as on a show's page: with fewer shows than columns nothing lay under
+                // the sort buttons at the right, so Down from them stopped there and the shows couldn't be
+                // reached (#1324).
+                downloadedHeader(count: shows.count).tvFocusSection()
+                #if os(tvOS)
+                // Not lazy on Apple TV: the remote only moves focus to views that exist, and below a download queue
+                // as tall as the screen a lazy grid had built none, so Down stopped at the queue.
+                EpisodeGrid(minimum: DownloadMetrics.cardMin, spacing: Layout.gridSpacing, rowSpacing: Layout.gridRowSpacing).callAsFunction {
+                    ForEach(shows) { show in card(show) }
+                }
+                .tvFocusSection()
+                #else
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: DownloadMetrics.cardMin), spacing: Layout.gridSpacing, alignment: .top)],
+                          spacing: Layout.gridRowSpacing) {
+                    ForEach(shows) { show in card(show) }
+                }
+                #endif
+            }
+            // TMDB's art for the shows this device hasn't matched yet, one at a time while the page is open.
+            .task(id: shows.map(\.id)) { await DownloadArtwork.shared.load(shows) }
+        }
+    }
+
+    /// A show with several episodes opens its page; a film (one download) plays at once.
+    @ViewBuilder private func card(_ show: DownloadShow) -> some View {
+        let label = DownloadShowCard(show: show)
+        Group {
+            if show.items.count == 1, let item = show.items.first {
+                Button { store.playing = store.savedChannel(item) } label: { label }
+                    .accessibilityLabel(L10n.text("Play %@", show.title))
+            } else {
+                RouteLink { DownloadShowPage(id: show.id) } label: { label }
+            }
+        }
+        .downloadCardButton()
+        .accessibilityIdentifier((show.items.count == 1 ? "downloads.single." : "downloads.show.") + show.videoID)
+        .contextMenu {
+            if let first = show.items.first {
+                Button(L10n.text("Cache More"), systemImage: "arrow.down.circle") { action = .more(first) }
+            }
+            #if !os(tvOS)
+            Button(L10n.text("Export"), systemImage: "square.and.arrow.up") {
+                export = CachedExportRequest(items: CachedExport.videos(show.items, in: library))
+            }
+            #endif
+            Button(L10n.text("Delete Cached Items"), systemImage: "trash", role: .destructive) { action = .remove(show) }
+        }
+    }
+
+    /// "Cached", how many shows, then how they are sorted and 倒序, as glass controls.
+    private func downloadedHeader(count: Int) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            SectionHeader(title: L10n.text("Cached")).fixedSize().layoutPriority(1)
+            Text("\(count)").font(.headline).monospacedDigit().foregroundStyle(.secondary)
+            Spacer(minLength: 12)
+            #if os(macOS)
+            Menu {
+                Picker(L10n.text("Sort By"), selection: $sort) {
+                    ForEach(DownloadSort.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.inline).labelsHidden()
+            } label: {
+                Text(sort.title)
+            }
+            .menuStyle(.button).buttonStyle(.borderless).fixedSize()
+            .help(L10n.text("Sort By"))
+            ReverseOrderButton(reversed: $reversed).accessibilityIdentifier("downloads.reverse")
+            Button(role: .destructive) { confirmsDeleteAll = true } label: {
+                Text(L10n.text("Delete All")).lineLimit(1).fixedSize()
+            }
+            .buttonStyle(.borderless).fixedSize()
+            .accessibilityIdentifier("downloads.deleteAll")
+            #else
+            GlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    Menu {
+                        Picker(L10n.text("Sort By"), selection: $sort) {
+                            ForEach(DownloadSort.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                    } label: {
+                        FittingLabel(title: sort.title, symbol: "line.3.horizontal.decrease")
+                    }
+                    .controlButton()
+                    .accessibilityLabel(L10n.text("Sort By"))
+                    // Filled while the list runs the other way round.
+                    ReverseOrderButton(reversed: $reversed).accessibilityIdentifier("downloads.reverse")
+                    #if os(tvOS)
+                    // A second press confirms: Downloads can be a page pushed from More, and a dialog on a pushed
+                    // tvOS page hangs (#272).
+                    Button(role: .destructive) {
+                        if confirmsDeleteAll { deleteAll() } else { confirmsDeleteAll = true }
+                    } label: {
+                        FittingLabel(title: L10n.text(confirmsDeleteAll ? "Press Again to Delete All" : "Delete All"), symbol: "trash")
+                    }
+                    .controlButton()
+                    .focused($deleteAllFocused)
+                    .onChange(of: deleteAllFocused) { _, focused in if !focused { confirmsDeleteAll = false } }
+                    .accessibilityIdentifier("downloads.deleteAll")
+                    #else
+                    Button(role: .destructive) { confirmsDeleteAll = true } label: {
+                        FittingLabel(title: L10n.text("Delete All"), symbol: "trash")
+                    }
+                    .controlButton()
+                    .accessibilityIdentifier("downloads.deleteAll")
+                    #endif
+                }
+            }
+            .environment(\.glassControls, true)
+            #endif
+        }
+        // One tap clears the whole offline cache, so it confirms first. As on the songs page, it also
+        // takes the downloads still on their way.
+        #if !os(tvOS)
+        .confirmationDialog(L10n.text("Delete all cached videos?"), isPresented: $confirmsDeleteAll, titleVisibility: .visible) {
+            Button(L10n.text("Delete Cached Items"), role: .destructive) { deleteAll() }
+        }
+        #endif
+    }
+
+    private func deleteAll() {
+        confirmsDeleteAll = false
+        library.remove(library.items.map(\.id))
     }
 }
 
@@ -259,12 +625,17 @@ struct DownloadsView: View {
 /// pinned under the title while the page scrolls under it; on Apple TV it is two chips over the page,
 /// like the Music page's kinds.
 private struct DownloadKindBar: ViewModifier {
-    let shown: Bool
+    let music: Bool
+    let comics: Bool
     @Binding var kind: DownloadsView.Kind
 
     func body(content: Content) -> some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
         if shown {
+=======
+        if music || comics {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             #if os(macOS)
             content.toolbar {
                 ToolbarItem(placement: .principal) { picker.fixedSize() }
@@ -275,7 +646,7 @@ private struct DownloadKindBar: ViewModifier {
                 GlassGroup(spacing: 8) {
                     HStack(spacing: 8) {
                         Chip(title: L10n.text("Videos"), selected: kind == .videos) { kind = .videos }
-                        Chip(title: L10n.text("Music"), selected: kind == .music) { kind = .music }
+                        if music { Chip(title: L10n.text("Music"), selected: kind == .music) { kind = .music } }
                     }
                 }
                 .padding(.vertical, 12)
@@ -302,9 +673,10 @@ private struct DownloadKindBar: ViewModifier {
     }
 
     private var picker: some View {
-        Picker(L10n.text("Downloads"), selection: $kind) {
+        Picker(L10n.text("Offline Cache"), selection: $kind) {
             Text(L10n.text("Videos")).tag(DownloadsView.Kind.videos)
-            Text(L10n.text("Music")).tag(DownloadsView.Kind.music)
+            if music { Text(L10n.text("Music")).tag(DownloadsView.Kind.music) }
+            if comics { Text(L10n.text("Comics")).tag(DownloadsView.Kind.comics) }
         }
         .pickerStyle(.segmented).labelsHidden()
     }
@@ -333,7 +705,11 @@ enum DownloadSort: String, CaseIterable {
     case size
     var title: String {
         switch self {
+<<<<<<< HEAD
         case .date: L10n.text("Date Downloaded")
+=======
+        case .date: L10n.text("Date Cached")
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         case .name: L10n.text("Name")
         case .size: L10n.text("Size")
         }
@@ -350,9 +726,15 @@ struct DownloadShow: Identifiable {
     let videoID: String
     let sourceName: String
     let items: [DownloadItem]
+<<<<<<< HEAD
     var size: Int64 { items.reduce(0) { $0 + $1.size } }
     /// When its last episode finished.
     var latest: Date { items.compactMap(\.finished).max() ?? .distantPast }
+=======
+    let size: Int64
+    /// When its last episode finished.
+    let latest: Date
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// The show a download belongs to: its video on its source.
     static func key(for item: DownloadItem) -> String { item.source.siteKey + "\u{1F}" + item.source.videoID }
     /// The video's key in `TMDBMatchStore`, as its page has it.
@@ -363,9 +745,16 @@ struct DownloadShow: Identifiable {
         let groups = Dictionary(grouping: items, by: key(for:))
         let shows = groups.map { key, items in
             let first = items[0]
+            let ordered = DownloadItem.inEpisodeOrder(items)
+            let size = ordered.reduce(0) { $0 + $1.size }
+            let latest = ordered.compactMap(\.finished).max() ?? .distantPast
             return DownloadShow(id: key, title: first.title, poster: first.poster, posterHeaders: first.posterHeaders,
                                 siteKey: first.source.siteKey, videoID: first.source.videoID, sourceName: first.source.siteName,
+<<<<<<< HEAD
                                 items: items.sorted { $0.episode.localizedStandardCompare($1.episode) == .orderedAscending })
+=======
+                                items: ordered, size: size, latest: latest)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
         // The id breaks ties, so shows of one name or size keep their places between updates.
         let sorted = shows.sorted { a, b in
@@ -399,9 +788,14 @@ private struct EmptyDownloads: View {
     let available: Int64?
     let browse: () -> Void
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
         EmptyPage(symbol: "arrow.down", title: L10n.text("No Downloads"),
                   message: L10n.text("Choose Download on a video's page to save episodes for watching offline."),
+=======
+        EmptyPage(symbol: "arrow.down", title: L10n.text("Nothing Cached"),
+                  message: L10n.text("Choose Cache on a video's page to keep episodes for watching offline."),
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                   action: L10n.text("Browse Sources"), actionSymbol: AppSection.sites.icon, perform: browse) {
             if let available {
                 Label(L10n.text("%@ available on this device", DownloadFormat.size(available)), systemImage: "internaldrive")
@@ -434,7 +828,7 @@ private struct StorageCard: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(DownloadFormat.size(downloads)).font(.system(.title, design: .rounded).weight(.bold)).monospacedDigit()
-                Text(L10n.text("used by downloads")).font(.subheadline).foregroundStyle(.secondary)
+                Text(L10n.text("used by the cache")).font(.subheadline).foregroundStyle(.secondary)
             }
             if capacity > 0 {
                 GeometryReader { proxy in
@@ -453,14 +847,14 @@ private struct StorageCard: View {
                 .frame(height: DownloadMetrics.thumb > 60 ? 16 : 10)
                 .accessibilityHidden(true)
                 HStack(spacing: 18) {
-                    legend(Brand.cyan, L10n.text("Downloads"), downloads)
+                    legend(Brand.cyan, L10n.text("Offline Cache"), downloads)
                     legend(Color.primary.opacity(0.28), L10n.text("Other"), other)
                     legend(Color.primary.opacity(0.12), L10n.text("Free"), free)
                 }
                 .font(.caption)
             }
             #if os(tvOS)
-            Text(L10n.text("tvOS may remove downloads when Apple TV runs low on storage.")).font(.caption).foregroundStyle(.secondary)
+            Text(L10n.text("tvOS may remove cached videos when Apple TV runs low on storage.")).font(.caption).foregroundStyle(.secondary)
             #endif
         }
         .padding(DownloadMetrics.thumb > 60 ? 28 : 18)
@@ -488,6 +882,7 @@ private struct QueueRow: View {
     let item: DownloadItem
     let rate: Double?
     let position: Int?
+    @Environment(Store.self) private var store
     private var library: DownloadLibrary { .shared }
     var body: some View {
         WithPerceptionTracking {
@@ -508,11 +903,20 @@ private struct QueueRow: View {
         }
     }
 
+    /// Plays what is cached so far and fetches the rest as it goes, while the caching carries on (#1264).
+    private func play() { store.playing = store.savedChannel(item) }
+
     @ViewBuilder private var menu: some View {
-        if item.status == .queued, (position ?? 1) > 1 {
-            Button(L10n.text("Download Next"), systemImage: "arrow.up.to.line") { library.prioritize(item.id) }
+        if item.playsWhileCaching {
+            Button(L10n.text("Play Now"), systemImage: "play.fill", action: play)
+        } else if item.streams == false {
+            // A file its server sends whole, or one in two halves: nothing of it plays until all of it is here.
+            Button(L10n.text("Plays After Caching Finishes"), systemImage: "play.slash") {}.disabled(true)
         }
-        Button(L10n.text("Cancel Download"), systemImage: "xmark", role: .destructive) { library.remove([item.id]) }
+        if item.status == .queued, (position ?? 1) > 1 {
+            Button(L10n.text("Cache Next"), systemImage: "arrow.up.to.line") { library.prioritize(item.id) }
+        }
+        Button(L10n.text("Cancel Caching"), systemImage: "xmark", role: .destructive) { library.remove([item.id]) }
     }
 
     #if os(macOS)
@@ -522,6 +926,7 @@ private struct QueueRow: View {
         let detail = [item.episode == item.title ? nil : item.episode, item.quality].compactMap { $0?.isEmpty == false ? $0 : nil }
         let tint = item.status == .failed ? Brand.rose : item.status == .paused || item.status == .queued ? Color.secondary : Brand.accent
         return HStack(spacing: 14) {
+<<<<<<< HEAD
             Color.clear.aspectRatio(2.0 / 3.0, contentMode: .fit).frame(width: 40)
                 .overlay {
                     WithPerceptionTracking {
@@ -534,6 +939,10 @@ private struct QueueRow: View {
  RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.primary.opacity(0.1))
                     }
                 }
+=======
+            poster(width: 40, corner: 5)
+                .overlay { RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.primary.opacity(0.1)).allowsHitTesting(false) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title).font(.body.weight(.semibold)).lineLimit(1).help(item.title)
                 if !detail.isEmpty {
@@ -567,7 +976,7 @@ private struct QueueRow: View {
                 default:
                     roundControl("pause.circle.fill", L10n.text("Pause")) { library.pause(item.id) }
                 }
-                roundControl("xmark.circle.fill", L10n.text("Cancel Download")) { library.remove([item.id]) }
+                roundControl("xmark.circle.fill", L10n.text("Cancel Caching")) { library.remove([item.id]) }
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -587,6 +996,7 @@ private struct QueueRow: View {
 
     private var regularRow: some View {
         HStack(spacing: 14) {
+<<<<<<< HEAD
             Color.clear.aspectRatio(2.0 / 3.0, contentMode: .fit).frame(width: DownloadMetrics.thumb)
                 .overlay {
                     WithPerceptionTracking {
@@ -594,6 +1004,9 @@ private struct QueueRow: View {
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+=======
+            poster(width: DownloadMetrics.thumb, corner: 8)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(item.title).font(.headline).lineLimit(1)
@@ -618,6 +1031,10 @@ private struct QueueRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 8) {
+                #if os(tvOS)
+                // The remote can't reach a poster in the row, so Play Now is a control of its own there.
+                if item.playsWhileCaching { control("play.rectangle.fill", L10n.text("Play Now"), action: play).accessibilityIdentifier("downloads.playNow") }
+                #endif
                 switch item.status {
                 case .paused, .failed:
                     control(item.status == .failed ? "arrow.clockwise" : "play.fill", L10n.text(item.status == .failed ? "Retry" : "Resume")) { library.resume(item.id) }
@@ -625,11 +1042,41 @@ private struct QueueRow: View {
                 default:
                     control("pause.fill", L10n.text("Pause")) { library.pause(item.id) }
                 }
-                control("xmark", L10n.text("Cancel Download")) { library.remove([item.id]) }
+                control("xmark", L10n.text("Cancel Caching")) { library.remove([item.id]) }
             }
         }
         .padding(DownloadMetrics.thumb > 60 ? 18 : 12)
         .contentPanel(cornerRadius: 18)
+<<<<<<< HEAD
+=======
+    }
+
+    /// The poster: once the download can play while it is cached (#1264), a button with a play mark over it.
+    @ViewBuilder private func poster(width: CGFloat, corner: CGFloat) -> some View {
+        let art = Color.clear.aspectRatio(2.0 / 3.0, contentMode: .fit).frame(width: width)
+            .overlay { PosterImage(url: item.poster, headers: item.posterHeaders) }
+            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        #if os(tvOS)
+        art
+        #else
+        if item.playsWhileCaching {
+            Button(action: play) {
+                art.overlay {
+                    Image(systemName: "play.fill").font(.system(size: width * 0.28, weight: .semibold)).foregroundStyle(.white)
+                        .frame(width: width * 0.62, height: width * 0.62)
+                        .background(.black.opacity(0.55), in: Circle())
+                }
+                .contentShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.text("Play Now"))
+            .accessibilityIdentifier("downloads.playNow")
+            .help(L10n.text("Play Now"))
+        } else {
+            art
+        }
+        #endif
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     private func status(compact: Bool) -> String {
@@ -649,7 +1096,7 @@ private struct QueueRow: View {
             return parts.joined(separator: " · ")
         case .finishing: return L10n.text("Finishing…")
         case .paused: return L10n.text("Paused") + " · \(percent)%" + (compact ? "" : " · " + amount)
-        case .failed: return item.failure ?? L10n.text("Download failed")
+        case .failed: return item.failure ?? L10n.text("Caching failed")
         case .completed: return ""
         }
     }
@@ -669,6 +1116,7 @@ private struct FittingLabel: View {
     let title: String
     let symbol: String
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
 
         if #available(iOS 16, macOS 13, tvOS 16, *) {
@@ -1059,10 +1507,528 @@ struct DownloadShowPage: View {
             Button(L10n.text("Delete Download"), systemImage: "trash", role: .destructive) { library.remove([item.id]) }
 
             }
+=======
+        ViewThatFits(in: .horizontal) {
+            Label(title, systemImage: symbol).lineLimit(1).fixedSize()
+            Label(title, systemImage: symbol).labelStyle(.iconOnly)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
     }
 }
 
+/// 倒序 (#653): turns a list of downloads the other way round. Filled while it is (white, as a chosen chip, on Apple TV).
+struct ReverseOrderButton: View {
+    @Binding var reversed: Bool
+    var body: some View {
+        Button { reversed.toggle() } label: {
+            Image(systemName: "arrow.up.arrow.down")
+                #if os(macOS)
+                .foregroundStyle(reversed ? Brand.accent : Color.secondary)
+                .frame(minWidth: 24, minHeight: 24).contentShape(Rectangle())
+                #endif
+        }
+        #if os(macOS)
+        .buttonStyle(.borderless)
+        #elseif os(tvOS)
+        .glassPill(selected: reversed)
+        #else
+        .controlButton(prominent: reversed)
+        #endif
+        .help(L10n.text("Reverse Order"))
+        .accessibilityLabel(L10n.text("Reverse Order"))
+        .accessibilityAddTraits(reversed ? .isSelected : [])
+    }
+}
+
+extension View {
+    /// A show's card: on Apple TV the whole card lifts with a glass rim, elsewhere it presses like other cards.
+    @ViewBuilder fileprivate func downloadCardButton() -> some View {
+        #if os(tvOS)
+        panelCardButton(cornerRadius: DownloadMetrics.cardCorner)
+        #else
+        cardButton()
+        #endif
+    }
+}
+
+/// TMDB's pictures and facts for the downloaded shows (#653). First the match the video's page found, kept on this
+/// device however old it is, so it shows offline too; or the work the viewer picked on that page. A show never looked
+/// up is looked up once with what its download knows, one show at a time while the page is open. Shows TMDB doesn't
+/// have, and sources it doesn't cover (short dramas, Bilibili), keep the source's cover.
+@MainActor @Observable final class DownloadArtwork {
+    static let shared = DownloadArtwork()
+    struct Entry {
+        let details: TMDBMatch.Details
+        let numbering: TMDBMatch.Numbering
+        let offset: Int
+    }
+    private(set) var entries: [String: Entry] = [:]
+    /// Shows looked at in this run of the app, found or not.
+    @ObservationIgnored private var tried: Set<String> = []
+
+    func details(for show: DownloadShow) -> TMDBMatch.Details? { entries[show.tmdbKey]?.details }
+
+    /// TMDB's episode for each of the show's downloads (by download id), where its season lines up.
+    func episodes(of show: DownloadShow) -> [String: TMDBMatch.EpisodeInfo] {
+        guard let entry = entries[show.tmdbKey], entry.details.season != nil else { return [:] }
+        let mapped = entry.details.episodes(for: show.items.map(\.episode), numbering: entry.numbering, offset: entry.offset)
+        var result: [String: TMDBMatch.EpisodeInfo] = [:]
+        for (item, info) in zip(show.items, mapped) { result[item.id] = info }
+        return result
+    }
+
+    /// The show's own pictures, for the episodes TMDB has no still for.
+    func backdrops(for show: DownloadShow) -> [URL] {
+        guard let details = details(for: show) else { return [] }
+        if let stills = details.stills, !stills.isEmpty { return stills }
+        return details.backdrop.map { [$0] } ?? []
+    }
+
+    func load(_ shows: [DownloadShow]) async {
+        guard TMDBMatch.enabled else { return }
+        for show in shows where !tried.contains(show.tmdbKey) {
+            guard !Task.isCancelled else { return }
+            let key = show.tmdbKey
+            tried.insert(key)
+            if let entry = await Self.resolve(show) {
+                withAnimation(.smooth(duration: 0.35)) { entries[key] = entry }
+            } else if Task.isCancelled {
+                // The page closed during the lookup: try again when it opens.
+                tried.remove(key)
+            }
+        }
+    }
+
+    private static func resolve(_ show: DownloadShow) async -> Entry? {
+        guard !TMDBMatch.skipsSource(key: show.siteKey, api: "") else { return nil }
+        let store = TMDBMatchStore.shared, key = show.tmdbKey
+        // Answers the download's own lookup found, kept apart from the page's: the page asks with the source's
+        // details (year, synopsis, every episode), and its answer wins once it has one.
+        let own = "download|" + key
+        let kept = await store.kept(for: key)
+        if let choice = await store.choice(for: key) {
+            guard case .work(let type, let id, let season) = choice,
+                  let details = try? await TMDBMatch.details(type, id: id, season: season) else { return nil }
+            return Entry(details: details, numbering: kept?.match?.numbering ?? kept?.numbering ?? .season, offset: 0)
+        }
+        if let entry = entry(kept) { return entry }
+        // The page asked lately and TMDB has no single match for it: neither would this.
+        if await store.answer(for: key) != nil { return nil }
+        if let entry = entry(await store.kept(for: own)) { return entry }
+        if await store.answer(for: own) != nil { return nil }
+        var request = TMDBMatch.Request(video: Video(id: show.videoID, name: show.title),
+                                        source: TMDBMatch.SourceRef(key: show.siteKey, name: show.sourceName))
+        request.episodes = show.items.prefix(400).map { String($0.episode.prefix(60)) }
+        guard !TMDBMatch.labeledNotOnTMDB(request) else { return nil }
+        do {
+            let answer = try await TMDBMatch.lookup(request) { _ in }
+            await store.save(answer, for: own)
+            return entry(answer)
+        } catch {
+            if !Task.isCancelled { Diagnostics.shared.record(.warning, "tmdb", "download lookup failed: \(error.localizedDescription)") }
+            return nil
+        }
+    }
+
+    private static func entry(_ answer: TMDBMatch.Answer?) -> Entry? {
+        guard let answer, answer.status == .matched, let details = answer.details else { return nil }
+        return Entry(details: details, numbering: answer.match?.numbering ?? answer.numbering,
+                     offset: answer.match.flatMap { $0.id == details.id ? $0.offset : nil } ?? 0)
+    }
+}
+
+/// A downloaded show on the Downloads page: its picture with TMDB's logo over it, then the name and what is saved.
+private struct DownloadShowCard: View {
+    @Environment(Store.self) private var store
+    let show: DownloadShow
+    var body: some View {
+        let details = DownloadArtwork.shared.details(for: show)
+        let shape = RoundedRectangle(cornerRadius: DownloadMetrics.cardCorner, style: .continuous)
+        let watched = watched
+        VStack(alignment: .leading, spacing: 8) {
+            Color.clear.aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .overlay { DownloadShowArt(show: show, details: details) }
+                .overlay(alignment: .topTrailing) { if show.items.count > 1 { badge } }
+                #if !os(tvOS)
+                .overlay(alignment: .bottomTrailing) { if let watched { watched.progress.badge.padding(8) } }
+                #endif
+                .clipShape(shape)
+                .overlay { shape.strokeBorder(Color.white.opacity(0.12)) }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(details?.name ?? show.title).font(.headline).lineLimit(1)
+                if let watched {
+                    // A show's line names the episode, as Continue Watching does.
+                    Text(show.items.count > 1 ? EpisodeRow.title(watched.item.episode) + " · " + watched.progress.label : watched.progress.label)
+                        .font(.caption).monospacedDigit().lineLimit(1)
+                }
+                Text(caption(details)).font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+            }
+            .padding(.horizontal, 4)
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Where the film was left, or for a show the episode its Play goes on with, when that one was started (#4484).
+    private var watched: (item: DownloadItem, progress: DownloadWatchProgress)? {
+        let item = show.items.count == 1 ? show.items.first : DownloadItem.continuation(in: show.items) { store.cachedProgress($0) }
+        guard let item, let progress = store.cachedProgress(item), show.items.count == 1 || !progress.completed else { return nil }
+        return (item, progress)
+    }
+
+    /// "2024 · 剧情 · 玩偶 · 4.2 GB": TMDB's year and genre, then the source and the space it takes.
+    private func caption(_ details: TMDBMatch.Details?) -> String {
+        let facts = details.map { [$0.year.map(String.init), $0.genres.first].compactMap { $0 } } ?? []
+        return (facts + [SourceLabel(show.sourceName).text, DownloadFormat.size(show.size)]).joined(separator: " · ")
+    }
+
+    private var badge: some View {
+        Text(L10n.text("%lld episodes", show.items.count))
+            .font(.caption.weight(.semibold)).monospacedDigit()
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            #if os(tvOS)
+            .background(.black.opacity(0.55), in: Capsule())
+            #else
+            .glassSurface(.regular, in: Capsule())
+            #endif
+            .foregroundStyle(.white).environment(\.colorScheme, .dark)
+            .padding(DownloadMetrics.cardCorner * 0.5)
+    }
+}
+
+/// A show's picture: TMDB's backdrop with its logo, else the source's cover centred on a blur of itself, which also
+/// stands under the backdrop until it is in (or when it can't load, offline).
+private struct DownloadShowArt: View {
+    let show: DownloadShow
+    let details: TMDBMatch.Details?
+    @State private var backdropAspect: CGFloat?
+    @State private var logoAspect: CGFloat?
+    var body: some View {
+        let backdrop = details?.backdrop
+        let hasBackdrop = backdrop.map { backdropAspect != nil || TMDBArtwork.cached($0) != nil } ?? false
+        let cachedLogoAspect = details?.logo.flatMap(TMDBArtwork.cached).map { CGFloat($0.width) / CGFloat(max($0.height, 1)) }
+        let resolvedLogoAspect = logoAspect ?? cachedLogoAspect
+        GeometryReader { proxy in
+            let size = proxy.size
+            ZStack(alignment: .bottomLeading) {
+                Color(white: 0.12)
+                if !hasBackdrop {
+                    PosterImage(url: show.poster, headers: show.posterHeaders)
+                        .frame(width: size.width, height: size.height).clipped()
+                        .blur(radius: 30, opaque: true).scaleEffect(1.3)
+                        .overlay(Color.black.opacity(0.3))
+                }
+                if let backdrop {
+                    TMDBArtwork(url: backdrop, maxPixels: 1280, aspect: $backdropAspect)
+                        .frame(width: size.width, height: size.height).clipped()
+                } else {
+                    let height = size.height * 0.84
+                    PosterImage(url: show.poster, headers: show.posterHeaders)
+                        .frame(width: height * 2 / 3, height: height)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+                        .frame(width: size.width, height: size.height)
+                }
+                if let logo = details?.logo {
+                    LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
+                    // Wide logos get a width limit, tall ones a height limit.
+                    let aspect = max(resolvedLogoAspect ?? 3, 0.5)
+                    let width = min(size.width * 0.5, size.height * 0.3 * aspect)
+                    TMDBArtwork(url: logo, maxPixels: 600, fill: false, aspect: $logoAspect)
+                        .frame(width: width, height: width / aspect)
+                        .opacity(resolvedLogoAspect == nil ? 0 : 1)
+                        .shadow(color: .black.opacity(0.4), radius: 8)
+                        .padding(size.width * 0.045)
+                }
+            }
+        }
+        .onChange(of: backdrop) { backdropAspect = nil }
+        .onChange(of: details?.logo) { logoAspect = nil }
+        .accessibilityHidden(true)
+    }
+}
+
+/// One downloaded show (#653): TMDB's banner (one made from the cover when TMDB doesn't have it), its story, and the
+/// saved episodes as tiles with TMDB's stills and titles, in the source's order or, with 倒序, the other way round.
+struct DownloadShowPage: View {
+    let id: String
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @StoredSetting("downloads.episodesReversed") private var reversed = false
+    @State private var action: CachedShowAction?
+    @State private var exportRequest: CachedExportRequest?
+    @State private var coverAspect: CGFloat?
+    private var library: DownloadLibrary { .shared }
+    private var artwork: DownloadArtwork { .shared }
+
+    var body: some View {
+        let show = DownloadShow.group(library.completedItems.filter { DownloadShow.key(for: $0) == id }).first
+        Group {
+            if let show { content(show) } else { Color.clear }
+        }
+        .screenBackdrop()
+        .screenTitle(show.map { artwork.details(for: $0)?.name ?? $0.title } ?? "")
+        // Its last episode deleted: back to Downloads.
+        .onChange(of: show == nil) { _, gone in if gone { dismiss() } }
+        .task { if let show { await artwork.load([show]) } }
+        .cachedShowAction($action)
+        .cachedExport($exportRequest)
+    }
+
+    private func content(_ show: DownloadShow) -> some View {
+        let details = artwork.details(for: show)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
+                VStack(alignment: .leading, spacing: Layout.headerSpacing) {
+                    banner(show, details)
+                    // Under TMDB's banner: what is saved, then the story.
+                    if let details {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(summary(show)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                            if !details.story.isEmpty {
+                                Text(details.story).font(.callout).foregroundStyle(.secondary).lineLimit(4)
+                            }
+                        }
+                        .frame(maxWidth: TMDBBannerMetrics.textWidth, alignment: .leading)
+                    }
+                }
+                .tvFocusSection()
+                episodes(show, details)
+            }
+            .pageContainer()
+        }
+    }
+
+    /// "玩偶 · 4 集 · 1.2 GB": the source, how many episodes are saved and the space they take.
+    private func summary(_ show: DownloadShow) -> String {
+        let count = show.items.count == 1 ? L10n.text("1 episode") : L10n.text("%lld episodes", show.items.count)
+        return [SourceLabel(show.sourceName).text, count, DownloadFormat.size(show.size)].joined(separator: " · ")
+    }
+
+    @ViewBuilder private func banner(_ show: DownloadShow, _ details: TMDBMatch.Details?) -> some View {
+        Group {
+            if let details, let backdrop = details.backdrop {
+                TMDBBanner(details: details, backdrop: backdrop, unmatched: "") { actions(show) }
+            } else {
+                PosterBanner(poster: show.poster, headers: show.posterHeaders, title: show.title, subtitle: summary(show), aspect: $coverAspect) {
+                    actions(show)
+                }
+            }
+        }
+        .frame(height: DownloadMetrics.banner)
+    }
+
+    /// Actions on the cached show, above its episode grid.
+    private func actions(_ show: DownloadShow) -> some View {
+        HStack(spacing: 10) {
+            if let first = show.items.first {
+                // The episode watched last, or the one after it once that is finished, as Continue on a video's page
+                // (#4484); the first when none was watched.
+                let next = DownloadItem.continuation(in: show.items) { store.cachedProgress($0) }
+                Button { store.playing = store.savedChannel(next ?? first) } label: {
+                    Label(L10n.text(next == nil ? "Play" : "Continue"), systemImage: "play.fill").lineLimit(1).fixedSize()
+                }
+                .controlButton(prominent: true)
+            }
+            if let first = show.items.first {
+                Button { action = .more(first) } label: {
+                    FittingLabel(title: L10n.text("Cache More"), symbol: "arrow.down.circle")
+                }.controlButton().accessibilityIdentifier("downloads.more")
+            }
+            Button(role: .destructive) { action = .remove(show) } label: {
+                FittingLabel(title: L10n.text("Delete Cached Items"), symbol: "trash")
+            }
+            .controlButton().accessibilityIdentifier("downloads.manage")
+        }
+        .environment(\.glassControls, true)
+    }
+
+    private func episodes(_ show: DownloadShow, _ details: TMDBMatch.Details?) -> some View {
+        let infos = artwork.episodes(of: show), backdrops = artwork.backdrops(for: show)
+        let items = reversed ? Array(show.items.reversed()) : show.items
+        return VStack(alignment: .leading, spacing: Layout.headerSpacing) {
+            HStack(alignment: .center, spacing: 10) {
+                SectionHeader(title: L10n.text("Episodes"))
+                Text("\(show.items.count)").font(.headline).monospacedDigit().foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                if details != nil { TMDBBadge() }
+                ReverseOrderButton(reversed: $reversed)
+                    .environment(\.glassControls, true)
+                    .accessibilityIdentifier("downloads.episodes.reverse")
+            }
+            .tvFocusSection()
+            #if os(tvOS)
+            // Not lazy on Apple TV, as on the Downloads page: the remote only moves to tiles that exist.
+            EpisodeGrid(minimum: DownloadMetrics.episodeTile, spacing: Layout.gridSpacing, rowSpacing: Layout.gridRowSpacing).callAsFunction {
+                ForEach(items) { item in tile(item, info: infos[item.id], backdrops: backdrops) }
+            }
+            .tvFocusSection()
+            #else
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: DownloadMetrics.episodeTile), spacing: Layout.gridSpacing, alignment: .top)],
+                      spacing: Layout.gridRowSpacing) {
+                ForEach(items) { item in tile(item, info: infos[item.id], backdrops: backdrops) }
+            }
+            #endif
+        }
+    }
+
+    private func tile(_ item: DownloadItem, info: TMDBMatch.EpisodeInfo?, backdrops: [URL]) -> some View {
+        let watched = store.cachedProgress(item)
+        let progress = watched?.label
+        let detail = [progress, item.quality, DownloadFormat.size(item.size)].compactMap { $0 }.joined(separator: " · ")
+        return Button { store.playing = store.savedChannel(item) } label: {
+            TMDBEpisodeTile(name: EpisodeRow.title(item.episode), info: info, detail: EpisodeFileInfo.Detail(text: detail), width: nil,
+                            backdrops: backdrops)
+                #if !os(tvOS)
+                // In the picture's top corner: its foot holds TMDB's running time.
+                .overlay(alignment: .topTrailing) { if let watched { watched.badge.padding(6) } }
+                #endif
+        }
+        .cardButton()
+        .accessibilityLabel(L10n.text("Play %@", item.episode))
+        .accessibilityValue(progress ?? "")
+        .accessibilityIdentifier("downloads.play." + item.source.episodeID)
+        .contextMenu {
+            #if !os(tvOS)
+            Button(L10n.text("Export"), systemImage: "square.and.arrow.up") {
+                exportRequest = CachedExportRequest(items: CachedExport.videos([item], in: library))
+            }
+            #endif
+            Button(L10n.text("Delete from Cache"), systemImage: "trash", role: .destructive) { library.remove([item.id]) }
+        }
+    }
+}
+
+private extension DownloadWatchProgress {
+    var label: String {
+        if completed { return L10n.text("Finished · Watch again") }
+        let time = EpisodeSkipSettings.formatTime(position)
+        return L10n.text("Watched to %@", duration > 0 ? time + " / " + EpisodeSkipSettings.formatTime(duration) : time)
+    }
+
+    #if !os(tvOS)
+    /// Continue Watching's ring and percentage, or its checkmark once finished (#4484); none without a length.
+    @ViewBuilder var badge: some View {
+        if duration > 0 { HistoryProgressBadge(progress: position / duration, finished: completed) }
+    }
+    #endif
+}
+
+private enum CachedShowAction: Identifiable {
+    case more(DownloadItem)
+    case remove(DownloadShow)
+    var id: String {
+        switch self {
+        case .more(let item): "more-" + item.id
+        case .remove(let show): "remove-" + show.id
+        }
+    }
+
+    @ViewBuilder var content: some View {
+        switch self {
+        case .more(let item): MoreCachedEpisodes(item: item)
+        case .remove(let show): RemoveCachedEpisodes(show: show)
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder func cachedShowAction(_ action: Binding<CachedShowAction?>) -> some View {
+        #if os(tvOS)
+        fullScreenCover(item: action) { $0.content }
+        #else
+        sheet(item: action) { $0.content }
+        #endif
+    }
+}
+
+private struct MoreCachedEpisodes: View {
+    let item: DownloadItem
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var listing: (video: Video, site: Site, flag: String, episodes: [Episode])?
+    @State private var failure: String?
+    @State private var attempt = 0
+
+    var body: some View {
+        Group {
+            if let listing {
+                DownloadPicker(video: listing.video, site: listing.site, flag: listing.flag, episodes: listing.episodes)
+            } else {
+                VStack(spacing: 16) {
+                    if let failure {
+                        Text(failure)
+                        Button(L10n.text("Retry")) { attempt += 1 }
+                    } else { ProgressView(L10n.text("Loading…")) }
+                    Button(L10n.text("Cancel")) { dismiss() }
+                }.padding()
+            }
+        }
+        .task(id: attempt) {
+            failure = nil
+            do {
+                let client = try store.downloadClient(for: item)
+                let video = try await client.detail(item.source.videoID)
+                try Task.checkCancellation()
+                guard video.id == item.source.videoID, !video.episodes.isEmpty else {
+                    throw TVError.unsupported(L10n.text("The API did not return video details."))
+                }
+                let flag = video.episodes.contains { $0.flag == item.source.flag } ? item.source.flag : video.episodes[0].flag
+                listing = (video, client.site, flag, video.episodes.filter { $0.flag == flag })
+            } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+        }
+    }
+}
+
+private struct RemoveCachedEpisodes: View {
+    let show: DownloadShow
+    @Environment(\.dismiss) private var dismiss
+    @State private var selection: Set<String> = []
+    @State private var confirming = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(show.title).font(.headline)
+            Text(L10n.text("Select episodes to delete")).font(.title2.bold())
+            Button(L10n.text(selection.count == show.items.count ? "Deselect All" : "Select All")) {
+                selection = selection.count == show.items.count ? [] : Set(show.items.map(\.id))
+            }.controlButton()
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    ForEach(show.items) { item in
+                        Button {
+                            if !selection.insert(item.id).inserted { selection.remove(item.id) }
+                        } label: {
+                            Label(item.episode, systemImage: selection.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }
+                        .controlButton()
+                        .accessibilityAddTraits(selection.contains(item.id) ? [.isSelected] : [])
+                        .accessibilityIdentifier("downloads.select." + item.source.episodeID)
+                    }
+                }.padding(8)
+            }.tvFocusSection()
+            HStack {
+                Button(L10n.text("Cancel")) { dismiss() }.controlButton()
+                Button(L10n.text("Delete %lld episodes", selection.count), role: .destructive) { confirming = true }
+                    .controlButton().disabled(selection.isEmpty)
+                    .accessibilityIdentifier("downloads.deleteSelection")
+            }.tvFocusSection()
+        }
+        .padding()
+        #if os(macOS)
+        .frame(minWidth: 400, minHeight: 320)
+        #endif
+        .confirmationDialog(L10n.text("Delete %lld episodes", selection.count), isPresented: $confirming, titleVisibility: .visible) {
+            Button(L10n.text("Delete from Cache"), role: .destructive) {
+                DownloadLibrary.shared.remove(Array(selection))
+                dismiss()
+            }
+        }
+    }
+}
+
+#if os(tvOS)
 /// LazyVGrid's adaptive columns, built all at once, for the same reason as the list of shows: a lazy grid below
 /// the screen has no episodes yet for the remote to move to.
 @available(iOS 16, macOS 13, tvOS 16, *)
@@ -1104,6 +2070,7 @@ private struct EpisodeGrid: SwiftUI.Layout {
         }
     }
 }
+#endif
 
 /// A downloaded episode's mark on a short episode chip.
 struct DownloadedBadge: View {
@@ -1113,9 +2080,13 @@ struct DownloadedBadge: View {
             .font(.system(size: DownloadMetrics.thumb > 60 ? 22 : 12, weight: .semibold))
             .foregroundStyle(Brand.onAccent, Brand.accent)
             .offset(x: 4, y: -4)
+<<<<<<< HEAD
             .accessibilityLabel(L10n.text("Downloaded"))
 
         }
+=======
+            .accessibilityLabel(L10n.text("Cached"))
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 }
 
@@ -1132,9 +2103,9 @@ struct DownloadState: View {
         Group {
             switch status {
             case .completed:
-                Image(systemName: "arrow.down.circle.fill").foregroundStyle(Brand.accent).accessibilityLabel(L10n.text("Downloaded"))
+                Image(systemName: "arrow.down.circle.fill").foregroundStyle(Brand.accent).accessibilityLabel(L10n.text("Cached"))
             case .failed:
-                Image(systemName: "exclamationmark.circle").foregroundStyle(Brand.rose).accessibilityLabel(L10n.text("Download failed"))
+                Image(systemName: "exclamationmark.circle").foregroundStyle(Brand.rose).accessibilityLabel(L10n.text("Caching failed"))
             case .downloading, .finishing:
                 ZStack {
                     Circle().stroke(Color.primary.opacity(0.15), lineWidth: 2)
@@ -1142,7 +2113,7 @@ struct DownloadState: View {
                         .rotationEffect(.degrees(-90))
                 }
                 .frame(width: size, height: size)
-                .accessibilityLabel(L10n.text("Downloading"))
+                .accessibilityLabel(L10n.text("Caching"))
             case .queued, .paused:
                 Image(systemName: "arrow.down.circle").foregroundStyle(.secondary).accessibilityLabel(L10n.text("In Queue"))
             }
@@ -1192,7 +2163,7 @@ struct DownloadPicker: View {
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(L10n.text("Download Episodes")).font(.title2.weight(.bold))
+                    Text(L10n.text("Cache Episodes")).font(.title2.weight(.bold))
                     Text(video.name).font(.headline).lineLimit(2)
                     if !flag.isEmpty { Text(SourceLabel(flag).text).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
                 }
@@ -1261,7 +2232,7 @@ struct DownloadPicker: View {
             added(chosen.count)
             dismiss()
         } label: {
-            Label(selection.isEmpty ? L10n.text("Download") : L10n.text("Download %lld", selection.count), systemImage: "arrow.down.circle.fill")
+            Label(selection.isEmpty ? L10n.text("Cache") : L10n.text("Cache %lld", selection.count), systemImage: "arrow.down.circle.fill")
         }
         .controlButton(prominent: true).disabled(selection.isEmpty)
     }
@@ -1285,7 +2256,7 @@ struct DownloadPicker: View {
                         }
                     }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(L10n.text("Download Episodes")).font(.title3.weight(.semibold))
+                    Text(L10n.text("Cache Episodes")).font(.title3.weight(.semibold))
                     Text(video.name).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(macSubtitle).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
@@ -1406,7 +2377,7 @@ struct DownloadPicker: View {
         }
         .buttonStyle(.plain)
         .disabled(locked)
-        .help(existing.flatMap { locked ? ($0.status == .completed ? L10n.text("Downloaded") : L10n.text("In Queue")) : nil } ?? episode.name)
+        .help(existing.flatMap { locked ? ($0.status == .completed ? L10n.text("Cached") : L10n.text("In Queue")) : nil } ?? episode.name)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
@@ -1419,7 +2390,7 @@ struct DownloadPicker: View {
     }
 
     private func stateLabel(_ item: DownloadItem) -> some View {
-        Text(item.status == .completed ? L10n.text("Downloaded") : L10n.text("In Queue"))
+        Text(item.status == .completed ? L10n.text("Cached") : L10n.text("In Queue"))
             .font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
     }
 
@@ -1449,7 +2420,7 @@ struct DownloadPicker: View {
                 Text(episode.name).lineLimit(1)
                 Spacer(minLength: 6)
                 if let existing, locked {
-                    Text(existing.status == .completed ? L10n.text("Downloaded") : L10n.text("In Queue")).font(.caption).foregroundStyle(.secondary)
+                    Text(existing.status == .completed ? L10n.text("Cached") : L10n.text("In Queue")).font(.caption).foregroundStyle(.secondary)
                 }
             }
             #if !os(tvOS)
@@ -1488,6 +2459,7 @@ extension View {
         #if os(iOS)
         DownloadLibrary.shared.onStart = { started() }
         MusicDownloadLibrary.shared.onStart = { started() }
+        ComicDownloadLibrary.shared.onStart = { started() }
         #endif
     }
     static func enteredBackground() {
@@ -1501,14 +2473,24 @@ extension View {
         end()
         DownloadLibrary.shared.wake()
         MusicDownloadLibrary.shared.wake()
+        #if os(iOS)
+        ComicDownloadLibrary.shared.wake()
+        #endif
         started()
     }
     static var hasWork: Bool {
-        DownloadLibrary.shared.items.contains(where: \.isActive) || MusicDownloadLibrary.shared.items.contains(where: \.isActive)
+        if DownloadLibrary.shared.items.contains(where: \.isActive) || MusicDownloadLibrary.shared.items.contains(where: \.isActive) { return true }
+        #if os(iOS)
+        if ComicDownloadLibrary.shared.items.contains(where: \.isActive) { return true }
+        #endif
+        return false
     }
     private static func suspend() {
         DownloadLibrary.shared.suspend()
         MusicDownloadLibrary.shared.suspend()
+        #if os(iOS)
+        ComicDownloadLibrary.shared.suspend()
+        #endif
     }
     private static func end() {
         guard task != .invalid else { return }
@@ -1540,10 +2522,22 @@ if #available(iOS 26.0, *) { return ContinuedDownloads.isRunning }
         return false
     }
     /// The continued-processing task ended: the queue emptied, or the system (or the person, from its progress)
-    /// stopped it. Off screen, stop as the grace period's end would.
+    /// stopped it. Off screen, stop as the grace period's end would; the downloads carry on when the app returns.
+    /// Stopped while the app is in front (or just under Notification Center), it can only be the person pressing
+    /// Stop: pause everything, as Pause All does, so the next download or the return to the app doesn't start
+    /// them again (#947).
     static func continuedEnded(expired: Bool) {
-        guard UIApplication.shared.applicationState != .active else { return }
-        if expired { suspend() }
+        let state = UIApplication.shared.applicationState
+        if expired, state != .background {
+            Diagnostics.shared.record(.info, "download", "continued task stopped in front: pausing downloads")
+            DownloadLibrary.shared.pauseAll()
+            MusicDownloadLibrary.shared.pauseAll()
+            #if os(iOS)
+            ComicDownloadLibrary.shared.pauseAll()
+            #endif
+        }
+        guard state != .active else { return }
+        if expired, state == .background { suspend() }
         end()
     }
     #endif
@@ -1580,7 +2574,7 @@ if #available(iOS 26.0, *) { return ContinuedDownloads.isRunning }
             Diagnostics.shared.record(.warning, "download", "continued task not permitted")
             return
         }
-        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: L10n.text("Downloading"), subtitle: name)
+        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: L10n.text("Caching"), subtitle: name)
         request.strategy = .fail
         do {
             try BGTaskScheduler.shared.submit(request)
@@ -1612,6 +2606,7 @@ if #available(iOS 26.0, *) { return ContinuedDownloads.isRunning }
         var fractions: [String: Double] = [:]
         for item in DownloadLibrary.shared.items where item.status == .queued || item.isActive { fractions["v" + item.id] = item.fraction }
         for item in MusicDownloadLibrary.shared.items where item.status == .queued || item.isActive { fractions["m" + item.id] = item.fraction }
+        for item in ComicDownloadLibrary.shared.items where item.status == .queued || item.isActive { fractions["c" + item.id] = item.fraction }
         guard !fractions.isEmpty else {
             task.progress.completedUnitCount = task.progress.totalUnitCount
             finish(success: true)
@@ -1624,7 +2619,7 @@ if #available(iOS 26.0, *) { return ContinuedDownloads.isRunning }
         task.progress.completedUnitCount = Int64(done * 1000)
         if let name = current(), name != subtitle {
             subtitle = name
-            task.updateTitle(L10n.text("Downloading"), subtitle: name)
+            task.updateTitle(L10n.text("Caching"), subtitle: name)
         }
         return true
     }
@@ -1646,9 +2641,12 @@ if #available(iOS 26.0, *) { return ContinuedDownloads.isRunning }
     private static func current() -> String? {
         let videos = DownloadLibrary.shared.items, songs = MusicDownloadLibrary.shared.items
         if let item = videos.first(where: \.isActive) ?? videos.first(where: { $0.status == .queued }) {
-            return item.episode.isEmpty ? item.title : "\(item.title) · \(item.episode)"
+            return item.displayName
         }
-        return (songs.first(where: \.isActive) ?? songs.first(where: { $0.status == .queued }))?.track.title
+        if let song = songs.first(where: \.isActive) ?? songs.first(where: { $0.status == .queued }) { return song.track.title }
+        let comics = ComicDownloadLibrary.shared
+        guard let chapter = comics.items.first(where: \.isActive) ?? comics.items.first(where: { $0.status == .queued }) else { return nil }
+        return [comics.comic(id: chapter.comic)?.comic.title, chapter.chapter.isEmpty ? nil : chapter.title].compactMap { $0 }.joined(separator: " · ")
     }
 }
 #endif

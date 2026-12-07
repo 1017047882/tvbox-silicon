@@ -10,6 +10,17 @@ public protocol LiveChat: AnyObject, Sendable {
 }
 
 public enum LiveChats {
+<<<<<<< HEAD
+=======
+    /// The chat of the room at `address` on `platform`: the plugin's own for a plugin platform
+    /// (`<id>-plugin-live://room/<room>?u=<user>`), else the app's for the platform's protocol.
+    public static func make(_ platform: LivePlatform, room id: String, address: URL) -> (any LiveChat)? {
+        guard let plugin = platform.plugin else { return make(platform.chat, room: id) }
+        let user = URLComponents(url: address, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "u" }?.value ?? ""
+        return LivePluginChat(plugin: plugin, room: id, user: user)
+    }
+
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// The chat of room `id` on a platform whose rooms speak `kind` (`LivePlatform.chat`), or nil when
     /// the app doesn't know that protocol or the id isn't one it accepts.
     public static func make(_ kind: String?, room id: String) -> (any LiveChat)? {
@@ -30,7 +41,11 @@ final class LiveChatLink: @unchecked Sendable {
     private var socket: URLSessionWebSocketTask?
     private var closed = false
 
+<<<<<<< HEAD
     func open(_ request: URLRequest, greeting: [Data], heartbeat: Data, every interval: TVDelay, read: @escaping (Data) -> Void) async {
+=======
+    func open(_ request: URLRequest, greeting: [Data], heartbeat: Data, every interval: Duration, read: @escaping (Data) -> Void) async {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         let socket = Self.session.webSocketTask(with: request)
         guard lock.withLock({ () -> Bool in
             guard !closed else { return false }
@@ -41,13 +56,28 @@ final class LiveChatLink: @unchecked Sendable {
         for data in greeting { try? await socket.send(.data(data)) }
         let beat = Task {
             while !Task.isCancelled {
+<<<<<<< HEAD
                 try? await tvSleep(for: interval)
+=======
+                try? await Task.sleep(for: interval)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 guard !Task.isCancelled else { break }
                 try? await socket.send(.data(heartbeat))
             }
         }
         while !lock.withLock({ closed }) {
+<<<<<<< HEAD
             guard let message = try? await socket.receive() else { break }
+=======
+            let message: URLSessionWebSocketTask.Message
+            do { message = try await socket.receive() } catch {
+                // The chat stops here; say why unless it was closed on purpose.
+                if !lock.withLock({ closed }) {
+                    Diagnostics.shared.record(.warning, "live.chat", "socket ended host=\(request.url?.host() ?? "-") error=\(error.localizedDescription)")
+                }
+                break
+            }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             if case .data(let data) = message { read(data) }
         }
         beat.cancel()

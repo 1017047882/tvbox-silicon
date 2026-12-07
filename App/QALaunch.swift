@@ -19,6 +19,10 @@ enum QALaunch {
         case "live": .live
         case "music": .music
         case "manga": .manga
+<<<<<<< HEAD
+=======
+        case "novels": .novels
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         case "search": .search
         case "sites": .sites
         case "favorites": .favorites
@@ -32,6 +36,8 @@ enum QALaunch {
         }
     }
     static var page: String? { UserDefaults.standard.string(forKey: "qaPage") }
+    /// `-qaPage douban-list:<feed>` has opened its list (Discover reloads its shelves).
+    @MainActor static var openedDoubanList = false
     /// `-qaScroll live` scrolls Watch Now to that section once recommendations have loaded.
     static var scrollTarget: String? { UserDefaults.standard.string(forKey: "qaScroll") }
 
@@ -44,6 +50,13 @@ enum QALaunch {
     #endif
 
     @MainActor static func start(_ store: Store) async {
+        #if !os(macOS)
+        QAFramePacing.startIfAsked()
+        #endif
+        // `-qaMainStall <seconds>`: holds the main thread that long every 5 seconds, to see what keeps moving through a
+        // stall (danmaku, #3612).
+        let stall = UserDefaults.standard.double(forKey: "qaMainStall")
+        if stall > 0 { Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in Thread.sleep(forTimeInterval: stall) } }
         #if os(iOS)
         // Temporary screenshot sessions only; a regular launch restores normal auto-lock.
         UIApplication.shared.isIdleTimerDisabled = UserDefaults.standard.bool(forKey: "qaKeepAwake")
@@ -53,10 +66,39 @@ enum QALaunch {
         if let address = UserDefaults.standard.string(forKey: "qaAListServer"), let url = try? WebAddress.resolve(address) {
             if let server = await AList.probe(url) { _ = try? AListServers.add([server]) }
         }
+        // `-qaWebDAVServer <address>` adds that WebDAV share, as the Add form would (a local share for Cloud Files QA).
+        if let address = UserDefaults.standard.string(forKey: "qaWebDAVServer"), let url = URL(string: address),
+           let server = try? await WebDAV.shared.probe(url) {
+            _ = try? AListServers.add([server])
+        }
+        // `-qaFnOSServer <address> -qaServerUser <name> -qaServerPassword <password>` adds a 飞牛 fnOS NAS, as the Add form would.
+        if let address = UserDefaults.standard.string(forKey: "qaFnOSServer"), let url = try? WebAddress.resolve(address),
+           var server = await FnOS.probe(url) {
+            server.username = UserDefaults.standard.string(forKey: "qaServerUser") ?? ""
+            server.password = UserDefaults.standard.string(forKey: "qaServerPassword") ?? ""
+            if (try? await FnOS.shared.check(server)) != nil { _ = try? AListServers.add([server]) }
+        }
+        // `-qaEmbyServer <address> -qaServerUser <name> -qaServerPassword <password>` adds an Emby or Jellyfin server, as the
+        // Add form would.
+        if let address = UserDefaults.standard.string(forKey: "qaEmbyServer"), let url = try? WebAddress.resolve(address),
+           var server = await Emby.probe(url) {
+            server.username = UserDefaults.standard.string(forKey: "qaServerUser") ?? ""
+            server.password = UserDefaults.standard.string(forKey: "qaServerPassword") ?? ""
+            if (try? await Emby.shared.check(server)) != nil { _ = try? AListServers.add([server]) }
+        }
+        #if !os(tvOS)
+        // `-qaLocalFolder <path>` adds that folder to Cloud Files, as picking it would; `-qaOpenFile <path>` plays that
+        // file as opening it with the app would.
+        if let path = UserDefaults.standard.string(forKey: "qaLocalFolder") { _ = try? LocalFolders.add(URL(fileURLWithPath: path)) }
+        if let path = UserDefaults.standard.string(forKey: "qaOpenFile") { store.playLocalFile(URL(fileURLWithPath: path)) }
+        #endif
+        // `-qaBackupWebDAV <address> -qaBackupUser <name> -qaBackupPassword <password>` sets up backups to that server.
+        await QABackup.prepare()
         guard section != nil || page != nil || UserDefaults.standard.string(forKey: "qaPlay") != nil
                 || UserDefaults.standard.string(forKey: "qaDownload") != nil
                 || UserDefaults.standard.string(forKey: "qaPlayLive") != nil
-                || UserDefaults.standard.string(forKey: "qaPlayURL") != nil else { return }
+                || UserDefaults.standard.string(forKey: "qaPlayURL") != nil
+                || UserDefaults.standard.string(forKey: "qaPlayChannel") != nil else { return }
         if UserDefaults.standard.bool(forKey: "qaResetHistory") { store.playbackHistory.clear() }
         #if os(macOS)
         // `-qaWindowSnapshot <png> [-qaWindowSize 1230x830] [-qaSnapshotDelay 20]`: draws the main window into a PNG
@@ -69,7 +111,11 @@ enum QALaunch {
                 // `-qaResizeSheet 1300x850`: resizes the window showing a web page (a sign-in sheet) as a person would, while it loads.
                 let resize = (UserDefaults.standard.string(forKey: "qaResizeSheet") ?? "").split(separator: "x").compactMap { Double($0) }
                 if resize.count == 2 {
+<<<<<<< HEAD
                     try? await tvSleep(for: .seconds(6))
+=======
+                    try? await Task.sleep(for: .seconds(6))
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                     for window in NSApp.windows where window.isVisible {
                         if let view = window.contentView?.superview, Self.webView(in: view) != nil { window.setContentSize(NSSize(width: resize[0], height: resize[1])) }
                     }
@@ -101,6 +147,7 @@ enum QALaunch {
         if let enhance = UserDefaults.standard.string(forKey: "qaEnhance") {
             UserDefaults.standard.set(enhance.contains("up"), forKey: VideoEnhancement.upscaleKey)
             UserDefaults.standard.set(enhance.contains("smooth"), forKey: VideoEnhancement.smoothKey)
+            UserDefaults.standard.set(enhance.contains("hdr"), forKey: VideoEnhancement.hdrKey)
         }
         if UserDefaults.standard.bool(forKey: "qaResetPlayerSettings") {
             EpisodeSkipSettings().saveGlobal(defaults: store.playbackDefaults)
@@ -112,25 +159,84 @@ enum QALaunch {
         if let subscription = UserDefaults.standard.string(forKey: "qaSubscription") {
             // With isolated data the QA subscription is the only one, as before several subscriptions:
             // one left from an earlier run would come first and win the duplicate source keys.
+            // `-qaMoreSubscriptions <url>,<url>` adds those after it, as sources added one at a time (#3670).
+            let more = UserDefaults.standard.string(forKey: "qaMoreSubscriptions")?.split(separator: ",").map(String.init) ?? []
             if UserDefaults.standard.bool(forKey: "qaIsolatedData") {
-                for entry in store.subscriptions where entry.address != subscription { store.removeSubscription(entry) }
+                for entry in store.subscriptions where entry.address != subscription && !more.contains(entry.address) { store.removeSubscription(entry) }
             }
             await store.importSubscription(address: subscription)
+            for address in more where !store.subscriptions.contains(where: { $0.address == address }) {
+                await store.importSubscription(address: address)
+            }
         }
-        else if section != .discover, store.subscription == nil, !Distribution.isAppStore { await store.importSubscription(address: Store.defaultURL) }
+        // `-qaSubscriptionOff <url>` switches that subscription off, for its card's "Off" line.
+        if let off = UserDefaults.standard.string(forKey: "qaSubscriptionOff"),
+           let entry = store.subscriptions.first(where: { $0.address == off && $0.enabled }) {
+            await store.setSubscription(entry, enabled: false)
+        }
+        // `-qaAgentTool <name> -qaAgentArgs <json>`: runs one of the assistant's tools (App/Agent/Tools/AgentToolsQA.swift).
+        AgentToolsQA.start(store)
+        // `-qaMusicDemo <n>` plays n made-up songs, all on this device (App/MusicQADemo.swift).
+        #if DEBUG
+        MusicQADemo.start(store)
+        #endif
+        // `-qaAppLockAsk create|confirm|profile:<name>` shows that passcode screen (App/AppLock.swift).
+        AppLock.shared.startQA(store)
+        // `-qaOpenProfile <name>` opens that profile, adding it first if there is none by that name; `main` is the main one.
+        if let name = UserDefaults.standard.string(forKey: "qaOpenProfile") {
+            store.openProfile(name == "main" ? .main : Profiles.shared.all.first { $0.name == name } ?? Profiles.shared.add(named: name))
+        }
         if QASweep.enabled, let config = store.subscription { Task.detached(priority: .utility) { await QASweep.run(config) } }
         // `-qaSeedHistory <source key>:<video id>` records that video's first episode as part watched, for Watch Now's
         // Up Next and Continue Watching.
-        if let seed = UserDefaults.standard.string(forKey: "qaSeedHistory"), let config = store.subscription {
-            let parts = seed.split(separator: ":", maxSplits: 1).map(String.init)
-            if parts.count == 2, let site = config.sites.first(where: { $0.key == parts[0] }) {
+        if let seeds = UserDefaults.standard.string(forKey: "qaSeedHistory"), let config = store.subscription {
+            // Several, separated by commas, fill the History page; each is a little further along than the last.
+            for (index, seed) in seeds.split(separator: ",").enumerated() {
+                let parts = seed.split(separator: ":", maxSplits: 1).map(String.init)
+                guard parts.count == 2, let site = config.sites.first(where: { $0.key == parts[0] }) else { continue }
                 let client = CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL).applying(config)
                 if let video = try? await client.detail(parts[1]), let episode = video.episodes.first {
                     store.playbackHistory.record(PlaybackHistoryContext(origin: config.origin, site: site, video: video, episode: episode),
-                                                 position: 30, duration: 120)
+                                                 position: 30 + Double(index * 11 % 80), duration: 120)
                 }
             }
         }
+        // `-qaFakeHistory 1` records three made-up titles at the end, two thirds and a quarter, without a source, for
+        // Continue Watching's covers.
+        if UserDefaults.standard.bool(forKey: "qaFakeHistory") {
+            let origin = URL(string: "https://qa.invalid/sub.json")!
+            for (index, fraction) in [1.0, 0.64, 0.27].enumerated() {
+                let context = PlaybackHistoryContext(origin: origin, sourceKey: "qa", sourceName: "QA", videoID: "qa\(index)",
+                                                     videoName: ["Northern Lights", "Harbor Days", "The Long Road"][index],
+                                                     poster: URL(string: "https://picsum.photos/seed/yingxia\(index)/800/450"),
+                                                     episodeID: "e1", episodeName: "Episode 1", episodeFlag: "qa")
+                store.playbackHistory.record(context, position: 1200 * fraction, duration: 1200, now: Date().addingTimeInterval(Double(-index * 60)))
+            }
+        }
+        // `-qaWatchNowSources <key>,<key>` adds those sources' home rows to Watch Now, after the sections (#3808).
+        if let keys = UserDefaults.standard.string(forKey: "qaWatchNowSources"), let config = store.subscription {
+            for key in keys.split(separator: ",") {
+                guard let site = config.sites.first(where: { $0.key == key }), !store.watchNowLayout.contains(site, origin: config.origin) else { continue }
+                store.watchNowLayout.toggle(site, origin: config.origin, sections: HomeSection.rowIDs)
+            }
+        }
+        // `-qaSeedFavorites <source key>:<video id>,...` adds those videos to Favorites, for the Top Shelf's second row (#3686).
+        if let seeds = UserDefaults.standard.string(forKey: "qaSeedFavorites"), let config = store.subscription {
+            for seed in seeds.split(separator: ",") {
+                let parts = seed.split(separator: ":", maxSplits: 1).map(String.init)
+                guard parts.count == 2, let site = config.sites.first(where: { $0.key == parts[0] }) else { continue }
+                let client = CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL).applying(config)
+                guard let video = try? await client.detail(parts[1]) else { continue }
+                let item = FavoriteItem.video(FavoriteVideo(origin: config.origin, site: site, video: video))
+                if !store.favorites.contains(item) { store.favorites.toggle(item) }
+            }
+        }
+        #if os(iOS)
+        // `-qaAutoScroll <delay>` scrolls the open page's biggest list up and down for 20 s after that many seconds and
+        // writes the late frames to Library/Caches/qa-scroll.txt (the Novels meter, `QAScroller`, for any page).
+        let scrollDelay = UserDefaults.standard.double(forKey: "qaAutoScroll")
+        if scrollDelay > 0 { Task { try? await Task.sleep(for: .seconds(scrollDelay)); QAScroller.shared.start() } }
+        #endif
         if let section { store.section = section }
         if let page, page.hasPrefix("search:") {
             // Let the tab settle first: switching sections suspends a search that is already running.
@@ -161,12 +267,59 @@ enum QALaunch {
         }
         // `-qaPlayURL <address>` plays a media link as it is (an MKV on a local server, say); with `-qaResume <seconds>`,
         // from there, as a saved position resumes. `-qaSubtitleURLs <a,b,...>` are its source's subtitle files, as a
+<<<<<<< HEAD
         // cloud-drive plugin's `subs` would be (#576).
         if let address = UserDefaults.standard.string(forKey: "qaPlayURL"), let url = URL(string: address) {
             let resume = UserDefaults.standard.double(forKey: "qaResume")
             let subtitles = (UserDefaults.standard.string(forKey: "qaSubtitleURLs") ?? "").split(separator: ",").compactMap { URL(string: String($0)) }
                 .map { ExternalSubtitle(name: $0.lastPathComponent, url: $0) }
             store.playing = Channel(name: url.lastPathComponent, group: "QA", url: url, resumePosition: resume > 0 ? resume : nil, subtitles: subtitles)
+=======
+        // cloud-drive plugin's `subs` would be (#576). `-qaPlayHeaders <JSON object>` are its source's request headers.
+        if let address = UserDefaults.standard.string(forKey: "qaPlayURL"), var url = URL(string: address) {
+            // `-qaPlayCloud <bytes>`: the file streams as a drive file of that size does (`CloudStreams`), for stalls
+            // and renewals with a local server (#2109).
+            let cloudLength = UserDefaults.standard.integer(forKey: "qaPlayCloud")
+            if cloudLength > 0 {
+                let source = CloudStreams.Source(url: url, headers: [:], length: cloudLength, name: url.lastPathComponent)
+                url = CloudStreams.register(source) { source }
+            }
+            let resume = UserDefaults.standard.double(forKey: "qaResume")
+            let subtitles = (UserDefaults.standard.string(forKey: "qaSubtitleURLs") ?? "").split(separator: ",").compactMap { URL(string: String($0)) }
+                .map { ExternalSubtitle(name: $0.lastPathComponent, url: $0) }
+            // A launch argument that looks like a property list arrives as a dictionary; JSON arrives as text.
+            let headers = UserDefaults.standard.dictionary(forKey: "qaPlayHeaders") as? [String: String]
+                ?? UserDefaults.standard.string(forKey: "qaPlayHeaders").flatMap { try? JSONDecoder().decode([String: String].self, from: Data($0.utf8)) } ?? [:]
+            store.playing = Channel(name: url.lastPathComponent, group: "QA", url: url, headers: headers, resumePosition: resume > 0 ? resume : nil, subtitles: subtitles)
+        }
+        // `-qaLiveCheck 1` loads every live playlist of the subscription, as the Live tab does, and logs each result.
+        if UserDefaults.standard.bool(forKey: "qaLiveCheck") {
+            for source in store.liveSources where !source.isBuiltIn {
+                do {
+                    let playlist = try await HTTPClient().playlist(source)
+                    Diagnostics.shared.record(.info, "qa", "live-check \(source.name): \(playlist.channels.count) channels, first=\(playlist.channels.first?.name ?? "-")")
+                } catch {
+                    Diagnostics.shared.record(.warning, "qa", "live-check \(source.name): \(error.localizedDescription)")
+                }
+            }
+        }
+        // `-qaPlayChannel <index>` plays that channel of the subscription's first live playlist, picked from its list as
+        // the Live tab does: Previous and Next Channel and the channel list go through the playlist (#1010).
+        if let index = UserDefaults.standard.string(forKey: "qaPlayChannel").flatMap(Int.init),
+           let source = store.liveSources.first(where: { !$0.isBuiltIn }) {
+            do {
+                let playlist = try await HTTPClient().playlist(source)
+                let channels = playlist.channels
+                let guide = LiveGuide(addresses: LiveGuide.addresses(for: source, playlist: playlist.guide, in: store),
+                                      context: GuideRequestContext(sourceID: source.id, origin: source.url, headers: source.headers))
+                if let guide { Task { await guide.load(channels) } }
+                if channels.indices.contains(index) {
+                    store.watch(channels[index], in: LiveLineup(title: source.name, channels: channels), guide: guide)
+                }
+            } catch {
+                Diagnostics.shared.record(.warning, "qa", "playlist not loaded: \(error.localizedDescription)")
+            }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
         // `-qaPlay <site key>:<video id>[:<episode index>]` opens that source's video in the player.
         if let target = UserDefaults.standard.string(forKey: "qaPlay"), let config = store.subscription {
@@ -196,7 +349,26 @@ enum QALaunch {
                 } catch { store.error = error.localizedDescription }
             }
         }
+        // `-qaPlayCaching <seconds>` plays, that long after launch, the first video still being cached that can play
+        // meanwhile (#1264); `-qaPlayCachingEpisode <text>` picks the one whose episode name contains it.
+        if let wait = Double(UserDefaults.standard.string(forKey: "qaPlayCaching") ?? "") {
+            let wanted = UserDefaults.standard.string(forKey: "qaPlayCachingEpisode")
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(wait))
+                if let item = DownloadLibrary.shared.items.first(where: { $0.playsWhileCaching && (wanted == nil || $0.episode.contains(wanted!)) }) {
+                    store.playing = store.savedChannel(item)
+                }
+            }
+        }
+        // `-qaPlayCached <text>` plays the cached video whose episode name contains it.
+        if let wanted = UserDefaults.standard.string(forKey: "qaPlayCached"),
+           let item = DownloadLibrary.shared.items.first(where: { $0.status == .completed && $0.episode.contains(wanted) }) {
+            store.playing = store.savedChannel(item)
+        }
         if let page, page.hasPrefix("play-source:"), let config = store.subscription {
+            // `-qaPlaySourceAfter <seconds>` waits first, as a viewer picking something would (`PluginWarmUp`).
+            let after = UserDefaults.standard.double(forKey: "qaPlaySourceAfter")
+            if after > 0 { try? await Task.sleep(for: .seconds(after)) }
             let key = String(page.dropFirst("play-source:".count))
             do {
                 guard let site = config.sites.first(where: { $0.key == key }) else { throw QASweep.Failure(message: "Source not found") }
@@ -240,7 +412,8 @@ enum QALaunch {
                     let wanted = UserDefaults.standard.string(forKey: "qaFileName")
                     guard let file = files.first(where: { drive.plays($0) && (wanted == nil || $0.name.contains(wanted!)) }) else { throw QASweep.Failure(message: "No file") }
                     store.playFile(file, in: CloudFilesFolder(drive: drive, id: parts[2], name: folderName(parts[2], drive),
-                                                              files: files.filter { $0.kind == file.kind && drive.plays($0) }))
+                                                              files: files.filter { $0.kind == file.kind && drive.plays($0) },
+                                                              subtitles: CloudFiles.subtitles(files, in: drive)))
                 } catch { store.error = error.localizedDescription }
             }
         }
@@ -259,13 +432,30 @@ enum QALaunch {
         }
     }
 
-    /// "quark", "uc", "alist" (the first AList server) or a drive's key.
+    /// `alist` is the first server in Cloud Files, `plex` and `emby` the first of that kind; anything else (`quark`, `uc`, ...), a drive's key.
     static func filesDrive(_ spec: String) -> CloudFilesDrive? {
-        spec == "alist" ? CloudFiles.drives().first { if case .alist = $0 { true } else { false } } : CloudFiles.drive(key: spec)
+        guard ["alist", "plex", "emby"].contains(spec) else { return CloudFiles.drive(key: spec) }
+        return CloudFiles.drives().first { drive in
+            guard case .alist(let server) = drive else { return false }
+            return spec == "plex" ? server.isPlex : spec == "emby" ? server.isEmby : true
+        }
     }
 
     static func folderName(_ folder: String, _ drive: CloudFilesDrive) -> String {
         folder == drive.root ? drive.name : (folder as NSString).lastPathComponent
+    }
+
+    /// `-qaPage app-icon`: Settings › App Icon. `-qaPage color-theme`: Settings › Color Theme;
+    /// `-colorTheme <name>` starts in that theme.
+    @MainActor @ViewBuilder private static var appIconPage: some View {
+        AppIconSettingsView()
+    }
+
+    /// `-qaPage appearance`: iPhone and iPad's Settings › Appearance & Tab Bar, where Media Badges is switched.
+    @MainActor @ViewBuilder private static var appearancePage: some View {
+        #if os(iOS)
+        AppearanceSettingsView()
+        #endif
     }
 
     /// The pushed page to show as the section's root, so detail screens can be captured without taps.
@@ -273,8 +463,93 @@ enum QALaunch {
         // Pages that need no subscription, so an App Store build (`-qaAppStore 1`) can show them before one is added.
         if section == self.section, store.subscription == nil, page == "cloud-accounts" {
             CloudDriveView()
+<<<<<<< HEAD
         } else if section == self.section, page == "subtitle-style" {
             SubtitleStyleView()
+=======
+        } else if section == self.section, store.subscription == nil, let page, page.hasPrefix("cloud-login:"),
+                  let drive = CloudDriveQRLogin.Drive(rawValue: String(page.dropFirst("cloud-login:".count))) {
+            CloudQRLoginView(drive: drive) {}
+        } else if section == self.section, store.subscription == nil, let page, page.hasPrefix("folder:"),
+                  case let parts = page.split(separator: ":", maxSplits: 2).map(String.init), parts.count == 3,
+                  let drive = filesDrive(parts[1]) {
+            // Cloud Files needs no subscription either: `-qaPage folder:<drive>:<folder>` (comic reading QA, App/CloudComicViews.swift).
+            CloudFolderView(drive: drive, folder: parts[2], name: folderName(parts[2], drive))
+        } else if section == self.section, page == "plex-link" {
+            // Nor does adding a Plex server with a link code: `-qaPage plex-link -qaPlexTV <local plex.tv>`.
+            QASheet { AListServerForm(server: AListServer(name: "", address: ""), saved: {}, linking: true) }
+        } else if section == self.section, page == "loading-animation" {
+            // Settings › Playback › Loading Animation.
+            LoadingAnimationSettingsView()
+        } else if section == self.section, page == "subtitle-style" {
+            SubtitleStyleView()
+        } else if section == self.section, page == "tag-style" {
+            // Settings › Playback › Video Tag Style (#3935).
+            PlaybackTagStyleView()
+        } else if section == self.section, page == "danmaku-style" {
+            DanmakuSettingsView()
+        } else if section == self.section, let page, page.hasPrefix("danmaku-server:") {
+            // `-qaPage danmaku-server:<address>` (Apple TV): that server's own page, to see where focus lands (#4492).
+            QADanmakuServerPage(address: String(page.dropFirst("danmaku-server:".count)))
+        } else if section == self.section, page == "book-sources" {
+            NovelSourcesView()
+        } else if section == self.section, page == "app-icon" {
+            appIconPage
+        } else if section == self.section, page == "color-theme" {
+            ColorThemeSettingsView()
+        } else if section == self.section, page == "appearance" {
+            appearancePage
+        } else if section == self.section, let page, page.hasPrefix("downloads-show:") {
+            // `-qaPage downloads-show:<site key>:<video id>`: that cached show's page, its Continue and progress (#4484).
+            let parts = page.dropFirst("downloads-show:".count).split(separator: ":", maxSplits: 1).map(String.init)
+            DownloadShowPage(id: parts.joined(separator: "\u{1F}"))
+        } else if section == self.section, page == "cache" {
+            // `-qaPage cache`: Settings › Local Cache (cached comics among it), with or without a subscription.
+            CacheSettingsView()
+        } else if section == self.section, page == "app-lock" {
+            // `-qaPage app-lock`: App Lock's settings on a page of their own (#2978), with or without a subscription.
+            SettingsPage(title: L10n.text("App Lock"), symbol: "lock.fill", glassCards: true) { AppLockSettingsSection() }
+        } else if section == self.section, let page, page.hasPrefix("backup") || page.hasPrefix("subscriptions-") {
+            // `-qaPage backup`, `backup-webdav`, `backup-restore`, `backup-file:<path>`, `subscriptions-export|import`:
+            // Settings › Backup & Restore and its pages (App/BackupViews.swift).
+            QABackup.page(page)
+        } else if section == self.section, page == "profiles" {
+            // `-qaPage profiles`: Settings › Profiles (#1456).
+            ProfilesView()
+        } else if section == self.section, page == "account" {
+            // `-qaPage account`: Settings › Account; `-qaAccounts <url>` for a local server (yingxia-accounts test/serve.mjs).
+            AccountView()
+        } else if section == self.section, page == "account-feedback" {
+            // `-qaPage account-feedback`: Settings › Account › Your Feedback (with `-qaAccounts` and `-qaAccountToken`).
+            QAAccountFeedback()
+        } else if section == self.section, page == "pro-testflight" {
+            // `-qaPage pro-testflight`: Settings › Account › Join Yingxia Pro on TestFlight (with `-qaAccounts` and `-qaAccountToken`).
+            #if !os(tvOS)
+            ProTestFlightView()
+            #endif
+        } else if section == self.section, page == "trakt" {
+            // `-qaPage trakt`: Settings › Trakt (#2957), against a local server with `-qaTrakt http://127.0.0.1:<port>` and a
+            // build with TRAKT_CLIENT_ID set; `-qaTraktSignIn 1` opens the sign-in sheet.
+            // `-qaTraktItem movie:<tmdb id>` makes a played video count as that movie, for scrobbles without a TMDB match.
+            TraktAccountView()
+        } else if section == self.section, page == "points" {
+            // `-qaPage points`: How Points Work.
+            PointsGuideView()
+        } else if section == self.section, page == "config-center" {
+            QAConfigCenter()
+        } else if section == self.section, page == "lan-add" {
+            // `-qaPage lan-add [-qaLANCode 123456] [-qaLANAnswer add|decline]`: Add from Another Device (#3719), with a
+            // known code to post to and the received address answered without a remote.
+            LANAddView()
+        } else if section == self.section, page == "add-source" {
+            // `-qaPage add-source` (Apple TV): Add a Source, with Add from Another Device on it.
+            #if os(tvOS)
+            TVAddSourcePage()
+            #endif
+        } else if section == self.section, page == "feedback" {
+            // `-qaPage feedback`: Send Feedback, with or without a subscription.
+            FeedbackView()
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         } else if section == self.section, let page, let config = store.subscription {
             let parts = page.split(separator: ":", maxSplits: 2).map(String.init)
             switch parts.first {
@@ -305,29 +580,75 @@ enum QALaunch {
                     }
                     .accessibilityIdentifier("qa.open-detail")
                 }
+            // `-qaPage up:<source key>:<mid>` opens a Bilibili UP主's space; `-qaPage comments:<aid>:<total>` a video's comments.
+            case "up":
+                if parts.count == 3, let site = config.sites.first(where: { $0.key == parts[1] }), let mid = Int(parts[2]) {
+                    bilibiliSpace(mid: mid, name: UserDefaults.standard.string(forKey: "qaVideoName") ?? "UP主",
+                                  client: CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL))
+                }
+            case "comments":
+                if parts.count == 3, let aid = Int(parts[1]) {
+                    BilibiliCommentsView(aid: aid, total: Int(parts[2]) ?? 0,
+                                         cover: UserDefaults.standard.string(forKey: "qaVideoPoster").flatMap(URL.init(string:)),
+                                         coverHeaders: Bilibili.imageHeaders)
+                }
+            #if os(tvOS)
+            // `-qaPage chapters:<aid>_<cid>` shows a Bilibili part's Chapters tab as the player's info panel does.
+            case "chapters":
+                QABilibiliChapters(part: parts.dropFirst().first.flatMap(BilibiliAPI.Part.init(address:)))
+            #endif
             case "channels":
                 if let index = Int(parts.dropFirst().first ?? ""), config.lives.indices.contains(index) {
                     ChannelListView(source: config.lives[index])
                 }
-            // `-qaPage folder:<quark|uc|alist|drive key>:<folder>` opens that Cloud Files folder.
+            // `-qaPage folder:<quark|uc|alist|drive key>:<folder>` opens that Cloud Files folder; `-qaFilesPosters 1` as posters.
             case "folder":
                 if parts.count == 3, let drive = filesDrive(parts[1]) {
-                    CloudFolderView(drive: drive, folder: parts[2], name: folderName(parts[2], drive))
+                    CloudFolderView(drive: drive, folder: parts[2], name: folderName(parts[2], drive),
+                                    inheritsPosters: UserDefaults.standard.bool(forKey: "qaFilesPosters"))
+                }
+            // `-qaPage files-title:<quark|uc|alist|drive key>:<folder>` opens that folder as a title, as its poster does (#880).
+            case "files-title":
+                if parts.count == 3, let drive = filesDrive(parts[1]) {
+                    VideoDetailView(video: CloudFilesSource.titleVideo(CloudFile(id: parts[2], name: folderName(parts[2], drive), isFolder: true)),
+                                    client: CloudFilesSource.client(drive, origin: config.origin))
                 }
             case "alist-add": QASheet { AListServerForm(server: AListServer(name: "", address: "")) {} }
             case "runtime": RuntimeView()
+            case "watchnow-edit":
+                #if os(iOS)
+                // With `-qaEditing 1`, in Edit: the rows' drag handles and delete buttons (#4506).
+                if UserDefaults.standard.bool(forKey: "qaEditing") { WatchNowEditor().environment(\.editMode, .constant(.active)) }
+                else { WatchNowEditor() }
+                #else
+                WatchNowEditor()
+                #endif
+            #if !os(tvOS)
+            // `-qaPage arrange-subscriptions`: Settings › Arrange Subscriptions.
+            case "arrange-subscriptions": ArrangeSubscriptionsView()
+            #endif
+            // `-qaPage subscription:<n>`: Settings › the nth subscription (from 0).
+            case "subscription":
+                if let entry = store.subscriptions.dropFirst(Int(parts.dropFirst().first ?? "") ?? 0).first {
+                    #if os(tvOS)
+                    TVSubscriptionPage(entry: entry)
+                    #else
+                    SubscriptionDetailView(entry: entry)
+                    #endif
+                }
+            // `-qaPage novel-list:<n>`: Settings › Book Sources › the nth list (from 0).
+            case "novel-list":
+                if let list = NovelStore.shared.lists.dropFirst(Int(parts.dropFirst().first ?? "") ?? 0).first { NovelListView(url: list.address) }
             case "logs": DiagnosticsView()
-            case "feedback": FeedbackView()
             #if os(tvOS)
             case "telegram": TelegramGroupView()
             #endif
-            case "cache": CacheSettingsView()
             #if os(iOS)
             case "playback": PlaybackSettingsView()
             case "privacy": PrivacySettingsView()
             #endif
             case "licenses": LicensesView()
-            case "bilibili-account": BilibiliAccountView()
+            case "bilibili-account": BilibiliAccountView(opensSource: true)
             case "douyin-account": DouyinAccountView()
             #if !os(tvOS)
             case "douyin-login": DouyinLoginView { _ in }
@@ -345,7 +666,20 @@ enum QALaunch {
                 if let platform = parts.dropFirst().first.flatMap(LivePlatform.init(rawValue:)) {
                     LivePlatformView(platform: platform, initialQuery: UserDefaults.standard.string(forKey: "qaQuery") ?? "")
                 }
+            // `-qaPage live-plugins` (`-qaQuery <source key>` adds that source), `-qaPage live-plugin:<pluginId>`.
+            case "live-plugins": LivePluginsView(initialSource: UserDefaults.standard.string(forKey: "qaQuery"))
+            case "live-plugin":
+                if let plugin = parts.dropFirst().first.flatMap({ LivePlugins.shared.installed($0) }) { LivePluginPage(plugin: plugin) }
+            #if !os(tvOS)
+            // `-qaPage live-plugin-sign-in:<pluginId>`: the plugin's web sign-in sheet.
+            case "live-plugin-sign-in":
+                if let plugin = parts.dropFirst().first.flatMap({ LivePlugins.shared.installed($0) }) { QALivePluginSignIn(plugin: plugin) }
+            #endif
+            // `-qaPage live-plugin-qr:<pluginId>`: the plugin's QR sign-in, in the page itself.
+            case "live-plugin-qr":
+                if let plugin = parts.dropFirst().first.flatMap({ LivePlugins.shared.installed($0) }) { QALivePluginQR(plugin: plugin) }
             case "danmaku-list": QADanmakuList()
+<<<<<<< HEAD
             #if !os(tvOS)
             case "danmaku-settings": QADanmakuSettings()
             #endif
@@ -354,13 +688,22 @@ enum QALaunch {
             case "cloud-accounts": CloudDriveView()
             #if os(macOS)
             // `-qaPage drive-sign-in:<quark|uc>`: the Mac's sign-in sheet on the drive's own page.
+=======
+            case "danmaku-settings": QADanmakuSettings()
+            case "danmaku-panel": QADanmakuPanel()
+            // `-qaPage cloud-login:<quark|uc|baidu|aliyun|pan115|tianyi|pan123|guangya>`; `cloud-accounts` shows the accounts page.
+            case "cloud-login": CloudQRLoginView(drive: parts.dropFirst().first.flatMap(CloudDriveQRLogin.Drive.init(rawValue:)) ?? .quark) {}
+            case "cloud-accounts": CloudDriveView()
+            #if os(macOS)
+            // `-qaPage drive-sign-in:<quark|uc|yun139>`: the Mac's sign-in sheet on the drive's own page.
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             case "drive-sign-in":
                 if let provider = parts.dropFirst().first.flatMap(CloudProvider.init(rawValue:)), provider.signsInOnWeb {
                     QASheet { CloudLoginView(provider: provider) { _, _ in } }
                 }
             #endif
             #if os(iOS)
-            // `-qaPage web-sign-in:<bilibili|quark|uc|baidu|aliyun>`: the service's sign-in sheet; with
+            // `-qaPage web-sign-in:<bilibili|quark|uc|baidu|aliyun|yun139>`: the service's sign-in sheet; with
             // `-qaShowCode 1` it opens on the code for another phone.
             case "web-sign-in":
                 if let service = parts.dropFirst().first.flatMap(WebSignIn.init(rawValue:)) {
@@ -394,7 +737,27 @@ enum QALaunch {
 
     static func overrides(_ section: AppSection) -> Bool {
         guard section == self.section, let page else { return false }
+<<<<<<< HEAD
         return ["site", "setting", "detail", "open-detail", "channels", "runtime", "logs", "feedback", "telegram", "cache", "playback", "privacy", "licenses", "cloud-login", "cloud-accounts", "subtitle-style", "drive-sign-in", "bilibili-account", "douyin-account", "douyin-login", "douyin-handoff", "bilibili-live", "live", "danmaku-list", "danmaku-settings", "web-sign-in", "plugin-sign-in", "catpaw-sign-in", "folder", "alist-add"].contains(page.split(separator: ":").first.map(String.init) ?? "")
+=======
+        if page.hasPrefix("backup") || page.hasPrefix("subscriptions-") { return true }
+        if page.hasPrefix("downloads-show:") { return true }
+        return ["site", "setting", "detail", "open-detail", "channels", "runtime", "subscription", "novel-list", "arrange-subscriptions", "logs", "feedback", "telegram", "cache", "playback", "loading-animation", "privacy", "app-lock", "licenses", "app-icon", "color-theme", "appearance", "profiles", "account", "account-feedback", "pro-testflight", "points", "trakt", "cloud-login", "cloud-accounts", "subtitle-style", "tag-style", "danmaku-style", "danmaku-server", "book-sources", "drive-sign-in", "bilibili-account", "douyin-account", "douyin-login", "douyin-handoff", "bilibili-live", "live", "danmaku-list", "danmaku-settings", "danmaku-panel", "web-sign-in", "plugin-sign-in", "catpaw-sign-in", "config-center", "folder", "files-title", "alist-add", "plex-link", "up", "comments", "chapters", "live-plugins", "live-plugin", "live-plugin-sign-in", "live-plugin-qr", "lan-add", "add-source", "watchnow-edit"].contains(page.split(separator: ":").first.map(String.init) ?? "")
+    }
+}
+
+/// `-qaPage config-center -qaConfigCenterURL <address>` (iPhone and iPad debug builds): a source's config center on that
+/// address, with the address shown above the page (#3458).
+private struct QAConfigCenter: View {
+    var body: some View {
+        #if os(iOS) && DEBUG
+        if let address = UserDefaults.standard.string(forKey: "qaConfigCenterURL").flatMap(URL.init(string:)) {
+            QASheet { ConfigCenterView { address } }
+        }
+        #else
+        EmptyView()
+        #endif
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 }
 
@@ -566,6 +929,7 @@ enum QASweep {
 
 private extension Int { var nonZero: Int? { self == 0 ? nil : self } }
 
+<<<<<<< HEAD
 #if !os(tvOS)
 /// `-qaPage danmaku-settings`: the player's Danmaku sheet over a page's player, which makes only its own views dark.
 private struct QADanmakuSettings: View {
@@ -587,6 +951,40 @@ private struct QADanmakuSettings: View {
     }
 }
 #endif
+=======
+/// `-qaPage danmaku-settings`: the player's Danmaku sheet over a page's player, which makes only its own views dark.
+/// On Apple TV it covers the screen, as the player's Danmaku menu presents it (#1089).
+private struct QADanmakuSettings: View {
+    @State private var model = CatalogDanmakuModel()
+    var body: some View {
+        #if os(tvOS)
+        Color.black.ignoresSafeArea()
+            .fullScreenCover(isPresented: .constant(true)) { CatalogDanmakuSettingsView(model: model, channelName: "仙逆 · 第01集") }
+        #else
+        Color.black.ignoresSafeArea()
+            .sheet(isPresented: .constant(true)) {
+                CatalogDanmakuSettingsView(model: model, channelName: "仙逆 · 第01集").playerSheet()
+            }
+            .environment(\.colorScheme, .dark)
+        #endif
+    }
+}
+
+/// `-qaPage danmaku-panel`: the same view at the size of the TV player's Find Danmaku tab (full width, 480 pt high),
+/// where the focused row's plate was cut off at its sides (12-03).
+private struct QADanmakuPanel: View {
+    @State private var model = CatalogDanmakuModel()
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer()
+            CatalogDanmakuSettingsView(model: model, channelName: "仙逆 · 第01集").frame(height: 480)
+                // The info panel gives its tabs no screen margins.
+                .ignoresSafeArea(edges: .horizontal)
+        }
+        .background(Color.black.ignoresSafeArea())
+    }
+}
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 
 /// `-qaPage danmaku-list`: the player's 弹幕 tab with sample comments, to check the focused row.
 private struct QADanmakuList: View {
@@ -630,6 +1028,130 @@ private struct QADanmakuList: View {
             }
         #endif
 
+        }
+    }
+}
+#endif
+
+#if DEBUG && os(tvOS)
+private struct QABilibiliChapters: View {
+    let part: BilibiliAPI.Part?
+    @State private var chapters: [PlaybackChapter] = []
+    @State private var failure: String?
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.ignoresSafeArea()
+            if !chapters.isEmpty { PlayerChaptersView(player: AVPlayer(), chapters: chapters).frame(height: 330).background(.thinMaterial) }
+        }
+        .overlay { if let failure { Text(failure).foregroundStyle(.white) } }
+        .task {
+            guard let part else { failure = "no part"; return }
+            do { chapters = try await BilibiliAPI.playerInfo(part).chapters; if chapters.isEmpty { failure = "no chapters" } }
+            catch { failure = "\(error)" }
+        }
+    }
+}
+#endif
+
+#if DEBUG && !os(tvOS)
+/// A live plugin's web sign-in sheet, once its manifest is read.
+private struct QALivePluginSignIn: View {
+    let plugin: LivePlugins.Installed
+    @State private var flow: LivePluginLoginFlow?
+    var body: some View {
+        Color.clear
+            .task { flow = await LivePlugins.shared.loginFlow(plugin.pluginId) }
+            .sheet(isPresented: .constant(flow != nil)) { if let flow { LivePluginWebSignIn(plugin: plugin, flow: flow) } }
+    }
+}
+#endif
+
+#if DEBUG
+
+/// A live plugin's QR sign-in, once its manifest is read.
+private struct QALivePluginQR: View {
+    let plugin: LivePlugins.Installed
+    @State private var plan: LivePluginQRPlan?
+    @State private var device = false
+    var body: some View {
+        ZStack {
+            if let plan { LivePluginQRPage(plugin: plugin, plan: plan, useWebPage: {}) }
+            else if device { LivePluginDevicePage(plugin: plugin) }
+        }
+        .task {
+            plan = await LivePlugins.shared.qrLogin(plugin.pluginId)
+            device = await LivePlugins.shared.signsInByDeviceCode(plugin.pluginId)
+        }
+    }
+}
+#endif
+
+#if DEBUG && !os(macOS)
+/// `-qaFrameLog 1`: prints the main thread's frame pacing every 5 seconds: frames, hitches (a frame half an interval or
+/// more late), the time they lost and the worst frame, for before and after numbers on a page's scrolling (#3412).
+@MainActor final class QAFramePacing: NSObject {
+    static let shared = QAFramePacing()
+    private var link: CADisplayLink?
+    private var last: CFTimeInterval = 0, start: CFTimeInterval = 0, lost: CFTimeInterval = 0, worst: CFTimeInterval = 0
+    private var frames = 0, hitches = 0
+
+    static func startIfAsked() {
+        guard UserDefaults.standard.bool(forKey: "qaFrameLog"), shared.link == nil else { return }
+        let link = CADisplayLink(target: shared, selector: #selector(step(_:)))
+        link.add(to: .main, forMode: .common)
+        shared.link = link
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        let now = link.timestamp, expected = link.targetTimestamp - link.timestamp
+        if last == 0 { start = now } else {
+            let interval = now - last
+            frames += 1
+            if interval > expected * 1.5 { hitches += 1; lost += interval - expected; worst = max(worst, interval) }
+        }
+        last = now
+        guard now - start >= 5 else { return }
+        print(String(format: "qaFrameLog frames=%d hitches=%d lost=%.0fms worst=%.0fms", frames, hitches, lost * 1000, worst * 1000))
+        // Launched with its output in a file (`simctl launch --stdout`), stdout is block-buffered: show each line now.
+        fflush(stdout)
+        frames = 0; hitches = 0; lost = 0; worst = 0; start = now
+    }
+}
+#endif
+
+#if DEBUG
+/// `-qaFakeChat <n>`: n made-up chat lines a second on whatever plays, arriving one by one as a live room's chat does,
+/// to check what each new comment redraws (#4501, #5041, #5010).
+final class QAFakeChat: LiveChat, @unchecked Sendable {
+    static var rate: Double { UserDefaults.standard.double(forKey: "qaFakeChat") }
+    private var timer: Timer?
+    private var count = 0
+
+    func start(_ handler: @escaping LiveChatHandler) {
+        let words = ["哈哈哈哈", "666", "前方高能", "主播加油", "awsl"]
+        DispatchQueue.main.async {
+            self.timer = Timer.scheduledTimer(withTimeInterval: 1 / Self.rate, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                self.count += 1
+                handler(words[self.count % words.count], 0xFFFFFF, .scroll)
+            }
+        }
+    }
+
+    func stop() { DispatchQueue.main.async { self.timer?.invalidate(); self.timer = nil } }
+}
+
+/// `-qaDanmakuRate <n>`: n made-up comments a second over the first hour of any video, mixed lengths, colours and a few
+/// top and bottom ones, to load and time the danmaku layer without a danmaku server (#3612).
+enum QADanmaku {
+    static var rate: Double { UserDefaults.standard.double(forKey: "qaDanmakuRate") }
+    static func comments(rate: Double, length: Double = 3600) -> [Danmaku] {
+        let words = ["哈哈哈哈", "前方高能", "这段太好看了吧", "666", "awsl", "弹幕护体", "名场面来了！！！", "第一次看，好紧张", "泪目", "这配乐绝了，单曲循环中"]
+        let colors: [UInt32] = [0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0xFE0302, 0x00CD00, 0xFFFF00, 0x00A1D6]
+        let count = Int(length * rate)
+        return (0..<count).map { index in
+            let position: Danmaku.Position = index % 23 == 0 ? .top : index % 29 == 0 ? .bottom : .scroll
+            return Danmaku(time: Double(index) / rate, position: position, color: colors[index % colors.count], text: words[(index * 7) % words.count])
         }
     }
 }

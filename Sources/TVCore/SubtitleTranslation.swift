@@ -33,9 +33,15 @@ public enum SubtitleTranslation {
     /// The subtitle tracks a twin translates, with their languages: the first text subtitle of each language other
     /// than `target`'s (the default one first), leaving out forced subtitles. A track's language is its tag, else
     /// what `detected` found its words to be in.
+<<<<<<< HEAD
     static func sources(_ tracks: [RemuxPlan.Track], detected: [Int: Locale], target: Locale) -> [(track: Int, language: Locale)] {
         var chosen: [(track: Int, language: Locale)] = []
         let subtitles = tracks.indices.filter { tracks[$0].kind == .subtitle && tracks[$0].stream.codec != codec && !tracks[$0].stream.isForced }
+=======
+    static func sources(_ tracks: [RemuxPlan.Track], detected: [Int: Locale.Language], target: Locale.Language) -> [(track: Int, language: Locale.Language)] {
+        var chosen: [(track: Int, language: Locale.Language)] = []
+        let subtitles = tracks.indices.filter { tracks[$0].kind == .subtitle && tracks[$0].stream.isText && tracks[$0].stream.codec != codec && !tracks[$0].stream.isForced }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         for index in subtitles.sorted(by: { (tracks[$0].stream.isDefault ? 0 : 1, $0) < (tracks[$1].stream.isDefault ? 0 : 1, $1) }) {
             guard let language = RemuxPlan.languageTag(tracks[index].stream.language).map(Locale.init(identifier:)) ?? detected[index],
                   let code = language.languageCode, code != target.languageCode,

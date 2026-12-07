@@ -8,10 +8,13 @@ import TVMedia
 /// repackager's loopback server under the playlist's own durations and discontinuities. AES-128 keys are applied
 /// here. A live stream's playlist is read again as AVPlayer reloads the repackaged one, which then lists the same
 /// segments (an IPTV channel in 4K, #361). An HDR picture is tone mapped to SDR on a device that doesn't show HDR
-/// now, as a repackaged file's is: AVPlayer refuses its HDR variant there (#345).
+/// now, as a repackaged file's is: AVPlayer refuses its HDR variant there (#345). Sound AVPlayer can't decode in
+/// MPEG-TS, the MPEG-1 Layer II of many IPTV channels, is converted to AAC, the picture copied: such a stream fails
+/// at once ('fmt?') and opens again here.
 public enum HLSRemux {
     /// Opens the stream behind `url` (a master or media playlist) and returns the address of its repackaged master
-    /// playlist. Throws when its first segment isn't MPEG-TS carrying HEVC, or the playlist is one this doesn't handle.
+    /// playlist. Throws when its first segment isn't MPEG-TS carrying HEVC or sound to convert, or the playlist is one
+    /// this doesn't handle.
     public static func open(_ url: URL, headers: [String: String]) async throws -> URL {
         try await open(url, headers: headers, network: HLSRemuxSession.network, device: RemuxSession.device())
     }
@@ -135,17 +138,33 @@ public enum HLSRemux {
         /// The source's picture codec, and the one the segments carry (`hevc` or `h264` once tone mapped).
         var video = "", picture = "", toneMapped = false
         var audio: String?, audioProfile = 0
+        /// The source's sound is converted to AAC: Apple devices don't decode it (MP2, MP3, DTS, ...).
+        var audioConverted = false
+        /// The source's picture is interlaced and made progressive (`RemuxPlan.Device.deinterlace`).
+        var deinterlaced = false
         var width = 0, height = 0, transfer = 0
         var bytes = 0
         var initializations: [Int: Data] = [:]
         var media: [Int: Data] = [:]
     }
 
+    static let unreadableAudioMessage = "no usable audio configuration in live segment"
+
+    /// Whether `repackage` refused a segment for `requireSourceAudio`.
+    static func unreadableAudio(_ error: Error) -> Bool {
+        if case TVError.unsupported(let message) = error { return message == unreadableAudioMessage }
+        return false
+    }
+
     /// Repackages one segment's bytes: the picture (H.264 or HEVC) and the first audio, copied when Apple devices
     /// decode it, else converted (`RemuxPlan.videoTrack`): 4:2:2 or deeper-than-10-bit HEVC is re-encoded to 4:2:0
     /// Main10, so an iPhone that lists the track but shows no picture gets one. An HDR picture is tone mapped to SDR
     /// when `device` shows no HDR. Times stay the segment's own, so segments line up as they did.
+<<<<<<< HEAD
     static func repackage(_ data: Data, device: RemuxPlan.Device = .init()) throws -> Output {
+=======
+    static func repackage(_ data: Data, device: RemuxPlan.Device = .init(), requireSourceAudio: Bool = false) throws -> Output {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         RemuxSession.installLog()
         let memory = MemoryMedia(data)
         let context = Unmanaged.passUnretained(memory).toOpaque()
@@ -156,16 +175,28 @@ public enum HLSRemux {
         defer { tvm_close(input) }
         var output = Output(format: String(cString: tvm_format(input)), bytes: data.count)
         var video: TVMTrack?, audio: TVMTrack?
+        var hasSourceAudio = false
         for index in 0..<tvm_stream_count(input) {
             var raw = TVMStream()
             guard tvm_stream(input, index, &raw) == 0 else { continue }
             let codec = withUnsafeBytes(of: raw.codec) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
             if raw.kind == Int32(TVMKindVideo), video == nil, raw.width > 0, ["h264", "hevc"].contains(codec) {
                 let stream = RemuxSession.stream(raw, index: Int(index))
+<<<<<<< HEAD
                 let track = RemuxPlan.videoTrack(stream, device: device)
+=======
+                var track = RemuxPlan.videoTrack(stream, device: device)
+                // Interlaced H.264 (CCTV's 1080i) is converted, deinterlaced, where AVPlayer would show it woven.
+                let deinterlace = device.deinterlace && stream.interlaced && codec == "h264" && track.mode == .copy
+                if deinterlace {
+                    track.mode = .h264
+                    track.bitRate = RemuxPlan.videoBitRate(stream, hevc: false)
+                }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 video = TVMTrack(stream: index, mode: track.mode.rawValue, bitRate: Int32(track.bitRate), channels: 0,
                                  dolbyVision: Int32(TVMDolbyVisionDrop), toneMap: track.toneMap ? 1 : 0,
-                                 width: Int32(track.width), height: Int32(track.height))
+                                 width: Int32(track.width), height: Int32(track.height), deinterlace: deinterlace ? 1 : 0)
+                output.deinterlaced = deinterlace
                 output.video = codec
                 output.picture = track.mode == .copy ? codec : track.mode == .hevc ? "hevc" : "h264"
                 output.toneMapped = track.toneMap
@@ -173,15 +204,22 @@ public enum HLSRemux {
                 output.height = track.height > 0 ? track.height : Int(raw.height)
                 // BT.709 once tone mapped.
                 output.transfer = track.toneMap ? 1 : Int(raw.colorTransfer)
-            } else if raw.kind == Int32(TVMKindAudio), audio == nil, raw.channels > 0 {
+            } else if raw.kind == Int32(TVMKindAudio) {
+                hasSourceAudio = true
+                guard audio == nil, raw.channels > 0, !requireSourceAudio || raw.sampleRate > 0 else { continue }
                 let copy = ["aac", "ac3", "eac3"].contains(codec)
                 audio = TVMTrack(stream: index, mode: Int32(copy ? TVMModeCopy : TVMModeAAC), bitRate: 192_000,
-                                 channels: raw.channels >= 6 ? 6 : raw.channels == 1 ? 1 : 2, dolbyVision: 0, toneMap: 0, width: 0, height: 0)
+                                 channels: raw.channels >= 6 && RemuxPlan.surroundAAC ? 6 : raw.channels == 1 ? 1 : 2, dolbyVision: 0, toneMap: 0, width: 0, height: 0,
+                                 deinterlace: 0)
                 output.audio = copy ? codec : "aac"
+                output.audioConverted = !copy
                 output.audioProfile = copy ? Int(raw.profile) : 1
             }
         }
         guard let video else { throw TVError.unsupported("no H.264 or HEVC picture in \(output.format)") }
+        if requireSourceAudio, hasSourceAudio, audio == nil {
+            throw TVError.unsupported(unreadableAudioMessage)
+        }
         var tracks = [video] + (audio.map { [$0] } ?? [])
         guard let cursor = tvm_cursor_create(input, &tracks, Int32(tracks.count), RemuxSession.offset) else {
             throw TVError.unsupported("remux cursor")
@@ -207,10 +245,10 @@ public enum HLSRemux {
     }
 }
 
-/// One HLS stream played through `HLSRemux`. Segments are made as AVPlayer asks for them, the next one ahead, and
-/// the last few are kept for both tracks' requests. A segment is named by its position: its place in a VOD
+/// One HLS stream played through `HLSRemux`. Segments are made as AVPlayer asks for them, the next one ahead (a live
+/// stream's as soon as they're listed), and the last few are kept for both tracks' requests. A segment is named by its position: its place in a VOD
 /// playlist, or in the order a live one listed it, so a live stream's names stay put as its playlist moves on.
-final class HLSRemuxSession: RemuxStored, @unchecked Sendable {
+final class HLSRemuxSession: SegmentedStream, @unchecked Sendable {
     static let network: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
@@ -219,6 +257,14 @@ final class HLSRemuxSession: RemuxStored, @unchecked Sendable {
         return URLSession(configuration: configuration)
     }()
     static let kept = 6
+    /// A live stream's segments are made as soon as its playlist lists them, four at a time, the earliest first, and
+    /// stay listed a few more after the source drops them, and while AVPlayer still plays them: IPTV servers often
+    /// send each connection slower than the stream plays (a 4 s CCTV segment took 16 s), which several at once keep
+    /// up with, further behind the live edge.
+    static let liveKept = 12
+    static let liveBehind = 3
+    static let liveLongest = 30
+    static let liveFetches = 4
 
     let id = UUID().uuidString.lowercased()
     /// The playlist has no end: it is read again as AVPlayer reloads the repackaged one (#361).
@@ -251,6 +297,9 @@ final class HLSRemuxSession: RemuxStored, @unchecked Sendable {
     private var order: [Int] = []
     private var keys: [URL: Task<Data, Error>] = [:]
     private var closed = false
+    /// The segment AVPlayer asked for last (its picture), kept listed while a slow server holds it far behind.
+    private var playing: Int?
+    private let gate = FetchGate(limit: liveFetches)
 
     private init(segments: [HLSRemux.Segment], source: URL, live: Bool, target: Int, headers: [String: String],
                  network: URLSession, device: RemuxPlan.Device) {
@@ -260,13 +309,16 @@ final class HLSRemuxSession: RemuxStored, @unchecked Sendable {
     }
 
     /// Reads the playlist (the variant with the highest bandwidth of a master one) and repackages one segment, which
-    /// must be MPEG-TS carrying HEVC: a VOD stream's first, a live one's newest.
+    /// must be MPEG-TS carrying HEVC or sound to convert: a VOD stream's first, a live one's newest.
     static func make(_ url: URL, headers: [String: String], network: URLSession, device: RemuxPlan.Device) async throws -> HLSRemuxSession {
         let began = Date()
         var source = url
         var (text, address) = try await playlist(url, headers: headers, network: network)
+        var variants = 1
         if text.contains("#EXT-X-STREAM-INF") {
-            guard let variant = HLS.variants(text, base: address).max(by: { $0.bandwidth < $1.bandwidth }) else {
+            let listed = HLS.variants(text, base: address)
+            variants = listed.count
+            guard let variant = listed.max(by: { $0.bandwidth < $1.bandwidth }) else {
                 throw TVError.unsupported("no variant")
             }
             source = variant.url
@@ -278,14 +330,26 @@ final class HLSRemuxSession: RemuxStored, @unchecked Sendable {
         let session = HLSRemuxSession(segments: segments, source: source, live: live, target: target, headers: headers,
                                       network: network, device: device)
         let probe = live ? segments.count - 1 : 0
+        if live {
+            // Those AVPlayer starts with, three target durations from the end, beside the probe.
+            session.lock.withLock { for position in max(0, segments.count - Self.liveFetches)..<probe { _ = try? session.start(position) } }
+        }
         let first: HLSRemux.Output
         do { first = try await session.output(probe) } catch { session.close(); throw error }
-        guard first.format == "mpegts", first.video == "hevc" else {
+        guard first.format == "mpegts", first.video == "hevc" || first.audioConverted || first.deinterlaced else {
             session.close()
-            throw TVError.unsupported("not HEVC in MPEG-TS: \(first.format) \(first.video)")
+            throw TVError.unsupported("nothing to repackage in \(first.format): \(first.video) \(first.audio ?? "-")")
         }
         session.describe(first, at: probe)
+<<<<<<< HEAD
         Diagnostics.shared.record(.info, "remux", "hls open host=\(address.host ?? "-") segments=\(segments.count) live=\(live) audio=\(first.audio ?? "-") size=\(first.width)x\(first.height) transfer=\(first.transfer) hdr=\(device.hdr) sdr=\(first.toneMapped) discontinuities=\(segments.filter(\.discontinuity).count) ms=\(Int(Date().timeIntervalSince(began) * 1000))")
+=======
+        // AVPlayer first sees the playlist made so far: read again now, it would list segments that came out while
+        // these were fetched, and start with one of them, not yet made (57 s to the picture from a slow server).
+        session.lock.withLock { session.refreshed = Date() }
+        // The codecs name the picture's profile and level, which tells a picture a device can't decode (#2737).
+        Diagnostics.shared.record(.info, "remux", "hls open host=\(address.host() ?? "-") segments=\(segments.count) live=\(live) audio=\(first.audio ?? "-") size=\(first.width)x\(first.height) transfer=\(first.transfer) hdr=\(device.hdr) sdr=\(first.toneMapped) deinterlaced=\(first.deinterlaced) discontinuities=\(segments.filter(\.discontinuity).count) codecs=\(session.codecs(first) ?? "-") variants=\(variants) bytes=\(first.bytes)/\(String(format: "%.1f", segments[probe].duration))s ms=\(Int(Date().timeIntervalSince(began) * 1000))")
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         return session
     }
 
@@ -313,7 +377,7 @@ final class HLSRemuxSession: RemuxStored, @unchecked Sendable {
         if audio {
             lines.append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"1.m3u8\"")
         }
-        var attributes = ["BANDWIDTH=\(seconds > 0 ? Int(Double(first.bytes) * 8 / seconds * 1.5) : 8_000_000)"]
+        var attributes = ["BANDWIDTH=\(Self.bandwidth(bytes: first.bytes, seconds: seconds, width: first.width, height: first.height))"]
         // Codecs are named only when one picture runs throughout: an inserted advert can bring another.
         if !discontinuous, let codecs = codecs(first) { attributes.append("CODECS=\"\(codecs)\"") }
         if first.width > 0 { attributes.append("RESOLUTION=\(first.width)x\(first.height)") }
@@ -322,6 +386,16 @@ final class HLSRemuxSession: RemuxStored, @unchecked Sendable {
         lines.append("#EXT-X-STREAM-INF:" + attributes.joined(separator: ","))
         lines.append("0.m3u8")
         master = lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The bits a second the variant declares. One segment says little: a 4K episode's first ten seconds (titles over a
+    /// still picture) came to 1.2 Mbps and its later segments to 17 (#3509). AVPlayer rejects segments that far over the
+    /// declared rate ("Segment exceeds specified bandwidth for variant"), stalls and fetches them again, and the picture
+    /// stopped and started over and over. So the picture's size sets a floor: 3 bits per pixel a second, 25 Mbps at 4K,
+    /// 6 at 1080p.
+    static func bandwidth(bytes: Int, seconds: Double, width: Int, height: Int) -> Int {
+        guard seconds > 0 else { return max(8_000_000, width * height * 3) }
+        return max(Int(Double(bytes) * 8 / seconds * 1.5), width * height * 3)
     }
 
     private func codecs(_ first: HLSRemux.Output) -> String? {
@@ -388,7 +462,9 @@ final class HLSRemuxSession: RemuxStored, @unchecked Sendable {
         let start = first + listed.count
         listed += added
         runs += Self.runs(added, start: start, run: runs.last ?? start)
-        let drop = max(0, listed.count - fresh.count)
+        var drop = max(0, listed.count - fresh.count - Self.liveBehind)
+        if let playing { drop = min(drop, max(0, playing - 1 - first)) }
+        drop = max(drop, listed.count - Self.liveLongest)
         if drop > 0 {
             discontinuities += listed.prefix(drop).filter(\.discontinuity).count
             listed.removeFirst(drop); runs.removeFirst(drop); first += drop
@@ -396,6 +472,8 @@ final class HLSRemuxSession: RemuxStored, @unchecked Sendable {
             initializations = initializations.filter { current.contains($0.key) }
         }
         if let longest = added.map(\.duration).max() { target = max(target, Int(longest.rounded(.up))) }
+        let end = first + listed.count
+        for position in end - added.count..<end { _ = try? self.start(position) }
     }
 
     /// The position of the segment beginning each one's discontinuity: `run` until one of them begins another.
@@ -411,6 +489,7 @@ final class HLSRemuxSession: RemuxStored, @unchecked Sendable {
         let running: [Task<HLSRemux.Output, Error>] = lock.withLock {
             closed = true
             refreshing?.cancel()
+            gate.drain()
             defer { made = [:]; order = []; keys = [:] }
             return Array(made.values)
         }
@@ -437,7 +516,10 @@ final class HLSRemuxSession: RemuxStored, @unchecked Sendable {
     }
 
     func segment(track: Int, index: Int) async throws -> Data {
-        lock.withLock { if !closed, segment(at: index + 1) != nil { _ = try? start(index + 1) } }
+        lock.withLock {
+            if track == 0 { playing = index }
+            if !closed, segment(at: index + 1) != nil { _ = try? start(index + 1) }
+        }
         guard let data = try await output(index).media[track] else { throw TVError.unsupported("segment \(index) has no track \(track)") }
         return data
     }
@@ -462,7 +544,7 @@ final class HLSRemuxSession: RemuxStored, @unchecked Sendable {
         guard let segment = segment(at: index) else { throw TVError.unsupported("no such segment") }
         order.append(index)
         let task = Task { [self] in
-            do { return try await make(segment) }
+            do { return try await make(segment, at: index) }
             catch {
                 // Made again when AVPlayer asks again.
                 lock.withLock { _ = made.removeValue(forKey: index); order.removeAll { $0 == index } }
@@ -471,12 +553,18 @@ final class HLSRemuxSession: RemuxStored, @unchecked Sendable {
             }
         }
         made[index] = task
-        while order.count > Self.kept { made.removeValue(forKey: order.removeFirst()) }
+        while order.count > (live ? Self.liveKept : Self.kept) { made.removeValue(forKey: order.removeFirst()) }
         return task
     }
 
-    private func make(_ segment: HLSRemux.Segment) async throws -> HLSRemux.Output {
+    private func make(_ segment: HLSRemux.Segment, at position: Int) async throws -> HLSRemux.Output {
+        let gated = live
+        if gated { await gate.enter(position) }
+        defer { if gated { gate.leave() } }
+        try Task.checkCancellation()
+        let began = Date()
         var data = try await fetch(segment.url)
+        Diagnostics.shared.record(.debug, "remux", "hls fetched sequence=\(segment.sequence) bytes=\(data.count) seconds=\(String(format: "%.1f", segment.duration)) ms=\(Int(Date().timeIntervalSince(began) * 1000))")
         if let key = segment.key {
             data = try HLSRemux.decrypt(data, key: try await keyData(key.url), iv: key.iv ?? HLSRemux.iv(segment.sequence))
         }
@@ -536,4 +624,48 @@ private let memoryInterrupted: TVMInterruptFunction = { _ in 0 }
 private let memoryWrite: TVMWriteFunction = { context, track, bytes, size in
     guard let bytes, size > 0 else { return }
     memory(context).written[Int(track), default: Data()].append(bytes, count: Int(size))
+}
+
+/// Lets a few of a live stream's segments download at once, the earliest first: the one AVPlayer needs next doesn't
+/// share a slow server with every newer one.
+final class FetchGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private var running = 0
+    private var drained = false
+    private var waiting: [(position: Int, continuation: CheckedContinuation<Void, Never>)] = []
+
+    init(limit: Int) { self.limit = limit }
+
+    func enter(_ position: Int) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let now: Bool = lock.withLock {
+                if drained || running < limit { running += 1; return true }
+                waiting.append((position, continuation))
+                waiting.sort { $0.position < $1.position }
+                return false
+            }
+            if now { continuation.resume() }
+        }
+    }
+
+    /// A download finished: its place goes to the earliest waiting.
+    func leave() {
+        let next = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            guard !waiting.isEmpty else { running = max(0, running - 1); return nil }
+            return waiting.removeFirst().continuation
+        }
+        next?.resume()
+    }
+
+    /// The stream closed: every waiting one goes on (and stops, cancelled).
+    func drain() {
+        let all = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            drained = true
+            running += waiting.count
+            defer { waiting = [] }
+            return waiting.map(\.continuation)
+        }
+        all.forEach { $0.resume() }
+    }
 }

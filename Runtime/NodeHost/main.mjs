@@ -1,13 +1,15 @@
 // CatPawOpen (猫源) bundles on iPhone and iPad. EmbeddedNodeHost starts this once in the app's nodejs-mobile
 // and calls it over loopback: POST /call {bundle, api, profile, cloudAccounts, proxy, params} with the token it writes beside
 // its port. It mirrors the CatPawOpen mode of Runtime/ScriptHost/host.mjs (the Mac's sandboxed host); keep them in step.
+// Each bundle runs in a worker thread of its own (worker.mjs); this thread answers the app and passes calls on.
 import http from 'node:http';
-import https from 'node:https';
-import net from 'node:net';
-import tls from 'node:tls';
 import fs from 'node:fs';
+import os from 'node:os';
 import crypto from 'node:crypto';
-import { createRequire } from 'node:module';
+import { Worker } from 'node:worker_threads';
+import { inspect } from 'node:util';
+import { request, setProxy } from './agents.mjs';
+import { Operations } from './operations.mjs';
 
 // Node 18 (nodejs-mobile) defaults to a new connection for every request; desktop Node 19+ keeps them
 // alive. Bundles using axios's default agents can make several requests to one site in quick succession
@@ -19,83 +21,24 @@ https.globalAgent.keepAlive = true;
 
 const [controlFile, relistenFile] = process.argv.slice(2);
 const token = crypto.randomBytes(16).toString('hex');
-function log(...values) { process.stderr.write(values.map(v => typeof v === 'string' ? v : JSON.stringify(v)).join(' ') + '\n'); }
-process.env.NODE_ENV = 'development'; // Fastify then skips its per-request logger
+// Bundles log anything through console, also from their own uncaughtException listeners, and Node ends the process
+// (exit code 7; in the app, the app itself) when an uncaughtException listener throws. So logging never throws: what JSON
+// can't write (a circular object, a BigInt) is written as Node's own console writes it, and a failed write is dropped.
+function logText(value) {
+    if (typeof value === 'string') return value;
+    try { return JSON.stringify(value); } catch { return inspect(value); }
+}
+function log(...values) {
+    try { process.stderr.write(values.map(logText).join(' ') + '\n'); } catch { }
+}
+// A thrown value need not be an Error: one without a prototype has no string form.
+function thrownText(error) {
+    try { return error?.stack || String(error); } catch { return error; }
+}
+process.env.NODE_ENV = 'development';
 Object.assign(console, { log, info: log, warn: log, error: log, debug: log });
-// Some bundles' handlers answer a request twice; the CatVod apps keep serving, so this does too.
-process.on('uncaughtException', error => log('CATPAW_UNCAUGHT', error?.stack || String(error)));
-process.on('unhandledRejection', error => log('CATPAW_UNHANDLED', error?.stack || String(error)));
-// Where bundles send their messages to the app (`messages`).
-globalThis.catDartServerPort = () => messages?.address()?.port || 0;
-
-// The app reaches the internet through the system's HTTP proxy when one is set (Settings > Wi-Fi > Configure
-// Proxy), but Node's sockets don't, so every agent's connections tunnel through it with CONNECT. A VPN-style
-// proxy needs nothing: iOS routes Node's sockets through it like the app's own.
-let proxy = null; // {host, port, exceptions} from EmbeddedNodeHost, updated on every call
-function direct(host) {
-    host = String(host || '').replace(/^\[|\]$/g, '').toLowerCase();
-    if (!proxy || host === 'localhost' || host.endsWith('.local') || /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|::1$|fe80:)/.test(host)) return true;
-    return proxy.exceptions.some(rule => {
-        rule = rule.toLowerCase();
-        return rule.startsWith('*.') ? host.endsWith(rule.slice(1)) : host === rule;
-    });
-}
-function tunnel(options, secure, callback) {
-    const host = options.host || options.hostname || 'localhost';
-    const port = options.port || (secure ? 443 : 80);
-    const socket = net.connect(proxy.port, proxy.host);
-    const fail = error => { socket.destroy(); callback(error); };
-    socket.once('error', fail);
-    socket.once('connect', () => socket.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n\r\n`));
-    let head = Buffer.alloc(0);
-    socket.on('data', function answer(chunk) {
-        head = Buffer.concat([head, chunk]);
-        const end = head.indexOf('\r\n\r\n');
-        if (end < 0) return;
-        socket.off('data', answer);
-        socket.off('error', fail);
-        const status = Number(head.toString('latin1', 0, end).split(' ')[1]);
-        if (status !== 200) return fail(new Error(`The proxy ${proxy.host}:${proxy.port} refused ${host}:${port} (HTTP ${status})`));
-        if (end + 4 < head.length) socket.unshift(head.subarray(end + 4));
-        callback(null, secure ? tls.connect({ ...options, socket, servername: options.servername ?? (net.isIP(host) ? undefined : host) }) : socket);
-    });
-}
-for (const [Agent, secure] of [[http.Agent, false], [https.Agent, true]]) {
-    const connect = Agent.prototype.createConnection;
-    Agent.prototype.createConnection = function (options, callback) {
-        if (direct(options.host || options.hostname)) return connect.call(this, options, callback);
-        tunnel(options, secure, callback);
-    };
-}
-// Kept-alive sockets are pooled by name, so a changed proxy doesn't reuse sockets made without it.
-// https.Agent's getName builds on this one.
-const getName = http.Agent.prototype.getName;
-http.Agent.prototype.getName = function (options = {}) {
-    const name = getName.call(this, options);
-    return direct(options.host || options.hostname) ? name : `${name}:via:${proxy.host}:${proxy.port}`;
-};
-
-// nodejs-mobile's V8 runs without a JIT, so it has no WebAssembly, and Node 18's fetch (undici) needs it.
-function request(url, { method = 'GET', headers = {}, body, timeout = 60_000 } = {}, redirects = 5) {
-    return new Promise((resolve, reject) => {
-        const target = new URL(url);
-        if (body !== undefined) headers = { ...headers, 'content-length': Buffer.byteLength(body) };
-        const req = (target.protocol === 'https:' ? https : http).request(target, { method, headers, timeout }, res => {
-            if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects > 0) {
-                res.resume();
-                resolve(request(new URL(res.headers.location, target).href, { method, headers, body, timeout }, redirects - 1));
-                return;
-            }
-            const chunks = [];
-            res.on('data', chunk => chunks.push(chunk));
-            res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
-            res.on('error', reject);
-        });
-        req.on('timeout', () => req.destroy(new Error(`${target.host} did not answer in time`)));
-        req.on('error', reject);
-        req.end(body);
-    });
-}
+process.on('uncaughtException', error => log('CATPAW_UNCAUGHT', thrownText(error)));
+process.on('unhandledRejection', error => log('CATPAW_UNHANDLED', thrownText(error)));
 
 // Bundles ask the app for things by POSTing {action, opt} to http://127.0.0.1:<catDartServerPort()>/msg, as the CatVod
 // Open apps take them. The host's `messages` server answers that address (`answerMessage`). The one request kept is a
@@ -211,48 +154,186 @@ function playable(text) {
     try { return (JSON.parse(text)?.list ?? []).some(video => video?.vod_play_url); } catch { return true; }
 }
 
-// A bundle's `start(config)` builds a Fastify app on the server `catServerFactory` makes, then lists its
-// sources at GET /config and serves each at POST /spider/<key>/<type>/{init,home,category,detail,play,search}.
-const bundles = new Map(); // bundle file -> Promise<{server, port, ports, started}>
+// Each bundle runs in a worker thread with a heap of its own (worker.mjs). V8 aborts the whole process when an isolate
+// runs out of memory, and Node runs inside the app, so a bundle that kept growing in the host's own isolate took the app
+// with it (NodeMobile V8 OOM, the top crash). A worker that runs out ends alone: its calls fail with a message, and the
+// bundle starts again on its next call. Each worker's heap gets an eighth of the device's memory, 256-768 MB.
+const heapLimit = Number(process.env.YINGXIA_NODE_HEAP_MB) || Math.round(Math.min(768, Math.max(256, os.totalmem() / 2 ** 20 / 8)));
+const bundles = new Map(); // bundle file -> Promise<{worker, port, ports, started, ended, exited, failure}>
+const operations = new Operations();
 let starting = Promise.resolve();
-async function start({ bundle, api, profile }) {
-    let server;
-    globalThis.catServerFactory = handler => {
-        server = http.createServer(handler);
-        const listen = server.listen.bind(server);
-        server.listen = (...args) => listen(0, '127.0.0.1', args.find(arg => typeof arg === 'function'));
-        return server;
-    };
+const wanted = slot => [...slot.owners].some(operation => !operation.controller.signal.aborted);
+// Every isolate, each worker's too, reserves 256 MB of address space for V8's JS dispatch table when it starts, and
+// V8 aborts the whole process when it can't (FatalProcessOutOfMemory in ExternalEntityTable::Initialize). iOS and tvOS
+// give an app far less address space than a Mac, and workers ran until the app quit, so a subscription update that
+// loaded several bundles' configs at once, or browsing many bundles, took the app down on the third or fourth worker
+// (#2956). On devices under 5 GB (every Apple TV, 2-4 GB iPhones and iPads) only 2 workers run at a time: a new one
+// first ends the one used least recently that has nothing under way. When both are busy it waits for one, and after
+// 20 seconds starts anyway. Bigger devices have no limit, because with more bundles than the limit every repeat Global
+// Search restarts them all (9 s instead of 0.7 s for 8 bundles). They can still hit the crash with many bundles
+// (crash group 4c019c9e05a2 has 8-12 GB iPhones ending at 4+ workers, an iPad at 8+); the extended-virtual-addressing
+// entitlement could give them the address space for that. YINGXIA_NODE_WORKERS sets a limit on any device.
+const underFiveGB = os.totalmem() < 5 * 2 ** 30;
+const workerLimit = Math.max(1, Number(process.env.YINGXIA_NODE_WORKERS) || (underFiveGB ? 2 : Infinity));
+const running = new Set(); // instances whose worker is up and not being ended
+const workers = new Set(); // also includes workers whose bundle has not finished starting
+async function makeRoom(slot) {
+    const giveUp = Date.now() + 20_000;
+    while (running.size >= workerLimit) {
+        if (!wanted(slot)) throw new Error('The source operation was cancelled');
+        const idle = [...running].filter(instance => !instance.calls && !instance.busy).sort((a, b) => a.usedAt - b.usedAt)[0];
+        if (idle) {
+            running.delete(idle);
+            if (bundles.get(idle.bundle) === idle.slot.pending) bundles.delete(idle.bundle);
+            log('CATPAW_IDLE_END', idle.bundle);
+            await idle.worker.terminate();
+            continue;
+        }
+        if (Date.now() > giveUp) { log('CATPAW_WORKERS', `all ${running.size} busy; starting one more`); return; }
+        await new Promise(resolve => setTimeout(resolve, 250));
+    }
+}
+async function start({ bundle, api, profile }, slot) {
+    if (!wanted(slot)) throw new Error('The source operation was cancelled');
     fs.mkdirSync(profile, { recursive: true });
-    process.env.NODE_PATH = profile; // where the bundle keeps its settings database
-    const require = createRequire(bundle);
     // The bundle's settings sit beside it (index.js -> index.config.js); without them it starts with none.
-    let config = {};
+    let configFile;
     try {
         const response = await request(api.replace(/\.js(?=$|[?#])/, '.config.js'), { timeout: 20_000 });
         const text = response.status === 200 ? response.text : '';
         if (text) {
-            const file = bundle.replace(/\.js$/, '.config.js');
-            fs.writeFileSync(file, text);
-            delete require.cache[file];
-            const module = require(file);
-            config = module?.default ?? module ?? {};
+            configFile = bundle.replace(/\.js$/, '.config.js');
+            fs.writeFileSync(configFile, text);
         }
     } catch (error) { log('CATPAW_CONFIG', error.message); }
-    const exports = require(bundle);
-    if (typeof exports.start !== 'function') throw new Error('The script is not a CatPawOpen bundle');
-    await exports.start(config);
-    const deadline = Date.now() + 20_000;
-    while (!server?.listening) {
-        if (Date.now() > deadline) throw new Error('The CatPawOpen server did not start');
-        await new Promise(resolve => setTimeout(resolve, 50));
+    if (!wanted(slot)) throw new Error('The source operation was cancelled');
+    await makeRoom(slot);
+    if (!wanted(slot)) throw new Error('The source operation was cancelled');
+    const worker = new Worker(new URL('./worker.mjs', import.meta.url), {
+        workerData: { bundle, configFile, messagesPort: messages.address()?.port || 0, proxy },
+        // Where the bundle keeps its settings database. Each worker has its own copy of the environment.
+        env: { ...process.env, NODE_PATH: profile },
+        resourceLimits: { maxOldGenerationSizeMb: heapLimit },
+    });
+    // `calls`: the app's calls under way; `busy`: requests the bundle's server is answering, such as a video playing
+    // through its proxy (worker.mjs).
+    const instance = {
+        worker, bundle, slot, port: 0, ports: [], started: new Set(), exited: false, failure: null, startedAt: Date.now(),
+        calls: 0, busy: false, usedAt: Date.now(), requests: new Map(),
+    };
+    worker.on('message', reply => {
+        if (reply.requestFinished) {
+            instance.requests.get(reply.requestFinished)?.();
+            instance.requests.delete(reply.requestFinished);
+        }
+        if (!('busy' in reply)) return;
+        instance.busy = reply.busy;
+        instance.usedAt = Date.now();
+    });
+    worker.on('error', error => { instance.failure = error; log('CATPAW_WORKER', bundle, error?.code || '', error?.stack || String(error)); });
+    instance.ended = new Promise(resolve => worker.once('exit', code => {
+        instance.exited = true;
+        // A dead worker cannot keep running a handler. Resolve its leases even when no finally message arrived.
+        for (const finish of instance.requests.values()) finish();
+        instance.requests.clear();
+        running.delete(instance);
+        workers.delete(instance);
+        log('CATPAW_WORKER_EXIT', bundle, code);
+        resolve();
+    }));
+    workers.add(instance);
+    try {
+        instance.port = await alive(instance, new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('The CatPawOpen server did not start')), 25_000);
+            timer.unref();
+            worker.on('message', function ready(reply) {
+                if (!('ready' in reply)) return;
+                clearTimeout(timer);
+                worker.off('message', ready);
+                reply.ready ? resolve(reply.port) : reject(new Error(reply.error));
+            });
+        }));
+    } catch (error) {
+        await worker.terminate();
+        throw error;
     }
-    const port = server.address().port;
-    return { server, port, ports: [port], started: new Set() };
+    instance.ports.push(instance.port);
+    if (!instance.exited) running.add(instance);
+    return instance;
+}
+// A call to a bundle, or the bundle's worker ending first: then the call fails at once instead of waiting. A worker that
+// runs out of memory drops its connections a moment before it ends, so a failed call waits briefly to tell which it was.
+function alive(instance, promise) {
+    const ended = instance.ended.then(() => { throw stopped(instance); });
+    ended.catch(() => { });
+    const answered = promise.catch(async error => {
+        await Promise.race([instance.ended, new Promise(resolve => setTimeout(resolve, 500).unref())]);
+        throw instance.exited ? stopped(instance) : error;
+    });
+    answered.catch(() => { });
+    return Promise.race([answered, ended]);
+}
+function stopped(instance) {
+    const reason = instance.failure?.code === 'ERR_WORKER_OUT_OF_MEMORY' ? 'ran out of memory' : 'stopped';
+    return new Error(`The source ${reason} and was closed. Try again to start it again.`);
+}
+// HTTP may answer or fail while the handler's returned promise is still running. A per-dispatch worker message,
+// never the HTTP response/abort, releases this lease. On cancellation the worker closes the request and acknowledges
+// only after its handler settles; a worker exit also completes all of its leases.
+async function workerRequest(instance, route, init, operation) {
+    const { signal } = operation.controller;
+    signal.throwIfAborted();
+    if (instance.exited) throw stopped(instance);
+    const cancels = new Set();
+    const headersForRequest = (target, headers) => {
+        signal.throwIfAborted();
+        // Follow remote redirects as before, but only this worker's loopback server can acknowledge its handlers.
+        if (target.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(target.hostname) || Number(target.port || 80) !== instance.port) return headers;
+        if (instance.exited) throw stopped(instance);
+        const id = crypto.randomUUID();
+        let finish;
+        const completed = new Promise(resolve => { finish = resolve; });
+        instance.requests.set(id, finish);
+        operation.handlers.add(completed);
+        const cancel = () => { if (!instance.exited) instance.worker.postMessage({ cancelRequest: id }); };
+        cancels.add(cancel);
+        signal.addEventListener('abort', cancel, { once: true });
+        completed.then(() => {
+            signal.removeEventListener('abort', cancel);
+            operation.handlers.delete(completed);
+            cancels.delete(cancel);
+        });
+        return { ...headers, 'x-yingxia-request': id };
+    };
+    try {
+        return await alive(instance, request(`http://127.0.0.1:${instance.port}${route}`, {
+            ...init, signal, headersForRequest,
+        }));
+    } catch (error) {
+        // Also covers a connection failure before the worker received the HTTP request. The worker retains a
+        // tombstone before acknowledging, so a delayed request with this ID cannot start after cancellation.
+        for (const cancel of cancels) cancel();
+        throw error;
+    }
+}
+// Sends something every running bundle needs to know: a changed proxy, the messages server's new port.
+function tell(message) {
+    for (const instance of workers) if (!instance.exited) instance.worker.postMessage(message);
+}
+let proxy = null, proxyKey = 'null';
+function useProxy(value) {
+    const next = value?.host ? { host: value.host, port: Number(value.port), exceptions: value.exceptions || [] } : null;
+    const key = JSON.stringify(next);
+    if (key === proxyKey) return;
+    proxy = next;
+    proxyKey = key;
+    setProxy(next);
+    tell({ proxy: next });
 }
 // The app's cloud-drive sign-ins, for bundles that keep their own and sign in through a config center the app can't
 // show. Bundles of the wexfnw family take a drive's cookie at PUT /website/api/credential/<drive>/cookie as {value}, and
 // the Xunlei sign-in (its device and tokens) as their whole Xunlei config. The catpaw.douer.me bundle (豆儿) takes the
+<<<<<<< HEAD
 // cookie at PUT /website/<drive>/cookie as {cookie} (#651). Each sign-in passes on once per change in the app, so the
 // bundle's own refreshes of it stay. Keep in step with host.mjs.
 const sharedDrives = { quark: 'quarkCookie', uc: 'ucCookie', baidu: 'baiduCookie' };
@@ -263,11 +344,25 @@ const cookieRoutes = [
 function sharedSignIns(accounts, layout) {
     const shares = Object.entries(sharedDrives)
         .map(([drive, key]) => ({ drive, route: layout.route(drive), value: String(accounts[key] || '').trim(), body: layout.body }));
+=======
+// cookie at PUT /website/<drive>/cookie as {cookie} (#651). 115's address is its own in each (#1075). Each sign-in
+// passes on once per change in the app, so the bundle's own refreshes of it stay. Keep in step with host.mjs.
+const sharedDrives = { quark: 'quarkCookie', uc: 'ucCookie', baidu: 'baiduCookie', pan115: 'pan115Cookie' };
+// Drives shared since a bundle's layout was first told apart; a bundle that takes the others may lack these.
+const laterDrives = new Set(['pan115']);
+const cookieRoutes = [
+    { route: drive => `/website/api/credential/${drive}/cookie`, body: value => ({ value }), thunder: true, routes: { pan115: '/website/api/pan115/cookie' } },
+    { route: drive => `/website/${drive}/cookie`, body: value => ({ cookie: value }), routes: { pan115: '/website/115/cookie' } },
+];
+function sharedSignIns(accounts, layout) {
+    const shares = Object.entries(sharedDrives)
+        .map(([drive, key]) => ({ drive, route: layout.routes?.[drive] ?? layout.route(drive), value: String(accounts[key] || '').trim(), body: layout.body, later: laterDrives.has(drive) }));
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     // A bundle from before Xunlei sign-ins lacks this address; the other drives still pass.
     if (layout.thunder) shares.push({ drive: 'thunder', route: '/website/api/thunder/config', value: accounts.xunlei ? JSON.stringify(accounts.xunlei) : '', body: value => ({ value }), optional: true });
     return shares;
 }
-async function shareAccounts(instance, accountsFile, profile) {
+async function shareAccounts(instance, accountsFile, profile, operation) {
     if (!accountsFile || instance.takesAccounts === false) return;
     let stamp;
     try { stamp = fs.statSync(accountsFile).mtimeMs; } catch { return; }
@@ -281,24 +376,44 @@ async function shareAccounts(instance, accountsFile, profile) {
     let changed = false;
     // The bundle's layout is the first that takes a cookie; until then each is tried in turn.
     for (const layout of instance.cookieLayout ? [instance.cookieLayout] : cookieRoutes) {
+<<<<<<< HEAD
         let missing = false;
         for (const { drive, route, value, body, optional } of sharedSignIns(accounts, layout)) {
             if (!value || given[drive] === digest(value)) continue;
             const { status, text } = await request(`http://127.0.0.1:${instance.port}${route}`,
                 { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body(value)) });
+=======
+        let missing = false, unsure = false;
+        for (const { drive, route, value, body, optional, later } of sharedSignIns(accounts, layout)) {
+            if (!value || given[drive] === digest(value)) continue;
+            const { status, text } = await workerRequest(instance, route,
+                { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body(value)) }, operation);
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             // The config center answers {code: 0}. Its refusal ({code: -1, message}) leaves the other drives to pass; any
             // other answer is a bundle without a config center at this address.
             let answer;
             try { answer = JSON.parse(text); } catch { }
             if (!(status >= 200 && status < 300 && answer?.code === 0)) {
                 if (optional || (status !== 404 && answer?.code !== undefined)) continue;
+<<<<<<< HEAD
+=======
+                // A later drive missing from a bundle whose layout is known is skipped; before that, it may be the
+                // other layout's, or a bundle without that drive, so the next layout is tried but the bundle keeps
+                // its accounts.
+                if (later) { if (!instance.cookieLayout) unsure = true; continue; }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 missing = true; break;
             }
             instance.cookieLayout = layout;
             given[drive] = digest(value); changed = true; log('CATPAW_ACCOUNT', drive);
         }
+<<<<<<< HEAD
         if (!missing) break;
         if (instance.cookieLayout || layout === cookieRoutes.at(-1)) { instance.takesAccounts = false; break; }
+=======
+        if (!missing && !(unsure && !instance.cookieLayout)) break;
+        if (instance.cookieLayout || layout === cookieRoutes.at(-1)) { if (missing) instance.takesAccounts = false; break; }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
     if (changed) fs.writeFileSync(givenFile, JSON.stringify(given));
 }
@@ -315,14 +430,19 @@ async function sendFresh(send, route, body) {
         return send(route, body);
     }
 }
-async function call(instance, params) {
+async function call(instance, params, operation) {
+    operation.controller.signal.throwIfAborted();
     const send = async (route, body) => {
         const init = body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
-        const ask = () => request(`http://127.0.0.1:${instance.port}${route}`, init);
-        // A refused connection means iOS took the bundle's socket back while the app was suspended.
+        // The control port is published before each worker has rebound: a call that arrives meanwhile waits for
+        // its own worker's rebind (at most its 2 s reply deadline), never for another bundle's.
+        const ask = async () => { await waitForRebind(instance); return workerRequest(instance, route, init, operation); };
+        // A refused connection means iOS took the bundle's socket back while the app was suspended, unless its worker ended.
         const { status, text } = await ask().catch(async error => {
             if (error.code !== 'ECONNREFUSED') throw error;
+            if (instance.exited) throw stopped(instance);
             await relisten();
+            await waitForRebind(instance);
             return ask();
         });
         if (status < 200 || status >= 300) {
@@ -373,21 +493,57 @@ async function call(instance, params) {
 // playing when iOS suspended the app asks again there (#485). The address as it is when no bundle had its port.
 async function relocate(address) {
     const url = new URL(address);
+<<<<<<< HEAD
     for (const pending of bundles.values()) {
         const instance = await pending.catch(() => null);
         if (!instance?.ports.includes(Number(url.port))) continue;
+=======
+    for (const instance of workers) {
+        if (instance.exited || !instance.port || !instance.ports.includes(Number(url.port))) continue;
+        await waitForRebind(instance);
+        if (instance.exited || !instance.port) return address;
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         url.port = String(instance.port);
         return url.toString();
     }
     return address;
 }
 
+<<<<<<< HEAD
+=======
+// Bundles keep the drive link of each file they played for as long as they run (the 9280.kstore.vip bundle's Baidu,
+// Quark and UC lines cache them without an expiry), and the drives' links expire: Baidu's after about 8 hours. Every
+// later play of that file then answers the expired link and the drive refuses it, until the app quits (#2135). The app
+// asks for the bundle behind a refused media proxy address to start again; one that has run at least `olderThan` ms
+// is ended, and its next call starts it afresh, without those links. True when it was ended.
+async function restartBehind(address, olderThan) {
+    const port = Number(new URL(address).port);
+    for (const instance of workers) {
+        if (!instance.port || !instance.ports.includes(port)) continue;
+        if (instance.exited || Date.now() - instance.startedAt < olderThan) return false;
+        const bundle = instance.bundle;
+        if (bundles.get(bundle) === instance.slot.pending) bundles.delete(bundle);
+        running.delete(instance);
+        log('CATPAW_RESTART', bundle);
+        await instance.worker.terminate();
+        return true;
+    }
+    return false;
+}
+
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 const control = http.createServer(async (req, res) => {
-    const reply = body => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+    const reply = body => {
+        if (res.destroyed || res.writableEnded) return;
+        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(body));
+    };
     if (req.method !== 'POST' || req.url !== '/call' || req.headers['x-yingxia-token'] !== token) { res.writeHead(403); res.end(); return; }
+    let input, operation;
+    res.once('close', () => { if (!res.writableEnded) operation?.controller.abort(); });
     try {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
+<<<<<<< HEAD
         const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         if (input.relocate) { reply({ result: await relocate(String(input.relocate)) }); return; }
         proxy = input.proxy?.host ? { host: input.proxy.host, port: Number(input.proxy.port), exceptions: input.proxy.exceptions || [] } : null;
@@ -397,13 +553,57 @@ const control = http.createServer(async (req, res) => {
             instance = starting = starting.catch(() => { }).then(() => start(input));
             bundles.set(input.bundle, instance);
             instance.catch(() => bundles.delete(input.bundle));
+=======
+        input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        // Control commands bypass bundle startup and all data work, including worker-capacity waits.
+        if (input.sourceOperation) {
+            if (!['status', 'cancel'].includes(input.sourceOperation)) throw new Error('Invalid source operation command');
+            reply(operations.status(input.operationId, input.sourceOperation === 'cancel'));
+            return;
         }
-        instance = await instance;
-        await shareAccounts(instance, input.cloudAccounts, input.profile).catch(error => log('CATPAW_ACCOUNT', error?.stack || String(error)));
-        reply(await call(instance, input.params || {}));
+        if (input.relocate) { reply({ result: await relocate(String(input.relocate)) }); return; }
+        if (input.restartBehind) { reply({ result: await restartBehind(String(input.restartBehind), Number(input.olderThan) || 0) }); return; }
+        operation = operations.begin(input.operationId);
+        if (res.destroyed) operation.controller.abort();
+        operation.controller.signal.throwIfAborted();
+        useProxy(input.proxy);
+        let instance;
+        for (let tries = 0; ; tries++) {
+            let pending = bundles.get(input.bundle);
+            if (!pending) {
+                // Starts take turns, so a phone short of memory never loads two bundles at once.
+                const slot = { owners: new Set() };
+                pending = slot.pending = starting = starting.catch(() => { }).then(() => start(input, slot));
+                pending.slot = slot;
+                bundles.set(input.bundle, pending);
+                const forget = () => { if (bundles.get(input.bundle) === pending) bundles.delete(input.bundle); };
+                pending.then(started => started.ended.then(forget), forget);
+            }
+            pending.slot.owners.add(operation);
+            try { instance = await pending; }
+            finally { pending.slot.owners.delete(operation); }
+            operation.controller.signal.throwIfAborted();
+            // Ended meanwhile to make room for another bundle: this call starts it again.
+            if (running.has(instance) || tries >= 2) break;
+            if (bundles.get(input.bundle) === pending) bundles.delete(input.bundle);
+        }
+        instance.calls++;
+        instance.usedAt = Date.now();
+        try {
+            await waitForRebind(instance);
+            await shareAccounts(instance, input.cloudAccounts, input.profile, operation).catch(error => log('CATPAW_ACCOUNT', error?.stack || String(error)));
+            reply(await call(instance, input.params || {}, operation));
+        } finally {
+            await Promise.all(operation.handlers);
+            instance.calls--;
+            instance.usedAt = Date.now();
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
+        }
     } catch (error) {
         log(error?.stack || String(error));
         reply({ error: String(error), errorCode: 'script_error' });
+    } finally {
+        if (operation) operations.finish(input.operationId, operation);
     }
 });
 function announce() {
@@ -414,22 +614,84 @@ function announce() {
 // iOS takes back the listening sockets of a suspended app, and they then refuse connections. EmbeddedNodeHost
 // appends a line to `relistenFile` when the control port refuses it; every server then listens on a new port.
 let relistening = null;
+let relistenRequested = false;
 function relisten() {
+    relistenRequested = true;
     relistening ??= (async () => {
-        const listen = server => new Promise(resolve => { server.close(); server.listen(0, '127.0.0.1', resolve); });
-        for (const pending of bundles.values()) {
-            const instance = await pending.catch(() => null);
-            if (!instance) continue;
-            await listen(instance.server);
-            instance.port = instance.server.address().port;
-            instance.ports.push(instance.port);
-        }
-        await listen(messages);
-        await listen(control);
-        announce();
-        log('CATPAW_RELISTEN', control.address().port);
+        do {
+            relistenRequested = false;
+            // A pending bundle or a worker stuck in source code must not delay the host's new control port,
+            // or a healthy source's recovery. Each instance owns its recovery and its bounded worker reply.
+            for (const instance of workers) if (!instance.exited) relistenInstance(instance);
+            const listen = server => new Promise((resolve, reject) => {
+                const ready = () => { server.off('error', failed); resolve(); };
+                const failed = error => { server.off('listening', ready); reject(error); };
+                server.once('error', failed);
+                server.once('listening', ready);
+                server.close();
+                server.listen(0, '127.0.0.1');
+            });
+            await listen(messages);
+            tell({ messagesPort: messages.address().port });
+            await listen(control);
+            announce();
+            log('CATPAW_RELISTEN', control.address().port);
+            // A later wake gets its own published generation even while an old worker is still timing out.
+        } while (relistenRequested);
     })().finally(() => { relistening = null; });
     return relistening;
+}
+function relistenInstance(instance) {
+    const previous = instance.relistening;
+    const recovery = (async () => {
+        try {
+            if (previous) await previous;
+            if (instance.exited) return;
+            const reply = await relistenWorker(instance);
+            if (reply.pending || instance.exited) return; // No socket yet: it will start on a fresh one.
+            instance.port = reply.port;
+            for (const port of [reply.previousPort, reply.port]) {
+                if (port && !instance.ports.includes(port)) instance.ports.push(port);
+            }
+        } catch (error) {
+            log('CATPAW_RELISTEN', instance.bundle, error.message);
+            // This instance cannot recover. Stop routing old addresses to it, and let the next call start it afresh.
+            instance.port = 0;
+            instance.ports = [];
+            if (bundles.get(instance.bundle) === instance.slot.pending) bundles.delete(instance.bundle);
+            await instance.worker.terminate();
+        }
+    })().finally(() => { if (instance.relistening === recovery) instance.relistening = null; });
+    instance.relistening = recovery;
+    return recovery;
+}
+async function waitForRebind(instance) {
+    while (instance.relistening) await instance.relistening;
+}
+let asked = 0;
+function relistenWorker(instance) {
+    const id = ++asked;
+    return new Promise((resolve, reject) => {
+        const worker = instance.worker;
+        const finish = (error, reply) => {
+            clearTimeout(timer);
+            worker.off('message', answer);
+            worker.off('exit', ended);
+            error ? reject(error) : resolve(reply);
+        };
+        const answer = reply => {
+            if (reply.relistened !== id) return;
+            const valid = reply.pending || Number.isInteger(reply.port) && reply.port > 0 && reply.port <= 65535;
+            finish(reply.error || !valid ? new Error(reply.error || 'Invalid source listener port') : null, reply);
+        };
+        const ended = () => finish(stopped(instance));
+        const timer = setTimeout(() => finish(new Error('The source did not rebind its listener')), 2000);
+        timer.unref();
+        worker.on('message', answer);
+        worker.once('exit', ended);
+        if (instance.exited) return ended();
+        try { worker.postMessage({ relisten: id }); } catch (error) { finish(error); }
+    });
 }
 fs.watch(relistenFile, () => relisten().catch(error => log('CATPAW_RELISTEN', error?.stack || String(error))));
 control.on('error', error => log('CATPAW_CONTROL', error?.stack || String(error)));

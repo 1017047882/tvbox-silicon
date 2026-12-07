@@ -9,6 +9,9 @@ import Foundation
 public enum TMDBMatch {
     /// Settings › Look Up on TMDB.
     public static let key = "tmdbLookups"
+    /// Settings › Keep the Source's Own Intro (#3381): the matched source's synopsis leads, TMDB's overview follows.
+    public static let introKey = "tmdbKeepSourceIntro"
+    public static var keepsSourceIntro: Bool { UserDefaults.standard.bool(forKey: introKey) }
     public static var enabled: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
     static let endpoint = URL(string: "https://yingxia-tmdb.getmegaportal.com/v1/")!
 
@@ -26,6 +29,7 @@ public enum TMDBMatch {
         case "zh-Hans": "zh-CN"
         case "zh-Hant": "zh-TW"
         case "ja": "ja-JP"
+        case "ko": "ko-KR"
         default: "en-US"
         }
     }
@@ -58,11 +62,17 @@ public enum TMDBMatch {
         }
     }
 
-    /// Sources whose videos aren't on TMDB: the built-in Hongguo (short dramas), Bilibili (uploads) and Douyin, and
-    /// music sources. Each subscription picks its own keys, so a music source is known by its spider (csp_MusicGuard);
-    /// never by its name, which would skip video sources that happen to use such a word.
+    /// Sources whose videos aren't on TMDB: the recommended sources that say so (`yingxia.tmdb` false: short dramas,
+    /// uploads), and music, audiobook and radio sources. Each subscription picks its own keys, so such a source is known by
+    /// its spider (csp_MusicGuard, csp_Tingshu275Guard); never by its name, which would skip video sources that happen to
+    /// use such a word. An audiobook's novel was matched to a same-named anime or drama (#1240).
     public static func skipsSource(key: String, api: String) -> Bool {
-        ["builtin.hongguo", "builtin.xifan", "builtin.hema", "builtin.bilibili", "builtin.douyin"].contains(key) || api.localizedCaseInsensitiveContains("music")
+        skipsSource(recommended: CloudSources.site(where: { $0.key == key }), api: api)
+    }
+    static func skipsSource(recommended site: Site?, api: String) -> Bool {
+        if let site, case .bool(false)? = site.yingxia["tmdb"] { return true }
+        if api.localizedCaseInsensitiveContains("music") { return true }
+        return AudioSources.audioClasses.contains { api.localizedCaseInsensitiveContains($0) }
     }
 
     /// Labels a source puts on AI-generated videos and short dramas, which aren't on TMDB: in the category
@@ -184,6 +194,8 @@ public enum TMDBMatch {
     public struct Details: Codable, Hashable, Sendable {
         public let mediaType: MediaType
         public let id: Int
+        /// IMDb's title ID, when TMDB knows it. Absent in older cached details.
+        public var imdbID: String? = nil
         public let name: String
         public let originalName: String
         public let tagline: String
@@ -213,6 +225,11 @@ public enum TMDBMatch {
         /// "You may like": TMDB's recommendations, then similar titles. Absent in details saved before it was added.
         public let recommendations: [Candidate]?
         public let link: URL
+        /// Every other name TMDB lists for the work, for matching sources that list it under one of them (#2608).
+        /// Absent in details saved before it was added. A `var`: a `let` with a default value is never decoded.
+        public var otherNames: [String]? = nil
+        /// Other sites' scores (IMDb, Trakt, Rotten Tomatoes…), when the Worker has them. Absent in older caches.
+        public var ratings: ExternalRatings? = nil
     }
 
     public struct Match: Codable, Hashable, Sendable {
@@ -271,7 +288,7 @@ public enum TMDBMatch {
     public static func details(_ type: MediaType, id: Int, season: Int?, language: String = TMDBMatch.language, session: URLSession = .shared) async throws -> Details {
         var parts = URLComponents(url: base.appendingPathComponent("details"), resolvingAgainstBaseURL: false)!
         parts.queryItems = [URLQueryItem(name: "type", value: type.rawValue), URLQueryItem(name: "id", value: String(id)),
-                            URLQueryItem(name: "language", value: language), URLQueryItem(name: "v", value: "4")] + (season.map { [URLQueryItem(name: "season", value: String($0))] } ?? [])
+                            URLQueryItem(name: "language", value: language), URLQueryItem(name: "v", value: "5")] + (season.map { [URLQueryItem(name: "season", value: String($0))] } ?? [])
         return try await get(Details.self, parts.url!, session: session)
     }
 
@@ -345,6 +362,13 @@ public extension TMDBMatch.Details {
         let numbered = numbers.compactMap { $0 }
         // Most names carry a number, and different ones: go by them. Otherwise go by position.
         let useNumbers = numbered.count * 10 >= names.count * 6 && Set(numbered).count * 10 >= numbered.count * 8
+        // Unless two names say they are the same episode (2026-11-19 第6期上 and 第6期下): the list then holds parts or
+        // cuts of episodes, not TMDB's episodes one by one, and its order lines up with none of them. Going by position
+        // gave the parts other episodes' pictures, names and lengths (#1577).
+        if !useNumbers {
+            let stated = names.compactMap(TMDBMatch.statedEpisodeNumber)
+            if Set(stated).count < stated.count { return names.map { _ in nil } }
+        }
         // Seasons before this one, for numbers that run on across seasons.
         let before = seasons.filter { $0.number >= 1 && $0.number < season.number }.reduce(0) { $0 + $1.episodeCount }
         let count = season.episodes.count
@@ -362,9 +386,10 @@ public extension TMDBMatch.Details {
 }
 
 extension TMDBMatch {
-    /// The episode number in a source's episode name: after S01E, EP, E or 第, else the first number that isn't a year
-    /// or a resolution (1080P, 4K). nil when there is none.
+    /// The episode number in a source's episode name: after S01E, EP, E or 第, else the first number that isn't a year,
+    /// a resolution (1080P, 4K), part of a word (mp4, H264, HDR10) or a frame rate (60FPS). nil when there is none.
     public static func episodeNumber(_ name: String) -> Int? {
+<<<<<<< HEAD
         var text = Substring(name)
         // A leading size tag: "[1.18GB] S01E41.mkv".
         if text.hasPrefix("["), let end = text.firstIndex(of: "]") { text = text[text.index(after: end)...] }
@@ -373,15 +398,48 @@ extension TMDBMatch {
         if let match = text.tvFirstMatch(#"[Ss]\d{1,2}\s*[Ee][Pp]?\s*(\d+)"#) { return number(match[1]) }
         if let match = text.tvFirstMatch(#"(?:第|[Ee][Pp]?\s*)(\d+)"#) { return number(match[1]) }
         for match in text.tvMatches(#"\d+(?:\.\d+)?"#) {
+=======
+        let text = withoutSizeTag(name)
+        if let stated = stated(in: text) { return stated.value }
+        for match in text.matches(of: /\d+(?:\.\d+)?/) {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             let digits = text[match.range]
-            guard !digits.contains("."), let value = number(digits) else { continue }
+            guard !digits.contains("."), let value = wholeNumber(digits) else { continue }
             let after = text[match.range.upperBound...].first.map { String($0).lowercased() } ?? ""
             if after == "p" || after == "k" { continue }
+            // An extension, codec or frame rate is no episode: an episode tile showed "4K.mp4" as 04 and
+            // "4KHQHDR60FPS" as 60 (#4096).
+            if let before = text[..<match.range.lowerBound].last, before.isASCII, before.isLetter { continue }
+            if text[match.range.upperBound...].prefix(3).lowercased() == "fps" { continue }
             if digits.count == 4, (1900...2100).contains(value) { continue }
             return value
         }
         return nil
     }
+
+    /// The episode number a name gives after S01E, EP, E or 第 (第6期上, E06), not one that only happens to be in it.
+    static func statedEpisodeNumber(_ name: String) -> Int? {
+        stated(in: withoutSizeTag(name))?.value
+    }
+
+    /// A leading size tag dropped: "[1.18GB] S01E41.mkv".
+    private static func withoutSizeTag(_ name: String) -> Substring {
+        var text = Substring(name)
+        if text.hasPrefix("["), let end = text.firstIndex(of: "]") { text = text[text.index(after: end)...] }
+        return text
+    }
+
+    /// The number after S01E, EP, E or 第, when the name has that mark; `value` is nil when what follows is no
+    /// episode (第20251220期).
+    private static func stated(in text: Substring) -> Stated? {
+        if let match = text.firstMatch(of: /[Ss]\d{1,2}\s*[Ee][Pp]?\s*(\d+)/) { return Stated(value: wholeNumber(match.1)) }
+        if let match = text.firstMatch(of: /(?:第|[Ee][Pp]?\s*)(\d+)/) { return Stated(value: wholeNumber(match.1)) }
+        return nil
+    }
+    private struct Stated { let value: Int? }
+
+    /// Only whole runs of one to four digits: a date (20251220期) or a size (1.18) is not an episode.
+    private static func wholeNumber(_ digits: Substring) -> Int? { digits.count <= 4 ? Int(digits) : nil }
 }
 
 // MARK: Cache

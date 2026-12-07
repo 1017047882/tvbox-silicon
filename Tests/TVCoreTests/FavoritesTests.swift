@@ -30,6 +30,30 @@ private func episode(_ id: String, flag: String, name: String, episodeID: String
     #expect(Favorites(defaults: defaults).liveChannels.map(\.name) == ["First", "Second"])
 }
 
+/// Shows saved by the earlier list (`videoFavorites`, written by `VideoFavorite`) join Favorites once, newest first,
+/// without their episode addresses; one unfavorited afterwards stays removed.
+@Test @MainActor func showsFromTheEarlierListAreAdoptedOnce() throws {
+    let suite = "favorites." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let site = Site(key: "movies", name: "Movies", type: 1, api: "https://api.example/movies", raw: ["key": .string("movies")])
+    let other = Site(key: "shows", name: "Shows", type: 1, api: "https://api.example/shows", raw: ["key": .string("shows")])
+    let video = Video(id: "42", name: "Series", poster: URL(string: "https://img.example/42.jpg"), year: "2024", remarks: "更新至10集",
+                      synopsis: "Plot", episodes: [Episode(id: "0-0", name: "第1集", address: "https://cdn.example/1.m3u8?sign=x", flag: "line")])
+    // Newest first, as the earlier list kept them.
+    let earlier = [VideoFavorite(origin: origin, site: other, video: video), VideoFavorite(origin: origin, site: site, video: video)]
+    defaults.set(try JSONEncoder().encode(earlier), forKey: "videoFavorites")
+
+    let favorites = Favorites(defaults: defaults)
+    let shows = favorites.items.compactMap { item -> FavoriteVideo? in if case .video(let show) = item { show } else { nil } }
+    #expect(shows.map(\.sourceKey) == ["shows", "movies"])
+    #expect(shows.allSatisfy { $0.videoName == "Series" && $0.year == "2024" && $0.poster == video.poster })
+    #expect(String(decoding: try #require(defaults.data(forKey: "favorites")), as: UTF8.self).contains("m3u8") == false)
+
+    favorites.toggle(.video(shows[0]))
+    #expect(Favorites(defaults: defaults).items.count == 1)
+}
+
 @Test @MainActor func togglingAFavoriteInsertsItFirstAndRemovesTheSameItem() throws {
     let suite = "favorites." + UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -87,11 +111,17 @@ private func episode(_ id: String, flag: String, name: String, episodeID: String
     #expect(favorites.contains(.live(renamed)))
 }
 
-@Test func historyFavoriteIsTheEpisodeOrTheCloudFile() {
+@Test func historyFavoriteIsTheVideoOrTheCloudFile() {
     var context = PlaybackHistoryContext(origin: origin, sourceKey: "src", sourceName: "Source", videoID: "show", videoName: "Show", poster: nil, episodeID: "0-0", episodeName: "第1集", episodeFlag: "m3u8")
     let entry = PlaybackHistoryEntry(context: context, position: 12, duration: 0, updatedAt: Date())
     let item = entry.favoriteItem()
-    #expect(item.matches(.episode(episode("show", flag: "m3u8", name: "第1集", episodeID: "9-9"))))
+    #expect(item.matches(.video(video("show", origin: origin))))
+    // Moving on to another episode or line of the same show keeps matching the same video favorite.
+    let later = PlaybackHistoryEntry(
+        context: PlaybackHistoryContext(origin: origin, sourceKey: "src", sourceName: "Source", videoID: "show", videoName: "Show", poster: nil, episodeID: "1-4", episodeName: "第5集", episodeFlag: "other"),
+        position: 30, duration: 100, updatedAt: Date()
+    )
+    #expect(later.favoriteItem().matches(item))
     context = PlaybackHistoryContext(origin: URL(string: "tvbox-files://quark")!, sourceKey: CloudFiles.sourceKey, sourceName: "Quark", videoID: "folder", videoName: "Folder", poster: nil, episodeID: "file", episodeName: "a.mp4", episodeFlag: "quark")
     let cloud = PlaybackHistoryEntry(context: context, position: 1, duration: 0, updatedAt: Date()).favoriteItem()
     #expect(cloud.kind == .cloud)
@@ -161,4 +191,64 @@ private func episode(_ id: String, flag: String, name: String, episodeID: String
     let withoutHeaders = try #require(bare.listingVideo())
     #expect(withoutHeaders.poster == plain.url)
     #expect(withoutHeaders.posterHeaders.isEmpty)
+}
+
+/// Liked albums and playlists (#720) keep their own list, newest first, and survive a relaunch. The favorites
+/// document stays as it was, so an older build still reads it.
+@Test @MainActor func likedAlbumsAndPlaylistsAreKeptApartFromTheFavoritesDocument() throws {
+    let suite = "favorites." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let album = MusicCollection(kind: .album, platform: .qq, collectionID: "a1", title: "Album", subtitle: "Artist")
+    let playlist = MusicCollection(kind: .playlist, platform: .netease, collectionID: "p1", title: "Playlist")
+    let favorites = Favorites(defaults: defaults)
+    favorites.toggle(.live(channel("News")))
+    favorites.toggle(album)
+    favorites.toggle(playlist)
+    #expect(favorites.musicCollections.map(\.id) == [playlist.id, album.id])
+    #expect(favorites.contains(album))
+
+    let reopened = Favorites(defaults: defaults)
+    #expect(reopened.musicCollections.map(\.id) == [playlist.id, album.id])
+    #expect(reopened.items.count == 1)
+    let document = try JSONDecoder().decode(FavoriteDocument.self, from: try #require(defaults.data(forKey: "favorites")))
+    #expect(document.items.count == 1)
+
+    reopened.toggle(album)
+    #expect(Favorites(defaults: defaults).musicCollections.map(\.id) == [playlist.id])
+    #expect(!Favorites(defaults: defaults).contains(album))
+}
+
+/// A song liked without a cover gets the one found when it plays (#3865): Liked Songs and later launches show it, the
+/// list keeps its order and its synced values, and the copy goes when the song is unliked.
+@Test @MainActor func likedSongsKeepTheCoverFoundForThemOnThisDevice() throws {
+    let suite = "favorites." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let favorites = Favorites(defaults: defaults)
+    let bare = MusicTrack(platform: .qq, songID: "00471z", title: "传奇", artists: ["李健"], album: "似水流年", duration: 294)
+    let other = MusicTrack(platform: .qq, songID: "1", title: "Other", artists: ["A"])
+    favorites.toggle(.music(bare))
+    favorites.toggle(.music(other))
+    let synced = favorites.syncValues
+
+    var wider = bare
+    wider.ids[.netease] = "167850"
+    wider.artwork = URL(string: "https://p1.music.126.net/a.jpg?param=300y300")
+    #expect(favorites.widen(wider))
+    #expect(!favorites.widen(wider), "nothing new the second time")
+    #expect(favorites.musicTracks.map(\.id) == [other.id, bare.id])
+    #expect(favorites.musicTracks.last?.artwork == wider.artwork)
+    #expect(favorites.liked(bare).ids[.netease] == "167850")
+    #expect(favorites.syncValues == synced, "not a change for iCloud, which would move it to the top elsewhere")
+    #expect(Favorites(defaults: defaults).liked(bare).artwork == wider.artwork)
+
+    // A song that isn't liked keeps nothing.
+    var stranger = MusicTrack(platform: .qq, songID: "x", title: "X", artists: ["B"])
+    stranger.artwork = wider.artwork
+    #expect(!favorites.widen(stranger))
+
+    favorites.toggle(.music(bare))
+    favorites.toggle(.music(bare))
+    #expect(favorites.liked(bare).artwork == nil, "liked again, it starts from the saved copy")
 }

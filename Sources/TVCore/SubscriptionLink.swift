@@ -15,7 +15,11 @@ public struct SubscriptionImportLink: Sendable, Equatable, Identifiable {
     public var id: String { address.absoluteString }
 
     public init?(_ url: URL) {
+<<<<<<< HEAD
         guard url.scheme?.lowercased() == Self.scheme, url.host?.lowercased() == Self.action,
+=======
+        guard url.scheme?.lowercased() == Self.scheme, url.host()?.lowercased() == Self.action,
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let typed = items.first(where: { $0.name == "url" })?.value,
               // The same reading as an address typed in Settings: http or https with a host, IDN hosts in Punycode.
@@ -45,3 +49,21 @@ public struct SubscriptionImportLink: Sendable, Equatable, Identifiable {
         return name
     }
 }
+<<<<<<< HEAD
+=======
+
+/// `yingxia://install-source?source=<key or address>`: a live plugin source to add (Settings › Live Plugins),
+/// as plugin sites write `angellive://install-source` links.
+public struct LivePluginSourceLink: Sendable, Equatable, Identifiable {
+    public let source: String
+    public var id: String { source }
+
+    public init?(_ url: URL) {
+        guard url.scheme?.lowercased() == SubscriptionImportLink.scheme, url.host()?.lowercased() == "install-source",
+              let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "source" })?.value,
+              case let source = value.trimmingCharacters(in: .whitespacesAndNewlines), !source.isEmpty,
+              LivePlugins.sourceAddress(source) != nil else { return nil }
+        self.source = source
+    }
+}
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43

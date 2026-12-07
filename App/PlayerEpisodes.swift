@@ -1,5 +1,8 @@
+<<<<<<< HEAD
 import Perception
 import NavigationBackport
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 #if !os(tvOS)
 import SwiftUI
 import TVCore
@@ -14,16 +17,22 @@ struct PlayerEpisodesButton<Label: View>: View {
     @Environment(Store.self) private var store
 
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
 
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         if PlayerEpisodesSheet.offered(for: channel, in: store) {
             Button(action: { isPresented = true }, label: label)
                 .help(L10n.text("Episodes"))
                 .accessibilityLabel(L10n.text("Episodes"))
                 .accessibilityIdentifier("player.episodes")
         }
+<<<<<<< HEAD
     
         }
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 }
 
@@ -31,11 +40,28 @@ extension View {
     /// The episodes sheet, on a view that stays while the player's controls come and go: on the button itself, the
     /// sheet closed whenever its row did.
     func playerEpisodesSheet(isPresented: Binding<Bool>, channel: Channel) -> some View {
+<<<<<<< HEAD
         sheet(isPresented: isPresented) {
             WithPerceptionTracking {
  PlayerEpisodesSheet(channel: channel).playerSheet() 
             }
         }
+=======
+        modifier(PlayerSheetPresentation(isPresented: isPresented) { PlayerEpisodesSheet(channel: channel).playerSheet() })
+    }
+}
+
+/// A sheet over the player with the store handed in: the iPad app on a Mac presents a sheet from inside the player's
+/// full-screen cover without the presenter's environment objects, and 选集 stopped the app there ("No Observable
+/// object of type Store found", #1163).
+struct PlayerSheetPresentation<Sheet: View>: ViewModifier {
+    @Binding var isPresented: Bool
+    @ViewBuilder let sheet: () -> Sheet
+    @Environment(Store.self) private var store
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isPresented) { sheet().environment(store) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 }
 
@@ -48,6 +74,11 @@ struct PlayerEpisodesSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var tmdb = TMDBLookup()
     @State private var selectedFlag: String?
+<<<<<<< HEAD
+=======
+    /// The page of a long series shown (#1464); nil for the one with the episode playing.
+    @State private var page: Int?
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// The same 倒序 as the video's page.
     @AppStorage("episodesReversed") private var reversesEpisodes = false
     /// The viewer chose an episode here: the sheet closes once it plays.
@@ -58,11 +89,19 @@ struct PlayerEpisodesSheet: View {
 
     /// A video of several episodes, or of several lines.
     @MainActor static func offered(for channel: Channel, in store: Store) -> Bool {
+<<<<<<< HEAD
         (store.catalog(for: channel)?.video.episodes.count ?? 0) > 1
+=======
+        if channel.url.scheme == DownloadLibrary.scheme {
+            return DownloadLibrary.shared.completedEpisodes(inShowOf: channel.url).count > 1
+        }
+        return (store.catalog(for: channel)?.video.episodes.count ?? 0) > 1
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     /// The episode playing now: the next one may have started by itself while the sheet was open.
     private var playing: Channel {
+<<<<<<< HEAD
         store.playing.flatMap { store.catalog(for: $0) != nil ? $0 : nil } ?? channel
     }
 
@@ -74,6 +113,28 @@ struct PlayerEpisodesSheet: View {
 
             Group {
                 if let catalog = store.catalog(for: playing) {
+=======
+        store.playing.flatMap {
+            $0.url.scheme == DownloadLibrary.scheme || store.catalog(for: $0) != nil ? $0 : nil
+        } ?? channel
+    }
+
+    private var cachedEpisodes: [DownloadItem] {
+        guard playing.url.scheme == DownloadLibrary.scheme else { return [] }
+        return DownloadLibrary.shared.completedEpisodes(inShowOf: playing.url)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if playing.url.scheme == DownloadLibrary.scheme {
+                    if cachedEpisodes.count > 1 {
+                        cachedContent(cachedEpisodes)
+                    } else {
+                        Color.clear.onAppear { dismiss() }
+                    }
+                } else if let catalog = store.catalog(for: playing) {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                     content(catalog)
                 } else {
                     // The video stopped playing behind the sheet.
@@ -87,6 +148,7 @@ struct PlayerEpisodesSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button(L10n.text("Done")) { dismiss() } }
             }
+<<<<<<< HEAD
         
             }
         }
@@ -94,16 +156,114 @@ struct PlayerEpisodesSheet: View {
         #if os(iOS)
         .tvPresentationDetents([.medium, .large])
         .tvPresentationDragIndicator(.visible)
+=======
+        }
+        .environment(\.glassControls, true)
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         #else
         .frame(minWidth: 620, idealWidth: 720, minHeight: 460, idealHeight: 560)
         #endif
         // The chosen episode is playing: the sheet has done its job.
+<<<<<<< HEAD
         .tvOnChange(of: store.playing) { _, _ in if picked { dismiss() } }
         .task(id: store.catalog(for: playing)?.video.id) { await lookUp() }
     
         }
     }
 
+=======
+        .onChange(of: store.playing) { _, _ in if picked { dismiss() } }
+        .task(id: store.catalog(for: playing)?.video.id) {
+            guard playing.url.scheme != DownloadLibrary.scheme else { return }
+            await lookUp()
+        }
+    }
+
+    private func cachedContent(_ allItems: [DownloadItem]) -> some View {
+        let current = allItems.first { $0.id == playing.url.host() }
+        var seen = Set<String>()
+        let flags = allItems.map(\.source.flag).filter { seen.insert($0).inserted }
+        let flag = selectedFlag.flatMap { flags.contains($0) ? $0 : nil } ?? current?.source.flag ?? flags.first ?? ""
+        let items = allItems.filter { $0.source.flag == flag }
+        let pages = EpisodePages.pages(count: items.count)
+        let index = current.flatMap { current in items.firstIndex { $0.id == current.id } }
+        let shownPage = pages.isEmpty ? nil : min(page ?? EpisodePages.page(holding: index, in: pages), pages.count - 1)
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(current?.title ?? playing.name).font(.headline).lineLimit(1)
+                    Text("\(items.count)").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Button { reversesEpisodes.toggle() } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(reversesEpisodes ? Brand.accent : Color.secondary)
+                            .frame(minWidth: 32, minHeight: 32).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.text("Reverse Order"))
+                    .accessibilityLabel(L10n.text("Reverse Order"))
+                    .accessibilityAddTraits(reversesEpisodes ? .isSelected : [])
+                }
+                if flags.count > 1 {
+                    SourceStrip(items: flags.map { .init(id: $0, name: $0.isEmpty ? L10n.text("Play") : $0) }, selection: flag) {
+                        selectedFlag = $0; page = nil
+                    }
+                    .contentMargins(.horizontal, 16, for: .scrollContent).scrollClipDisabled()
+                    .padding(.horizontal, -16)
+                }
+                if let shownPage {
+                    EpisodePageTabs(pages: pages, selection: shownPage, reversed: reversesEpisodes) { page = $0 }
+                        .contentMargins(.horizontal, 16, for: .scrollContent).scrollClipDisabled()
+                        .padding(.horizontal, -16)
+                }
+                cachedGrid(shownPage.map { Array(items[pages[$0]]) } ?? items, current: current?.id)
+            }
+            .padding(16)
+        }
+        .modifier(OpensAtEpisode(current?.id))
+        .id("cached|\(flag)|\(shownPage ?? -1)")
+    }
+
+    private func cachedGrid(_ items: [DownloadItem], current: String?) -> some View {
+        let titles = Dictionary(items.map { ($0.id, EpisodeLabels.displayLabel(EpisodeRow.title($0.episode))) },
+                                uniquingKeysWith: { first, _ in first })
+        // Sized as the online sheet's tiles are (`grid`). The line is the strip above, as there, not a second line on
+        // every tile.
+        let short = (titles.values.map(\.count).max() ?? 0) <= 6
+        let rows = !short && items.contains { Self.overflowsCard(titles[$0.id] ?? $0.episode, withDetail: false) }
+        let wide = short && titles.values.contains { $0.unicodeScalars.contains { $0.value >= 0x2E80 } }
+        let minimum = wide ? Self.wideShortTile : short ? Self.shortTile : Self.longTile
+        let shown = reversesEpisodes ? items.reversed() : items
+        let columns = rows ? [GridItem(.flexible(), alignment: .top)]
+            : [GridItem(.adaptive(minimum: minimum), spacing: 8, alignment: .top)]
+        return LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(shown) { item in
+                let title = titles[item.id] ?? item.episode
+                let isCurrent = item.id == current
+                Button {
+                    guard !isCurrent else { dismiss(); return }
+                    picked = true
+                    store.playing = store.savedChannel(item)
+                } label: {
+                    EpisodeCell(title: title, detail: nil, current: isCurrent, loading: false, compact: short, whole: rows)
+                }
+                .buttonStyle(.plain)
+                .id(item.id)
+                .accessibilityLabel(item.episode)
+                .accessibilityValue(item.source.flag)
+                .accessibilityAddTraits(isCurrent ? .isSelected : [])
+                .accessibilityIdentifier("player.episodes.cached.\(item.id)")
+            }
+        }
+        .scrollTargetLayout()
+    }
+
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     private func content(_ catalog: PlaybackCatalog) -> some View {
         let episodes = catalog.video.episodes
         var seen = Set<String>()
@@ -111,6 +271,7 @@ struct PlayerEpisodesSheet: View {
         let current = playing.historyContext?.episode(in: episodes)
         let flag = selectedFlag.flatMap { flags.contains($0) ? $0 : nil } ?? current?.flag ?? flags.first ?? ""
         let items = episodes.filter { $0.flag == flag }
+<<<<<<< HEAD
         return ScrollViewReader { proxy in
             WithPerceptionTracking {
 
@@ -137,6 +298,46 @@ struct PlayerEpisodesSheet: View {
         
             }
         }
+=======
+        // A long series in pages of 50 or 100, opening at the one with the episode playing (#1464).
+        let pages = EpisodePages.pages(count: items.count)
+        let index = current.flatMap { current in items.firstIndex { $0.id == current.id } }
+        let shownPage = pages.isEmpty ? nil : min(page ?? EpisodePages.page(holding: index, in: pages), pages.count - 1)
+        // TMDB's stills when its season lines up with most of the episodes and it has pictures, as on the page. While
+        // TMDB hasn't answered, tiles with the episodes' numbers, also as on the page, so its stills fade into the same
+        // tiles: even the answer this device kept arrives a moment after the sheet opens, and rows turning into tiles
+        // then drew every tile at a row's width, shrinking, over the others.
+        let tiles = !tmdb.episodeTiles(items).isEmpty || (tmdbPending(catalog) && items.count <= 60)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                header(catalog, count: items.count)
+                if flags.count > 1 {
+                    SourceStrip(items: flags.map { .init(id: $0, name: $0.isEmpty ? L10n.text("Play") : $0) }, selection: flag) {
+                        selectedFlag = $0; page = nil
+                    }
+                    .contentMargins(.horizontal, 16, for: .scrollContent).scrollClipDisabled()
+                    .padding(.horizontal, -16)
+                }
+                if let shownPage {
+                    EpisodePageTabs(pages: pages, selection: shownPage, reversed: reversesEpisodes) { page = $0 }
+                        .contentMargins(.horizontal, 16, for: .scrollContent).scrollClipDisabled()
+                        .padding(.horizontal, -16)
+                }
+                if let error = store.episodeError {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                grid(shownPage.map { Array(items[pages[$0]]) } ?? items, tiles: tiles, labels: catalog.labels, details: catalog.details, current: current?.id)
+            }
+            .padding(16)
+        }
+        // At the episode playing, as the page's All sheet opens (#1173): `scrollTo` from onAppear came before the lazy
+        // grid was laid out and left a long series at episode 1 (#1380). A new layout under it (TMDB had nothing to
+        // show) or another line opens at it again.
+        .modifier(OpensAtEpisode(current?.id))
+        .id("\(flag)|\(tiles)|\(shownPage ?? -1)")
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     /// The title and how many episodes the line has, with 倒序 beside them as on the video's page.
@@ -159,6 +360,7 @@ struct PlayerEpisodesSheet: View {
         }
     }
 
+<<<<<<< HEAD
     private func grid(_ items: [Episode], labels: [Episode.ID: String], details: [Episode.ID: String], current: Episode.ID?) -> some View {
         // TMDB's stills when its season lines up with most of the episodes and it has pictures, as on the page.
         let stills = tmdb.episodes(items)
@@ -175,6 +377,32 @@ struct PlayerEpisodesSheet: View {
             ForEach(shown) { episode in
                 WithPerceptionTracking {
 
+=======
+    /// TMDB hasn't answered yet, or is still looking: the first moment of every sheet for a title it may know.
+    private func tmdbPending(_ catalog: PlaybackCatalog) -> Bool {
+        tmdb.phase == .looking || (tmdb.phase == .idle && TMDBLookup.applies(to: catalog.client.site))
+    }
+
+    private func grid(_ items: [Episode], tiles showsStills: Bool, labels: [Episode.ID: String], details: [Episode.ID: EpisodeFileInfo.Detail],
+                      current: Episode.ID?) -> some View {
+        let stills = tmdb.episodes(items)
+        let titles = Dictionary(items.map {
+            ($0.id, EpisodeLabels.displayLabel(labels[$0.id] ?? EpisodeRow.title($0.name)))
+        }, uniquingKeysWith: { first, _ in first })
+        // 第1集, 01, 4K国语: small tiles. Longer titles: two-line cards. File names a card would cut short: a row
+        // each, the whole name, because what tells two files of a film apart (HDR, the audio, the subtitles) is at the
+        // end of the name, where a card's … was (#897).
+        let short = (titles.values.map(\.count).max() ?? 0) <= 6
+        let rows = !showsStills && !short && titles.contains { Self.overflowsCard($0.value, withDetail: details[$0.key] != nil) }
+        // A Chinese or Japanese character is about twice as wide as a digit: 第307集 needs a wider tile than 01 (#3153).
+        let wide = short && titles.values.contains { $0.unicodeScalars.contains { $0.value >= 0x2E80 } }
+        let minimum: CGFloat = showsStills ? Self.stillTile : wide ? Self.wideShortTile : short ? Self.shortTile : Self.longTile
+        let shown = reversesEpisodes ? items.reversed() : items
+        let columns = rows ? [GridItem(.flexible(), alignment: .top)]
+            : [GridItem(.adaptive(minimum: minimum), spacing: showsStills ? 12 : 8, alignment: .top)]
+        return LazyVGrid(columns: columns, spacing: showsStills ? 14 : 8) {
+            ForEach(shown) { episode in
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 let title = titles[episode.id] ?? episode.name
                 let isCurrent = episode.id == current
                 let loading = store.resolvingEpisode?.id == episode.id
@@ -188,13 +416,18 @@ struct PlayerEpisodesSheet: View {
                         TMDBEpisodeTile(name: title, info: stills[episode.id], detail: details[episode.id], current: isCurrent, loading: loading, width: nil,
                                         backdrops: tmdb.episodeBackdrops)
                     } else {
+<<<<<<< HEAD
                         EpisodeCell(title: title, detail: details[episode.id], current: isCurrent, loading: loading, compact: short)
+=======
+                        EpisodeCell(title: title, detail: details[episode.id], current: isCurrent, loading: loading, compact: short, whole: rows)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                     }
                 }
                 .buttonStyle(.plain)
                 .id(episode.id)
                 .accessibilityLabel(episode.name)
                 .accessibilityAddTraits(isCurrent ? .isSelected : [])
+<<<<<<< HEAD
                 .contextMenu {
                     WithPerceptionTracking {
  if labels[episode.id] != nil { Text(episode.name) } 
@@ -215,6 +448,30 @@ struct PlayerEpisodesSheet: View {
     private static let stillTile: CGFloat = 160, shortTile: CGFloat = 76, longTile: CGFloat = 220
     #endif
 
+=======
+                .contextMenu { if labels[episode.id] != nil { Text(episode.name) } }
+            }
+        }
+        .scrollTargetLayout()
+        // Tiles that turn into rows or cards change at once: morphing, each tile shrank or grew across the others.
+        .animation(nil, value: showsStills)
+    }
+
+    // Landscape fits more columns than portrait, so adaptive() shrinks each one toward its minimum: 76pt cut a
+    // three-digit Chinese label to 第 3… (#3153). Labels in digits and Latin letters keep the small tile.
+    #if os(macOS)
+    private static let stillTile: CGFloat = 180, shortTile: CGFloat = 84, wideShortTile: CGFloat = 96, longTile: CGFloat = 220
+    #else
+    private static let stillTile: CGFloat = 160, shortTile: CGFloat = 76, wideShortTile: CGFloat = 96, longTile: CGFloat = 220
+    #endif
+
+    /// Whether a card at its narrowest shows less than the whole title: one line above the file's detail, two without
+    /// it. A card's line holds about 26 Latin letters or digits, or 13 Chinese characters.
+    static func overflowsCard(_ title: String, withDetail: Bool) -> Bool {
+        title.unicodeScalars.reduce(0) { $0 + ($1.isASCII ? 1 : 2) } > (withDetail ? 26 : 52)
+    }
+
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// TMDB's details as the video's page has them: the answer this device kept, else the same lookup the page runs.
     private func lookUp() async {
         guard let catalog = store.catalog(for: playing) else { return }
@@ -223,11 +480,16 @@ struct PlayerEpisodesSheet: View {
         let key = TMDBMatchStore.key(source: site.key, video: catalog.video.id)
         let request = TMDBMatch.Request(video: catalog.video, listVideo: catalog.video,
                                         source: TMDBMatch.SourceRef(key: site.key, name: site.name))
+<<<<<<< HEAD
         guard !TMDBMatch.labeledNotOnTMDB(request) else { return }
+=======
+        guard !TMDBMatch.labeledNotOnTMDB(request) else { tmdb.skip(); return }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         await tmdb.run(key: key, request: request)
     }
 }
 
+<<<<<<< HEAD
 /// An episode without TMDB's still: the page's tile (iPhone watch page), the one playing filled with the accent.
 private struct EpisodeCell: View {
     let title: String
@@ -245,18 +507,69 @@ private struct EpisodeCell: View {
             VStack(alignment: compact ? .center : .leading, spacing: 1) {
                 Text(title).lineLimit(compact || detail != nil ? 1 : 2).multilineTextAlignment(compact ? .center : .leading)
                 if let detail { EpisodeFileDetail(text: detail) }
+=======
+/// The pages of a long series (#1464) as a row of tabs, in the list's order: 1–50, 51–100…
+struct EpisodePageTabs: View {
+    let pages: [Range<Int>]
+    let selection: Int
+    /// 倒序: the last page first.
+    let reversed: Bool
+    let select: (Int) -> Void
+
+    var body: some View {
+        let order = reversed ? Array(pages.indices.reversed()) : Array(pages.indices)
+        SourceStrip(items: order.map { .init(id: String($0), name: EpisodePages.title(pages[$0])) }, selection: String(selection)) {
+            if let index = Int($0) { select(index) }
+        }
+        .accessibilityIdentifier("episodes.pages")
+    }
+}
+
+/// An episode without TMDB's still: the page's tile (iPhone watch page), the one playing filled with the accent.
+private struct EpisodeCell: View {
+    let title: String
+    /// Resolution and size from the file name (4K · 5.2G), or its badges, under the title.
+    let detail: EpisodeFileInfo.Detail?
+    let current: Bool
+    let loading: Bool
+    let compact: Bool
+    /// A row of its own with the whole name, however many lines that takes (within reason), for file names.
+    var whole = false
+    /// A file name that wraps where its parts end. Left alone, Movie.2025.2160p.WEB-DL.H265 is one word that breaks
+    /// only at its hyphen, leaving most of a line empty: a line may end after a dot or an underscore, and not at a hyphen.
+    static func breakable(_ name: String) -> String {
+        name.replacingOccurrences(of: ".", with: ".\u{200B}").replacingOccurrences(of: "_", with: "_\u{200B}")
+            .replacingOccurrences(of: "-", with: "\u{2011}")
+    }
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        HStack(spacing: 6) {
+            if loading { ProgressView().appControlSize(.small) }
+            VStack(alignment: compact ? .center : .leading, spacing: whole ? 3 : 1) {
+                Text(whole ? Self.breakable(title) : title).lineLimit(whole ? 4 : compact || detail != nil ? 1 : 2)
+                    .multilineTextAlignment(compact ? .center : .leading)
+                    .fixedSize(horizontal: false, vertical: whole)
+                if let detail { EpisodeFileDetail(detail: detail) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             }
         }
         .font(.subheadline.weight(current ? .semibold : .regular))
         .foregroundStyle(current ? Brand.onAccent : Color.primary)
         .tint(current ? Brand.onAccent : nil)
+<<<<<<< HEAD
         .padding(.horizontal, compact ? 8 : 12)
+=======
+        .padding(.horizontal, compact ? 8 : 12).padding(.vertical, whole ? 10 : 0)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         .frame(maxWidth: .infinity, minHeight: compact ? 44 : 54, alignment: compact ? .center : .leading)
         .glassOrFill(current ? GlassStyle.regular.tint(Brand.accent).interactive() : .regular.interactive(),
                      current ? Brand.accent : Color.primary.opacity(0.06), in: shape)
         .contentShape(shape)
+<<<<<<< HEAD
     
         }
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 }
 #endif

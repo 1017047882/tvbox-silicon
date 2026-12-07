@@ -21,13 +21,19 @@ import UIKit
 /// Shows the playing video on a connected display (HDMI, USB-C or AirPlay).
 ///
 /// The extra display gets one more `AVPlayerLayer` for the player the device is already using: no second
-/// stream is fetched, and the sound still comes from that one player only. From iOS 27 the system offers the
+/// stream is fetched, and the sound still comes from that one player only. The app draws subtitles itself and
+/// turns AVPlayer's own drawing off (`SubtitleCues`), on every layer, so the display gets the same overlay (#1730). From iOS 27 the system offers the
 /// external-display scene only to apps that register a scene accessory (`ExternalDisplaySceneRegistrar`);
 /// earlier systems offer it from the role this app declares in its `Info.plist` scene manifest.
 @MainActor final class ExternalDisplay {
     static let shared = ExternalDisplay()
 
     private weak var player: AVPlayer?
+    private weak var subtitles: SubtitleCues?
+    /// Apply the player's picture size and aspect ratio to the connected display's own bounds.
+    var presentation = PicturePresentation() {
+        didSet { picture?.presentation = presentation }
+    }
     private var window: UIWindow?
     private var picture: ExternalDisplayViewController?
     private var sceneNotifications: [NSObjectProtocol] = []
@@ -42,8 +48,9 @@ import UIKit
     }
 
     /// The player screen appeared: put its picture on the display, if one is connected.
-    func attach(_ player: AVPlayer) {
+    func attach(_ player: AVPlayer, subtitles: SubtitleCues? = nil) {
         self.player = player
+        self.subtitles = subtitles
         refresh()
     }
 
@@ -53,7 +60,9 @@ import UIKit
     func detach(_ player: AVPlayer) {
         guard self.player === player else { return }
         self.player = nil
+        subtitles = nil
         picture?.player = nil
+        picture?.subtitles = nil
         window?.isHidden = true
         window = nil
         picture = nil
@@ -77,6 +86,8 @@ import UIKit
             Diagnostics.shared.record(.info, "player", "external display connected \(Int(scene.screen.bounds.width))×\(Int(scene.screen.bounds.height))")
         }
         picture?.player = player
+        picture?.presentation = presentation
+        picture?.subtitles = subtitles
         window?.isHidden = false
     }
 
@@ -92,26 +103,69 @@ import UIKit
 
 /// What the external display shows: the player's picture, with no controls of its own.
 private final class ExternalDisplayViewController: UIViewController {
-    private let display = PlayerLayerDisplay()
+    private let display = PlayerLayerUIView()
 
     var player: AVPlayer? {
         get { display.playerLayer.player }
         set { display.playerLayer.player = newValue }
     }
 
+    var presentation = PicturePresentation() {
+        didSet {
+            guard presentation != oldValue else { return }
+            display.playerLayer.videoGravity = presentation.gravity
+            if isViewLoaded { view.setNeedsLayout() }
+            showSubtitles()
+        }
+    }
+
+    /// The player's subtitles, drawn over the picture as on the device's screen. Picture in Picture hands the drawing
+    /// back to AVPlayer (`SubtitleCues.native`), and the overlay then draws nothing.
+    var subtitles: SubtitleCues? {
+        didSet { if subtitles !== oldValue { showSubtitles() } }
+    }
+    private var overlay: UIHostingController<AnyView>?
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
-        display.frame = view.bounds
-        display.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        display.playerLayer.videoGravity = .resizeAspect
+        view.clipsToBounds = true
         view.addSubview(display)
+        showSubtitles()
     }
-}
 
-private final class PlayerLayerDisplay: UIView {
-    override class var layerClass: AnyClass { AVPlayerLayer.self }
-    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        display.frame = presentation.frame(in: view.bounds)
+    }
+
+    private func showSubtitles() {
+        guard isViewLoaded else { return }
+        guard let subtitles else {
+            overlay?.willMove(toParent: nil)
+            overlay?.view.removeFromSuperview()
+            overlay?.removeFromParent()
+            overlay = nil
+            return
+        }
+        let root = AnyView(SubtitleOverlay(cues: subtitles, fills: presentation.fill == .fill,
+                                             stretches: presentation.stretchesToScreen,
+                                             keepsFitSize: presentation.aspect != .original,
+                                             aspectRatio: presentation.aspect.ratio).ignoresSafeArea())
+        if let overlay {
+            overlay.rootView = root
+            return
+        }
+        let host = UIHostingController(rootView: root)
+        host.view.backgroundColor = .clear
+        host.view.isUserInteractionEnabled = false
+        host.view.frame = view.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addChild(host)
+        view.addSubview(host.view)
+        host.didMove(toParent: self)
+        overlay = host
+    }
 }
 
 /// A view in the player screen that registers the external-display accessory (iOS 27). The registration lives

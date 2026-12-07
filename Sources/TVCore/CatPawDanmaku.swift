@@ -38,13 +38,21 @@ public enum CatPawDanmaku {
             guard let reply = try? await ask(params), !Task.isCancelled else { return nil }
             answer = reply
             guard case .bool(true)? = reply["pending"], attempt < 7 else { break }
+<<<<<<< HEAD
             try? await tvSleep(for: .milliseconds(400))
+=======
+            try? await Task.sleep(for: .milliseconds(400))
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
         guard let address = answer["url"]?.string, let url = URL(string: address), isLoopback(url) else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 30)
         // The host's own calls aren't the player reading the bundle's media proxy.
         request.setValue("1", forHTTPHeaderField: "x-yingxia-host")
+<<<<<<< HEAD
         let started = TVInstant.now
+=======
+        let started = ContinuousClock.now
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         do {
             let comments = try CatalogDanmakuParser.parse(try await http.send(request))
             Diagnostics.shared.record(.info, "danmaku.catpaw", "\(context.sourceKey) comments=\(comments.count) pushed=\(answer["pushed"] == .bool(true)) seconds=\(started.duration(to: .now).seconds)")
@@ -58,7 +66,11 @@ public enum CatPawDanmaku {
     }
 
     static func isLoopback(_ url: URL) -> Bool {
+<<<<<<< HEAD
         url.scheme == "http" && ["127.0.0.1", "localhost"].contains(url.host ?? "")
+=======
+        url.scheme == "http" && ["127.0.0.1", "localhost"].contains(url.host() ?? "")
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 }
 

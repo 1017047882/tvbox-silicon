@@ -25,12 +25,13 @@ import Perception
 
     /// `sites` in the saved order; sources it has not seen yet (a new subscription's) follow, in the order given.
     public func arrange(_ sites: [Site], origin: URL) -> [Site] {
+        // Each source's key is worked out once, not twice per comparison: a key is a JSON encoding, and sorting a few
+        // thousand sources that way held the main thread for seconds on every redraw of the search page, until the
+        // system killed the app (#4088). Nothing saved keeps the order given.
+        guard !keys.isEmpty else { return sites }
         let rank = Dictionary(keys.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
-        return sites.enumerated().sorted {
-            let lhs = rank[key($0.element, origin: origin)] ?? Int.max
-            let rhs = rank[key($1.element, origin: origin)] ?? Int.max
-            return lhs == rhs ? $0.offset < $1.offset : lhs < rhs
-        }.map(\.element)
+        let ranks = sites.map { rank[key($0, origin: origin)] ?? Int.max }
+        return sites.indices.sorted { ranks[$0] == ranks[$1] ? $0 < $1 : ranks[$0] < ranks[$1] }.map { sites[$0] }
     }
 
     /// Each group's sources in the saved order, so moving a source on the Sources page moves it inside its group.
@@ -47,6 +48,16 @@ import Perception
     public func save(_ sites: [Site], origin: URL) {
         let ordered = sites.map { key($0, origin: origin) }, listed = Set(ordered)
         keys = ordered + keys.filter { !listed.contains($0) }
+        defaults.set(keys, forKey: "sourceOrder.v1")
+        revision += 1
+        onChange?()
+    }
+
+    /// Keys saved under a subscription's old address, moved to its new one (#982).
+    public func moveOrigin(from old: URL, to new: URL) {
+        let next = EpisodeSkipSettings.rescope(keys, from: old, to: new)
+        guard next != keys else { return }
+        keys = next
         defaults.set(keys, forKey: "sourceOrder.v1")
         revision += 1
         onChange?()

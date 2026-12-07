@@ -21,7 +21,7 @@ public struct FavoriteVideo: Codable, Hashable, Sendable {
         self.sourceName = sourceName
         self.videoID = videoID
         self.videoName = videoName
-        self.poster = poster
+        self.poster = poster.flatMap(PosterResource.storable)
         self.posterHeaders = posterHeaders
         self.year = year
     }
@@ -155,11 +155,27 @@ struct FavoriteDocument: Codable {
     public private(set) var persistenceError: String?
     private let defaults: UserDefaults
     private static let storageKey = "favorites"
+    /// Albums and playlists liked from their pages, newest first (#720). Kept apart from `items`: a new `FavoriteItem`
+    /// case would make an older build, or another device on one, fail to read the whole list.
+    public private(set) var musicCollections: [MusicCollection] = []
+    private static let collectionsKey = "favoriteMusicCollections"
+    /// Fuller copies of liked songs, by song ID: the cover and other catalogs' IDs found when one played (#3865). A song
+    /// liked from a list that gave it no cover kept none, and only its one catalog's channels, for good. Kept on this
+    /// device beside the list and not synced: a changed item takes a new sync stamp, and other devices then move it to
+    /// the top of Liked Songs.
+    private var widened: [String: MusicTrack] = [:]
+    private static let widenedKey = "favoriteMusicWidened"
     /// Called after the viewer changes the list (not after `adopt`), for iCloud sync.
     @PerceptionIgnored public var onChange: (@MainActor () -> Void)?
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        if let data = defaults.data(forKey: Self.collectionsKey), let saved = try? JSONDecoder().decode([MusicCollection].self, from: data) {
+            musicCollections = saved
+        }
+        if let data = defaults.data(forKey: Self.widenedKey), let saved = try? JSONDecoder().decode([String: MusicTrack].self, from: data) {
+            widened = saved
+        }
         var migrated = false
         if let data = defaults.data(forKey: Self.storageKey) {
             if let document = try? JSONDecoder().decode(FavoriteDocument.self, from: data), document.version == 2 {
@@ -213,6 +229,40 @@ struct FavoriteDocument: Codable {
         persist()
     }
 
+    /// Shows and episodes saved from a subscription whose address changed (#982), under the new address.
+    public func moveOrigin(from old: URL, to new: URL) {
+        var changed = false
+        func move(_ video: FavoriteVideo) -> FavoriteVideo {
+            guard video.origin.absoluteString == old.absoluteString else { return video }
+            changed = true
+            var video = video
+            video.origin = new
+            return video
+        }
+        let next = items.map { item -> FavoriteItem in
+            switch item {
+            case .video(let video): return .video(move(video))
+            case .episode(var episode): episode.video = move(episode.video); return .episode(episode)
+            default: return item
+            }
+        }
+        guard changed else { return }
+        var seen = Set<String>()
+        items = next.filter { seen.insert($0.key).inserted }
+        persist()
+        onChange?()
+    }
+
+    /// The lists a backup restored, in their order (#3049).
+    public func restore(_ items: [FavoriteItem], collections: [MusicCollection]) {
+        var seen = Set<String>(), seenCollections = Set<String>()
+        self.items = items.filter { seen.insert($0.key).inserted }
+        musicCollections = collections.filter { seenCollections.insert($0.id).inserted }
+        persist()
+        if let data = try? JSONEncoder().encode(musicCollections) { defaults.set(data, forKey: Self.collectionsKey) }
+        onChange?()
+    }
+
     public func items(_ kind: FavoriteKind) -> [FavoriteItem] { items.filter { $0.kind == kind } }
 
     /// The kinds that have favorites, in the Favorites page's section order: what its filter offers.
@@ -227,10 +277,55 @@ struct FavoriteDocument: Codable {
 
     /// The songs saved with Like, newest first, which Liked Songs plays as one list.
     public var musicTracks: [MusicTrack] {
+<<<<<<< HEAD
         items.compactMap { if case .music(let track) = $0 { track } else { nil } }
+=======
+        items.compactMap { if case .music(let track) = $0 { liked(track) } else { nil } }
+    }
+
+    /// A liked song with the cover and IDs found for it since it was liked (#3865); any other song as it is.
+    public func liked(_ track: MusicTrack) -> MusicTrack { widened[track.id] ?? track }
+
+    /// Keeps a fuller copy of a liked song: one that adds a cover or a catalog. True when it was kept.
+    @discardableResult public func widen(_ track: MusicTrack) -> Bool {
+        guard track.source == nil,
+              case .music(let saved)? = items.first(where: { $0.matches(.music(track)) }) else { return false }
+        let known = liked(saved)
+        guard known.artwork == nil && track.artwork != nil || !Set(track.ids.keys).isSubset(of: known.ids.keys) else { return false }
+        var fuller = known
+        fuller.artwork = known.artwork ?? track.artwork
+        fuller.ids.merge(track.ids) { old, _ in old }
+        fuller.duration = known.duration ?? track.duration
+        fuller.album = known.album ?? track.album
+        widened[track.id] = fuller
+        persistWidened()
+        return true
+    }
+
+    /// Forgets fuller copies of songs no longer liked.
+    private func pruneWidened() {
+        guard !widened.isEmpty else { return }
+        let liked = Set(items.compactMap { if case .music(let track) = $0 { track.id } else { nil } })
+        let kept = widened.filter { liked.contains($0.key) }
+        if kept.count != widened.count { widened = kept; persistWidened() }
+    }
+
+    private func persistWidened() {
+        if let data = try? JSONEncoder().encode(widened) { defaults.set(data, forKey: Self.widenedKey) }
+    }
+
+    public func contains(_ collection: MusicCollection) -> Bool { musicCollections.contains { $0.id == collection.id } }
+
+    /// Likes an album or playlist, to the top, or unlikes it.
+    public func toggle(_ collection: MusicCollection) {
+        if let index = musicCollections.firstIndex(where: { $0.id == collection.id }) { musicCollections.remove(at: index) }
+        else { musicCollections.insert(collection, at: 0) }
+        if let data = try? JSONEncoder().encode(musicCollections) { defaults.set(data, forKey: Self.collectionsKey) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     private func persist() {
+        pruneWidened()
         do {
             defaults.set(try JSONEncoder().encode(FavoriteDocument(version: 2, items: items)), forKey: Self.storageKey)
             persistenceError = nil

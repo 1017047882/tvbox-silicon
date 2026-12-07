@@ -1,7 +1,10 @@
 #ifndef TVMEDIA_H
 #define TVMEDIA_H
 
+#include <stddef.h>
 #include <stdint.h>
+// The module's umbrella header: the styled subtitle renderer (libass) is part of it.
+#include "TVSubtitles.h"
 
 /// Repackages a media file AVPlayer can't open (MKV, AVI, FLV, WMV, RMVB, ...) into fragmented MP4, one HLS
 /// segment at a time, with FFmpeg. Video and audio that Apple devices decode are copied as they are; only what
@@ -41,6 +44,8 @@ typedef struct {
     int colorTransfer, colorPrimaries;
     /// H.264 that x264 encoded with intra refresh: no keyframe a player can start at after the first.
     int intraRefresh;
+    /// The picture is interlaced: each frame two fields, a moment apart (broadcast 1080i).
+    int interlaced;
     /// Dolby Vision profile and level from the stream's configuration record, -1 when it has none.
     int doviProfile, doviLevel, doviCompatibility;
     int sampleRate, channels;
@@ -52,13 +57,17 @@ typedef struct {
     int isDefault, isForced;
     /// A text subtitle (not a picture-based one such as PGS).
     int isText;
+    /// The container's id for the stream: an MPEG transport stream's PID.
+    int id;
     /// The codec's configuration bytes (avcC, hvcC, ...), valid while the input is open.
     const uint8_t *extradata;
     int extradataSize;
 } TVMStream;
 
 enum { TVMModeCopy = 0, TVMModeAAC = 1, TVMModeH264 = 2, TVMModeHEVC = 3 };
-enum { TVMDolbyVisionDrop = 0, TVMDolbyVisionHVC1 = 1, TVMDolbyVisionDVH1 = 2 };
+/// Drop: the configuration is left out (the base layer plays as HDR10). P81: profile 7 is rewritten as 8.1 on an hvc1
+/// entry, its enhancement layer left out (`tvm_dovi_unit_p81`).
+enum { TVMDolbyVisionDrop = 0, TVMDolbyVisionHVC1 = 1, TVMDolbyVisionDVH1 = 2, TVMDolbyVisionP81 = 3 };
 
 typedef struct {
     /// The input stream this track comes from.
@@ -75,6 +84,8 @@ typedef struct {
     int toneMap;
     /// The size converted video is made at; 0 keeps the source's.
     int width, height;
+    /// Non-zero: interlaced frames of converted video are deinterlaced first (`deinterlace`).
+    int deinterlace;
 } TVMTrack;
 
 void tvm_set_log(TVMLogFunction log);
@@ -92,6 +103,38 @@ int64_t tvm_duration(const TVMInput *input);
 int64_t tvm_start_time(const TVMInput *input);
 int tvm_stream_count(const TVMInput *input);
 int tvm_stream(const TVMInput *input, int index, TVMStream *stream);
+/// A metadata tag of a stream, such as an attachment's "filename" or "mimetype", into `out`. Returns its length, -1
+/// when the stream has none.
+int tvm_stream_tag(const TVMInput *input, int index, const char *key, char *out, int size);
+
+// MARK: Bitmap subtitles (#576 M3)
+
+/// A decoder of a bitmap subtitle stream (Blu-ray PGS, DVD VobSub) of an input.
+typedef struct TVMBitmapDecoder TVMBitmapDecoder;
+/// One picture of a bitmap subtitle at (x, y) of its canvas: premultiplied BGRA, `width * 4` bytes a row.
+typedef struct {
+    int x, y, width, height;
+    uint8_t *pixels;
+} TVMBitmapRect;
+/// What one packet shows from `start` to `end` (microseconds of the file's clock; `end` -1 when the next one
+/// ends it), on a `canvasWidth` × `canvasHeight` frame (0 when the stream doesn't say). No rects clears the screen.
+typedef struct {
+    int64_t start, end;
+    int canvasWidth, canvasHeight;
+    int count;
+    TVMBitmapRect rects[8];
+} TVMBitmapSubtitle;
+
+/// Whether FFmpeg here decodes the bitmap subtitle codec FFmpeg names `codec`.
+int tvm_bitmap_available(const char *codec);
+/// A decoder for stream `index` of `input`; NULL when it isn't a bitmap subtitle FFmpeg here decodes.
+TVMBitmapDecoder *tvm_bitmap_open(const TVMInput *input, int index);
+/// Decodes one packet whose time is `time` (and length `duration`, or -1) in microseconds. Returns 1 when `out`
+/// holds a subtitle (free it with `tvm_bitmap_clear`), 0 when the packet showed nothing, negative on error.
+int tvm_bitmap_decode(TVMBitmapDecoder *decoder, const uint8_t *data, int size, int64_t time, int64_t duration,
+                      TVMBitmapSubtitle *out);
+void tvm_bitmap_clear(TVMBitmapSubtitle *subtitle);
+void tvm_bitmap_close(TVMBitmapDecoder *decoder);
 /// The stream's keyframes known from the file's index (Matroska Cues, AVI idx1, ...), ascending, in microseconds.
 /// Returns how many there are, which may be more than `capacity`.
 int tvm_keyframes(const TVMInput *input, int index, int64_t *times, int capacity);
@@ -107,6 +150,50 @@ int tvm_cursor_init(TVMCursor *cursor, int track, void *context, TVMWriteFunctio
 /// on reading from there, so playing through never seeks. Returns 0, or FFmpeg's negative error code.
 int tvm_cursor_segment(TVMCursor *cursor, int64_t start, int64_t end, const uint8_t *active, void *context,
                        TVMWriteFunction write, TVMCueFunction cue, char *error, int errorSize);
+
+// MARK: Dolby Vision 5 to SDR
+
+/// What `tvm_cursor_segment` returns when a Dolby Vision 5 picture couldn't be reshaped to SDR: it was decoded in
+/// software, or the GPU failed.
+#define TVM_ERROR_DOLBY_VISION (-0x35564f44)
+
+/// How a Dolby Vision 5 picture becomes BT.2020 PQ. Profile 5 codes its picture in Dolby's own IPT-PQ-c2, which each
+/// frame's metadata (the RPU) reshapes first; shown as YCbCr it is green and purple. Samples are their code divided by
+/// 2^bit depth. The steps are libplacebo's (src/shaders/colorspace.c, LGPL-2.1).
+typedef struct {
+    /// Per component: how many pieces its curve has (0 keeps the component as it is) and where they begin and end.
+    int pieces[3];
+    float pivots[3][9];
+    /// Per piece: 0 a polynomial (`poly`, x^0 to x^2), 1 a regression on all three components (`mmr`, of `order` 1-3).
+    int method[3][8], order[3][8];
+    float poly[3][8][3];
+    float mmrConstant[3][8];
+    float mmr[3][8][3][7];
+    /// The reshaped samples less `offset`, by `toLMS` (row by row): PQ-coded LMS. Linear LMS by `toRGB`: linear BT.2020.
+    float offset[3], toLMS[9], toRGB[9];
+} TVMReshaping;
+
+/// A pixel of a Dolby Vision 5 picture (Y, then the two chroma samples) as BT.2020 R'G'B', PQ-coded from 0 to 1: what
+/// `tvm_compose` makes on the GPU, on the CPU.
+void tvm_dovi_pixel(const TVMReshaping *mapping, const float ycc[3], float rgb[3]);
+/// The mapping of the first frame of stream `index` that carries Dolby Vision 5 metadata, decoded on the CPU from the
+/// start of the input. Returns 0, or a negative value when none does within its first packets.
+int tvm_dovi_first(TVMInput *input, int index, TVMReshaping *out);
+
+/// One access unit of a Dolby Vision 7 picture as profile 8.1, into `out`: the enhancement layer's NAL units (type 63)
+/// are left out and each RPU (type 62) is rewritten for the base layer alone. `lengthSize` is the size of each NAL
+/// unit's length field (an hvcC's), 0 for start codes (Annex B, which `out` then has too). Returns the size written, -1
+/// when the unit can't be read, -2 when `capacity` is too small.
+long tvm_dovi_unit_p81(const uint8_t *data, size_t size, int lengthSize, uint8_t *out, size_t capacity);
+
+/// Maps decoded Dolby Vision 5 pictures on the GPU (Metal); one per thread.
+typedef struct TVMComposer TVMComposer;
+TVMComposer *tvm_composer_create(void);
+void tvm_composer_free(TVMComposer *composer);
+/// Maps `source` (a CVPixelBufferRef: a decoded Dolby Vision 5 picture, 4:2:0 in two planes) into `target` (a
+/// CVPixelBufferRef in `x420`: 10-bit 4:2:0 YCbCr in limited range) as BT.2020 PQ, scaled to the target's size.
+/// Returns 0, or a negative value.
+int tvm_compose(TVMComposer *composer, const TVMReshaping *mapping, void *source, void *target);
 
 /// Opens a local file for reading, as `tvm_open` would with a reader over it.
 TVMInput *tvm_open_file(const char *path, char *error, int errorSize);

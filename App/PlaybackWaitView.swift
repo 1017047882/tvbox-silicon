@@ -14,6 +14,8 @@ struct PlaybackWait: Equatable {
     var caption: String?
     /// Points to the other lines, under the ⋯ button, drawn with that button's own symbol.
     var suggestsLines = false
+    /// The other lines are a live channel's, in the Channel List rather than under Episodes.
+    var linesInChannelList = false
     /// The small print, once the wait has run `detailsAfter`: the download's speed and size, and the player's last steps.
     var detail: String?
     var steps: [String] = []
@@ -28,24 +30,45 @@ struct PlaybackWait: Equatable {
     let starting: Bool
     var showsWords = true
     var appearAfter: TimeInterval = 0
+    /// When the wait began, if it began before this view (see `PlaybackWaitView.init`).
+    var since: Date? = nil
     let state: @MainActor (TimeInterval) -> PlaybackWait
+    /// Fades in, but goes at once: the start's wait leaves through its dots by itself (`PlaybackWaitLayer`).
+    static let transition = AnyTransition.asymmetric(insertion: .opacity, removal: .identity)
     var view: some View {
-        PlaybackWaitView(artwork: artwork, starting: starting, showsWords: showsWords, appearAfter: appearAfter, state: state).id(starting)
+        PlaybackWaitView(artwork: artwork, starting: starting, showsWords: showsWords, appearAfter: appearAfter, since: since, state: state).id(starting)
     }
 }
 
-/// While a video gets ready: its artwork where the picture will be, a slow band of morning light passing
-/// over it, and one line of words below. It sits in the player's content overlay, under AVKit's own
-/// controls, so a tap still reaches them, and nothing of it covers their rows.
+/// While a video gets ready: its artwork across the whole player, blurred, and one line of words over it. It sits in
+/// the player's content overlay, under AVKit's own controls, so a tap still reaches them, and nothing of it covers
+/// their rows.
 struct PlaybackWaitView: View {
     let artwork: PlaybackArtwork
     let starting: Bool
     var showsWords = true
     var appearAfter: TimeInterval = 0
     let state: @MainActor (TimeInterval) -> PlaybackWait
-    @State private var started = Date()
+    @State private var started: Date
     @State private var poster: CGImage?
-    @State private var drifting = false
+    /// Settings › Playback › Loading Animation, read once a wait begins.
+    @State private var pattern = DotPattern.current
+    /// Classic (`LoadingStyle`): the spinner and the light sweep from before the dots.
+    @State private var classic = LoadingStyle.isClassic
+
+    /// A view made again mid-wait (the Mac's player view is remade when its controls come) picks up where the last one
+    /// was: the wait's own start, and the cover already decoded, in its first frame. Starting over, the cover went and
+    /// faded back and the words hid again, as if the video had loaded and then gone back to waiting.
+    init(artwork: PlaybackArtwork, starting: Bool, showsWords: Bool = true, appearAfter: TimeInterval = 0, since: Date? = nil,
+         state: @escaping @MainActor (TimeInterval) -> PlaybackWait) {
+        self.artwork = artwork
+        self.starting = starting
+        self.showsWords = showsWords
+        self.appearAfter = appearAfter
+        self.state = state
+        _started = State(initialValue: since ?? Date())
+        _poster = State(initialValue: starting ? artwork.poster.flatMap { PosterPalette.cachedImage($0, headers: artwork.headers) } : nil)
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -56,9 +79,8 @@ struct PlaybackWaitView: View {
             let layout = Self.layout(size: proxy.size, picture: picture)
             ZStack {
                 if starting {
-                    ambient
                     // Behind an error only the colours stay, so the message has the stage to itself.
-                    if showsWords { artwork(picture: picture, card: layout.card) }
+                    if showsWords { artwork(in: proxy.size, picture: picture) } else { ambient }
                 }
                 if showsWords { words(in: proxy.size, layout: layout) }
             }
@@ -70,11 +92,10 @@ struct PlaybackWaitView: View {
         .allowsHitTesting(false)
         .environment(\.colorScheme, .dark)
         .task(id: artwork.poster) {
-            guard starting, let url = artwork.poster else { return }
+            guard starting, poster == nil, let url = artwork.poster else { return }
             let image = await PosterPalette.image(url, headers: artwork.headers)
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.6)) { poster = image }
-            drifting = true
         }
 
         }
@@ -102,6 +123,7 @@ struct PlaybackWaitView: View {
         .clipped()
     }
 
+<<<<<<< HEAD
     @ViewBuilder private func artwork(picture: CGRect, card area: CGRect) -> some View {
         if let poster, CGFloat(poster.width) >= CGFloat(poster.height) * 1.3 {
             // A wide still fills the picture and drifts, slowly, like an opening title.
@@ -140,14 +162,37 @@ struct PlaybackWaitView: View {
                 }
                 .shadow(color: .black.opacity(0.5), radius: height * 0.09, y: height * 0.035)
                 .position(x: area.midX, y: area.midY)
+=======
+    /// The artwork filling the whole player, blurred, whatever its shape, or plain black when
+    /// there is none (Classic: a dark band where the picture will be); either way the chosen pattern's dots breathe across the whole player (`BreathingField`).
+    private func artwork(in size: CGSize, picture: CGRect) -> some View {
+        ZStack {
+            if let poster {
+                Color.black.overlay {
+                    Image(decorative: poster, scale: 1).resizable().scaledToFill()
+                        .blur(radius: max(16, min(size.width, size.height) * 0.04), opaque: true)
+                        .overlay(Color.black.opacity(0.3))
+                }
+                .frame(width: size.width, height: size.height).clipped()
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 .transition(.opacity)
-        } else {
-            ZStack {
-                LinearGradient(colors: [Color(white: 0.15), Color(white: 0.06)], startPoint: .top, endPoint: .bottom)
-                if !reduceMotion { LightSweep() }
+            } else {
+                Color.black
+                // Classic marks where the picture will be with a lighter band; the dots fill the player on plain black.
+                if classic {
+                    LinearGradient(colors: [Color(white: 0.15), Color(white: 0.06)], startPoint: .top, endPoint: .bottom)
+                        .overlay { if !reduceMotion { LightSweep() } }
+                        .frame(width: picture.width, height: picture.height).clipped()
+                        .position(x: picture.midX, y: picture.midY)
+                }
             }
-            .frame(width: picture.width, height: picture.height).clipped()
-            .position(x: picture.midX, y: picture.midY)
+            if !classic {
+                // Over the whole player, not just where the picture will be: in portrait that left a band of dots
+                // across the middle of a blurred screen.
+                BreathingField(pattern: pattern)
+                    .frame(width: size.width, height: size.height)
+                    .position(x: size.width / 2, y: size.height / 2)
+            }
         }
     }
 
@@ -166,8 +211,8 @@ struct PlaybackWaitView: View {
 
     @MainActor private static func layout(size: CGSize, picture: CGRect) -> WaitLayout {
         #if os(iOS)
-        // AVKit puts its play button over the middle of the picture: the card is centred on it, in both orientations.
-        let axis = controlsAxis(width: size.width), centre = picture.midY
+        // The player draws its own play/pause button dead centre of the picture; centre the words on that axis.
+        let axis = size.width / 2, centre = picture.midY
         if size.height > size.width * 1.2 {
             // Upright: clear of the title bar above, with the words hanging under the card, clear of the scrubber.
             let half = max(40, min(size.height * 0.19, centre - 176, size.height - 230 - centre))
@@ -181,38 +226,16 @@ struct PlaybackWaitView: View {
         let card = CGRect(x: axis - picture.width * 0.3, y: centre - half, width: picture.width * 0.6, height: half * 2)
         return WaitLayout(card: card, axis: axis, wordsBottom: wordsBottom, inlineCaption: true)
         #elseif os(macOS)
-        // AVPlayerView's floating controls take the lower part of the window (about 120–205 pt up in a 700 pt one):
-        // the card and the words stay above them, the words hanging just under the card.
-        let wordsLimit = min(size.height * 0.68, size.height - 215)
-        var card = picture.insetBy(dx: 0, dy: picture.height * 0.08)
-        card.size.height = max(1, min(card.height, wordsLimit - wordsHeight - 18 - card.minY))
-        return WaitLayout(card: card, axis: size.width / 2, wordsTop: card.maxY + 18)
+        // Play/pause and ±10 (68 pt high) sit in the middle whenever the controls are up, and they come up with any
+        // mouse move, while the video first loads too: the words always hang under them, so they never overlap and
+        // don't jump when the controls come and go.
+        return WaitLayout(card: picture, axis: size.width / 2, wordsTop: size.height / 2 + 34 + 22)
         #else
-        // No button sits over the card here: it takes the picture's height above the words.
-        var card = picture.insetBy(dx: 0, dy: picture.height * 0.08)
-        card.size.height = max(1, min(card.height, size.height - bottomGap - wordsHeight - 20 - card.minY))
-        return WaitLayout(card: card, axis: size.width / 2, wordsBottom: bottomGap)
+        // The words stay low, above the transport bar. AVKit's own wheel in the middle is hidden while they or the dots
+        // show (`TitleSafePlayerController.hidesLoadingIndicator`).
+        return WaitLayout(card: picture, axis: size.width / 2, wordsBottom: bottomGap)
         #endif
     }
-
-    #if os(iOS)
-    /// Where AVKit centres its play button. On an iPhone held sideways it lays its controls out from the camera side's
-    /// safe inset to 8 pt from the other edge (measured on iOS 26.5), so the button sits off the screen's middle.
-    /// The player's overlay gets no safe area of its own, so this reads the window's.
-    @MainActor private static func controlsAxis(width: CGFloat) -> CGFloat {
-        guard UIDevice.current.userInterfaceIdiom == .phone,
-              let scene = UIApplication.shared.appWindowScene, scene.activationState == .foregroundActive,
-              let window = scene.keyWindow ?? scene.windows.first,
-              // A phone held sideways. iPhone Duo's inner display is regular both ways and keeps the camera elsewhere.
-              window.traitCollection.verticalSizeClass == .compact else { return width / 2 }
-        let insets = window.safeAreaInsets
-        switch scene.interfaceOrientation {
-        case .landscapeRight: return (insets.left + width - 8) / 2 // camera on the left
-        case .landscapeLeft: return (8 + width - insets.right) / 2 // camera on the right
-        default: return width / 2
-        }
-    }
-    #endif
 
     private func words(in size: CGSize, layout: WaitLayout) -> some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { timeline in
@@ -221,7 +244,12 @@ struct PlaybackWaitView: View {
             let stack = VStack(spacing: 10) {
                 if let wait {
                     HStack(spacing: 10) {
+<<<<<<< HEAD
                         ProgressView().appControlSize(.small).tint(.white)
+=======
+                        if classic { ProgressView().appControlSize(.small).tint(.white) }
+                        else { BreathingDots(size: Self.markSize, color: .white) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                         // A new message replaces the old with a soft blur rather than two lines crossing.
                         line(wait, inline: layout.inlineCaption).lineLimit(1)
                             .id("\(wait.message)|\(wait.caption ?? "")|\(wait.suggestsLines)").tvBlurReplaceTransition()
@@ -229,7 +257,7 @@ struct PlaybackWaitView: View {
                     .font(Self.pillFont)
                     .foregroundStyle(.white)
                     .padding(.horizontal, Self.pillPadding * 1.6).padding(.vertical, Self.pillPadding)
-                    .glassSurface(.regular, in: Capsule())
+                    .playerSurface(.regular, in: Capsule(), backed: true)
                     if !layout.inlineCaption, let caption = caption(wait) {
                         caption.font(Self.captionFont).foregroundStyle(.white.opacity(0.66))
                             .multilineTextAlignment(.center).lineLimit(2)
@@ -268,8 +296,14 @@ struct PlaybackWaitView: View {
         #if os(tvOS)
         return Text(L10n.text("Another line may be faster:")) + Text(" ") + Text(Image(systemName: "ellipsis.circle")) + Text(" › " + L10n.text("Episodes"))
         #else
+<<<<<<< HEAD
         // The player's Episodes button (#524).
         return Text(L10n.text("Another line may be faster:")) + Text(" ") + Text(Image(systemName: PlayerEpisodesSheet.symbol)) + Text(" " + L10n.text("Episodes"))
+=======
+        // The player's Episodes button (#524), or for a live channel's lines its Channel List button.
+        let (symbol, button) = wait.linesInChannelList ? (PlayerChannelsSheet.symbol, L10n.text("Channel List")) : (PlayerEpisodesSheet.symbol, L10n.text("Episodes"))
+        return Text(L10n.text("Another line may be faster:")) + Text(" ") + Text(Image(systemName: symbol)) + Text(" " + button)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         #endif
     }
 
@@ -277,26 +311,27 @@ struct PlaybackWaitView: View {
     private static let pillFont = Font.callout.weight(.medium)
     private static let captionFont = Font.caption
     private static let pillPadding: CGFloat = 16
+    private static let markSize: CGFloat = 30
     private static let captionWidth: CGFloat = 900
-    /// Clears the transport bar, which tvOS shows by itself while a video loads (its scrubber sits about 175 pt up).
-    private static let bottomGap: CGFloat = 250
-    private static let wordsHeight: CGFloat = 175
+    /// Clears the transport bar, which tvOS shows by itself while a video loads: its scrubber sits about 175 pt up, and
+    /// the row of round buttons over it reaches about 280 pt up, so the words and their small print end above that.
+    private static let bottomGap: CGFloat = 320
     #elseif os(macOS)
     private static let pillFont = Font.callout.weight(.medium)
     private static let captionFont = Font.footnote
     private static let pillPadding: CGFloat = 10
+    private static let markSize: CGFloat = 16
     private static let captionWidth: CGFloat = 520
-    private static let bottomGap: CGFloat = 96
-    private static let wordsHeight: CGFloat = 115
     #else
     private static let pillFont = Font.subheadline.weight(.medium)
     private static let captionFont = Font.footnote
     private static let pillPadding: CGFloat = 11
+    private static let markSize: CGFloat = 18
     private static let captionWidth: CGFloat = 520
     #endif
 }
 
-/// A wait's small print, under its words or spinner: how the download goes, then the last steps, the newest brightest.
+/// A wait's small print, under its words or loading mark: how the download goes, then the last steps, the newest brightest.
 struct WaitDetails: View {
     var detail: String?
     var steps: [String] = []
@@ -319,7 +354,8 @@ struct WaitDetails: View {
     }
 }
 
-/// A soft band of warm light that crosses the artwork every few seconds, as if the picture were developing.
+/// Classic's wait (`LoadingStyle`): a soft band of warm light that crosses the artwork every few seconds, as if the
+/// picture were developing.
 private struct LightSweep: View {
     private static let light = Color(red: 1, green: 0.93, blue: 0.83)
     var body: some View {

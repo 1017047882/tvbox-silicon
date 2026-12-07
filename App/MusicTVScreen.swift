@@ -13,19 +13,28 @@ struct MusicPlayerScreen: View {
     @Environment(\.dismiss) private var dismiss
     /// Lyrics show by themselves when the song has them; the transport bar turns them off.
     @State private var showsLyrics = true
+    /// The song's music video, once found: the transport bar offers it, for singing along (#3715).
+    @State private var video: MusicVideo?
+    @StoredSetting(MusicPlayerSkin.key) private var skin = MusicPlayerSkin.standard
 
     var body: some View {
         WithPerceptionTracking {
         let music = store.music
         // Read here so the transport bar is rebuilt whenever what it lists changes.
         let revision = [String(music.queue?.index ?? -1), String(music.queue?.tracks.count ?? 0), String(music.attempts.count),
-                        music.selection?.candidate.id ?? "", String(music.lyrics != nil), String(music.lyricsOffset), String(showsLyrics)]
+                        music.selection?.candidate.id ?? "", String(music.lyrics != nil), String(music.lyricsOffset), String(showsLyrics),
+                        video?.url.absoluteString ?? "", skin.rawValue]
             .joined(separator: "|")
-        MusicNativePlayer(store: store, showsLyrics: $showsLyrics, revision: revision)
+        MusicNativePlayer(store: store, showsLyrics: $showsLyrics, video: video, revision: revision)
             .ignoresSafeArea()
+<<<<<<< HEAD
             .tvOnChange(of: music.track == nil) { _, gone in if gone { dismiss() } }
 
         }
+=======
+            .onChange(of: music.track == nil) { _, gone in if gone { dismiss() } }
+            .musicVideoLookup(music.track, into: $video)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 }
 
@@ -45,6 +54,7 @@ private final class MusicPlayerController: AVPlayerViewController {
 private struct MusicNativePlayer: UIViewControllerRepresentable {
     let store: Store
     @Binding var showsLyrics: Bool
+    let video: MusicVideo?
     let revision: String
     final class Coordinator { var host: UIHostingController<AnyView>? }
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -75,11 +85,28 @@ private struct MusicNativePlayer: UIViewControllerRepresentable {
         context.coordinator.host?.rootView = overlay
         var items: [UIMenuElement] = []
         if let queue = music.queue, queue.tracks.count > 1 {
-            let previous = queue.hasPrevious ? queue.tracks[queue.index - 1].title : nil
-            let next = queue.hasNext ? queue.tracks[queue.index + 1].title : nil
+            // With the whole queue repeating, the last song is followed by the first, and the first goes back to the last.
+            let previous = queue.previousIndex(repeat: music.activeRepeat).map { queue.tracks[$0].title }
+            let next = queue.nextIndex(repeat: music.activeRepeat).map { queue.tracks[$0].title }
             items.append(UIAction(title: L10n.text("Previous"), subtitle: previous, image: UIImage(systemName: "backward.end.fill")) { _ in music.previous() })
             items.append(UIAction(title: L10n.text("Next"), subtitle: next, image: UIImage(systemName: "forward.end.fill"),
                                   attributes: next == nil ? [.disabled] : []) { _ in music.next() })
+        }
+        // Repeat is for songs; an audiobook's chapters go on to the next (#3907).
+        if let queue = music.queue, !queue.tracks.isEmpty, music.offersRepeat {
+            let repeats = MusicRepeatMode.allCases.map { mode in
+                UIAction(title: mode.label, state: music.repeatMode == mode ? .on : .off) { _ in music.setRepeat(mode) } as UIMenuElement
+            }
+            items.append(UIMenu(title: music.repeatMode.label, image: UIImage(systemName: music.repeatMode.symbol), children: repeats))
+            if queue.tracks.count > 1 {
+                items.append(UIAction(title: L10n.text("Shuffle"), image: UIImage(systemName: "shuffle"), state: music.shuffled ? .on : .off) { _ in music.toggleShuffle() })
+            }
+        }
+        if let video, let track = music.track {
+            let store = store
+            items.append(UIAction(title: L10n.text("Play Music Video"), subtitle: video.quality, image: UIImage(systemName: "music.note.tv")) { _ in
+                store.playMusicVideo(video, for: track)
+            })
         }
         if let lyrics = music.lyrics, !lyrics.lines.isEmpty {
             let binding = $showsLyrics
@@ -112,6 +139,19 @@ private struct MusicNativePlayer: UIViewControllerRepresentable {
             let state = music.lyricsOffset == 0 ? L10n.text("Lyrics in sync") : String(format: "%+.1f s", music.lyricsOffset)
             items.append(UIMenu(title: state, image: UIImage(systemName: "timer"), children: timing))
         }
+        // A book's intro and outro, for all its chapters (#1486); never a song's.
+        if music.canSkip {
+            items.append(SkipTimesMenu.make(music.skipSettings, set: { music.applySkipSettings($0) }, mark: { music.markSkip(intro: $0) }))
+        }
+        // How this screen looks; also in Music Settings.
+        let skin = MusicPlayerSkin.shown(MusicPlayerSkin(rawValue: UserDefaults.standard.string(forKey: MusicPlayerSkin.key) ?? "") ?? .standard)
+        let styles = MusicPlayerSkin.offered.map { style in
+            UIAction(title: style.name, state: style == skin ? .on : .off) { _ in
+                UserDefaults.standard.set(style.rawValue, forKey: MusicPlayerSkin.key)
+            } as UIMenuElement
+        }
+        items.append(UIMenu(title: L10n.text("Player Style"), image: UIImage(systemName: "paintpalette"), children: styles))
+        items.append(SleepTimer.shared.uiMenu(item: music.sleepItem))
         controller.transportBarCustomMenuItems = items
     }
 
@@ -124,12 +164,34 @@ private struct MusicNativePlayer: UIViewControllerRepresentable {
 /// the cover with the song, or beside its lyrics.
 private struct MusicTVContent: View {
     @Environment(Store.self) private var store
+    @StoredSetting(MusicPlayerSkin.key) private var skin = MusicPlayerSkin.standard
     let showsLyrics: Bool
 
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
+=======
+        // The style picked in Music Settings › Player Style, or the transport bar.
+        let showing = MusicSkinAccess.shared.showing
+        Group {
+            switch showing {
+            case .glass: MusicGlassTV(showsLyrics: showsLyrics)
+            case .studio: MusicStudioTV(showsLyrics: showsLyrics)
+            case .turntable: MusicTurntableTV(showsLyrics: showsLyrics)
+            case .standard: standard
+            }
+        }
+        .id(showing)
+        .transition(.opacity)
+        .animation(.smooth(duration: 0.35), value: showing)
+        .onChange(of: skin) { _, skin in MusicSkinAccess.shared.chose(skin) }
+        .modifier(MusicSkinRefusalToast())
+    }
+
+    private var standard: some View {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         let music = store.music
-        ZStack {
+        return ZStack {
             MusicTVBackdrop(artwork: music.track?.artwork)
             VStack(spacing: 0) {
                 Text(music.queue?.source ?? music.track?.album ?? L10n.text("Music"))
@@ -167,9 +229,7 @@ private struct MusicTVSong: View {
     var body: some View {
         WithPerceptionTracking {
         VStack(alignment: alignment, spacing: 0) {
-            PosterImage(url: music.track?.artwork, symbol: "music.note")
-                .frame(width: art, height: art)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            MusicLargeArtwork(url: music.track?.artwork, lookup: .song(music.track), size: art, cornerRadius: 16)
                 .shadow(color: .black.opacity(0.35), radius: 36, y: 20)
                 .scaleEffect(music.phase == .paused ? 0.92 : 1)
                 .animation(.tvSpring(duration: 0.5), value: music.phase == .paused)

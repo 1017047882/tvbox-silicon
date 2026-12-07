@@ -15,7 +15,7 @@ struct WatchNowTVPage: View {
     /// The newest titles not finished yet, for the hero.
     private var upNext: [PlaybackHistoryEntry] {
         guard sections.contains(.upNext) else { return [] }
-        return Array(store.playbackHistory.entries.filter { !$0.completed }.prefix(5))
+        return Array(store.visibleHistory.filter { !$0.completed }.prefix(5))
     }
 
     var body: some View {
@@ -30,8 +30,11 @@ struct WatchNowTVPage: View {
                     WithPerceptionTracking {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 30) {
+<<<<<<< HEAD
                             WithPerceptionTracking {
 
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                             if !entries.isEmpty {
                                 WatchNowTVHero(entries: entries, state: hero).frame(width: proxy.size.width, height: heroHeight)
                             }
@@ -43,6 +46,7 @@ struct WatchNowTVPage: View {
                         // pill, as on Discover.
                         .padding(.top, entries.isEmpty ? 150 : 0)
                         .padding(.bottom, 60)
+<<<<<<< HEAD
                         .background {
                             WithPerceptionTracking {
                             GeometryReader { geometry in
@@ -59,6 +63,19 @@ struct WatchNowTVPage: View {
                     .modifier(DiscoverScrollObserver(offset: Binding(get: { hero.scrollY }, set: { hero.scrollY = $0 })))
                     .tvScrollIndicators(.hidden)
                     .tvScrollClipDisabled()
+=======
+                        // As Discover (#3412): the geometry reader only on tvOS 17, where there is no onScrollGeometryChange.
+                        .modifier(DiscoverScrollReader(space: "watchNowScroll"))
+                    }
+                    .coordinateSpace(name: "watchNowScroll")
+                    // Stops at the hero's foot, where the backdrop has faded out, as on Discover.
+                    .modifier(DiscoverScrollObserver { value in
+                        let y = min(value, heroHeight)
+                        if hero.scrollY != y { hero.scrollY = y }
+                    })
+                    .scrollIndicators(.hidden)
+                    .scrollClipDisabled()
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                     #if DEBUG
                     // `-qaScroll <row>` (continue, recommendations, favorites, live) scrolls there, for screenshots.
                     .task { if let target = QALaunch.scrollTarget { try? await Task.sleep(for: .seconds(8)); reader.scrollTo(target, anchor: .top) } }
@@ -79,13 +96,32 @@ struct WatchNowTVPage: View {
     }
 
     @ViewBuilder private var rows: some View {
-        if sections.contains(.continueWatching), !store.playbackHistory.entries.isEmpty {
-            WatchNowTVRail(title: L10n.text("Continue Watching"), seeAll: WatchNowTVSeeAll(height: WatchNowTVCover.height) { store.section = .history }) {
-                ForEach(store.playbackHistory.entries.prefix(12)) { HistoryCard(entry: $0) }
+        // In the viewer's order, with the sources they added (#3808).
+        ForEach(store.watchNowRows(config, shown: sections)) { row in
+            switch row {
+            case .section(let section): sectionRow(section)
+            case .source(let site): WatchNowTVSourceRail(site: site, config: config)
             }
-            .id("continue")
         }
-        if sections.contains(.pinnedSources) {
+        WatchNowEditButton().focusSection()
+    }
+
+    @ViewBuilder private func sectionRow(_ section: HomeSection) -> some View {
+        switch section {
+        case .upNext: EmptyView()
+        case .continueWatching:
+            // The hero already shows the newest unfinished titles; leave them out of the rail below it (#2618).
+            let heroIDs = Set(upNext.map(\.id))
+            let history = store.continueWatching.filter { !heroIDs.contains($0.id) }
+            if !history.isEmpty {
+                WatchNowTVRail(title: L10n.text("Continue Watching"), seeAll: WatchNowTVSeeAll(height: HistoryMetrics.landscapeCard / HistoryMetrics.landscapeShape) { store.section = .history }) {
+                    ForEach(history.prefix(12)) {
+                        HistoryCard(entry: $0, posterAspectRatio: HistoryMetrics.landscapeShape, cardWidth: HistoryMetrics.landscapeCard)
+                    }
+                }
+                .id("continue")
+            }
+        case .pinnedSources:
             let pinned = store.orderedSites(config).filter { store.pinnedSources.contains($0, origin: config.origin) }
             if !pinned.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
@@ -112,23 +148,25 @@ struct WatchNowTVPage: View {
                 }
                 .accessibilityIdentifier("home.pinnedSources")
             }
-        }
-        if sections.contains(.recommendations) { RecommendationsView(config: config, rails: true).id("recommendations") }
-        if sections.contains(.favorites), !store.favorites.items.isEmpty {
-            WatchNowTVRail(title: L10n.text("Favorites"), seeAll: WatchNowTVSeeAll(height: WatchNowTVCover.height) { store.section = .favorites }) {
-                ForEach(Array(store.favorites.items.prefix(20))) { WatchNowTVFavorite(item: $0) }
+        case .recommendations: RecommendationsView(config: config, rails: true).id("recommendations")
+        case .favorites:
+            if !store.visibleFavorites.isEmpty {
+                WatchNowTVRail(title: L10n.text("Favorites"), seeAll: WatchNowTVSeeAll(height: WatchNowTVCover.height) { store.section = .favorites }) {
+                    ForEach(Array(store.visibleFavorites.prefix(20))) { WatchNowTVFavorite(item: $0) }
+                }
+                .id("favorites")
             }
-            .id("favorites")
-        }
-        if sections.contains(.liveTV), !config.lives.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                WatchNowTVHeading(title: L10n.text("Live TV"))
-                // Every platform, then one row of playlists.
-                LiveSourceGrid(sources: config.lives.filter(\.isBuiltIn) + config.lives.filter { !$0.isBuiltIn }.prefix(3), titled: false)
-                    .padding(.horizontal, DiscoverLayout.gutter).padding(.vertical, 24)
-                    .focusSection()
+        case .liveTV:
+            if !store.liveSources.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    WatchNowTVHeading(title: L10n.text("Live TV"))
+                    // Every platform, then one row of playlists.
+                    LiveSourceGrid(sources: store.liveSources.filter(\.isBuiltIn) + store.liveSources.filter { !$0.isBuiltIn }.prefix(3), titled: false)
+                        .padding(.horizontal, DiscoverLayout.gutter).padding(.vertical, 24)
+                        .focusSection()
+                }
+                .id("live")
             }
-            .id("live")
         }
     }
 }
@@ -140,8 +178,13 @@ private struct WatchNowTVBackdrop: View {
     let height: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
         DiscoverBackdrop(paint: state.paint, width: width, heroHeight: height, scrollY: state.scrollY, trailer: nil, playsTrailer: false)
+=======
+        DiscoverBackdrop(paint: state.paint, width: width, heroHeight: height, scrollY: state.scrollY, trailer: nil, playsTrailer: false,
+                         heroCover: true, coverFailed: state.coverFailed)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             .id(state.selected)
             .transition(.opacity)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: state.selected)
@@ -220,13 +263,16 @@ private struct WatchNowTVHero: View {
         .multilineTextAlignment(.leading)
         .padding(.horizontal, DiscoverLayout.gutter).padding(.bottom, 40)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+<<<<<<< HEAD
         .background(alignment: .trailing) {
             WithPerceptionTracking {
+=======
+        .background {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             // No TMDB backdrop: the page is tinted by the title's own cover, blurred, so show that cover itself too.
             if state.paints[entry.id] != nil, details?.backdrop == nil, let poster = entry.context.poster {
-                WatchNowTVHeroCover(url: poster, headers: entry.context.posterHeaders ?? [:])
+                WatchNowTVHeroArt(url: poster, headers: entry.context.posterHeaders ?? [:])
                     .id(entry.id).transition(.opacity)
-                    .padding(.trailing, DiscoverLayout.gutter)
             }
 
             }
@@ -284,7 +330,39 @@ private struct WatchNowTVHero: View {
     }
 }
 
-/// A title's own cover, whole and sharp, on the right of the hero: portrait or landscape, it keeps its shape.
+/// A title's own cover in the hero when TMDB has no backdrop. A landscape one (Bilibili's, a drive's still) fills the
+/// hero as a backdrop does, dark toward the text and fading into the page; a portrait one stands whole on the right,
+/// where filling the hero would crop most of it away.
+private struct WatchNowTVHeroArt: View {
+    let url: URL
+    let headers: [String: String]
+    @State private var image: CGImage?
+    var body: some View {
+        // A clear base, so the loading task runs before there is anything to show.
+        ZStack {
+            Color.clear
+            if let image, image.width * 10 >= image.height * 13 {
+                // From the top: covers put their titles there, and the foot fades into the page anyway.
+                Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fill)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).clipped()
+                    .overlay {
+                        LinearGradient(stops: [.init(color: .black.opacity(0.75), location: 0), .init(color: .black.opacity(0.3), location: 0.45),
+                                               .init(color: .clear, location: 0.7)], startPoint: .leading, endPoint: .trailing)
+                    }
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.55), .init(color: .clear, location: 1)],
+                                         startPoint: .top, endPoint: .bottom))
+            } else if image != nil {
+                WatchNowTVHeroCover(url: url, headers: headers).padding(.trailing, DiscoverLayout.gutter)
+            }
+        }
+        .animation(.easeOut(duration: 0.3), value: image == nil)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+        .task(id: url) { image = await TMDBArtwork.load(url, maxPixels: 2400, headers: headers) }
+    }
+}
+
+/// A title's own cover, whole and sharp, on the right of the hero: a portrait one keeps its shape.
 private struct WatchNowTVHeroCover: View {
     let url: URL
     let headers: [String: String]
@@ -363,8 +441,11 @@ struct WatchNowTVRail<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             WatchNowTVHeading(title: title, gutter: gutter)
             WatchNowTVRow(seeAll: seeAll, gutter: gutter, content: content)
+<<<<<<< HEAD
         }
 
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
     }
 }
@@ -402,26 +483,49 @@ struct WatchNowTVRow<Content: View>: View {
 }
 
 /// A title as Discover shows one on the TV: the cover, lifted by the system under focus, over centred captions.
+/// Landscape for videos whose covers are 16:9 (Bilibili's), at Discover's landscape width.
 struct WatchNowTVCover: View {
     static let width = DiscoverLayout.posterWidth
     static let height = DiscoverLayout.posterWidth * 1.5
+    static let landscapeWidth = DiscoverLayout.landscapeWidth
+    static let landscapeHeight = DiscoverLayout.landscapeWidth * 9 / 16
     let title: String
     let detail: String
     let poster: URL?
     var headers: [String: String] = [:]
+    var landscape = false
+    /// A word on the cover's corner (LIVE), painted into it so it lifts with the picture.
+    var badge: (text: String, color: Color)? = nil
+    /// Square, at the poster's width: an album's or a playlist's cover.
+    var square = false
+    /// Shown until the cover loads, and when there is none.
+    var symbol = "film"
+    private var width: CGFloat { landscape ? Self.landscapeWidth : Self.width }
+    private var height: CGFloat { landscape ? Self.landscapeHeight : square ? Self.width : Self.height }
     var body: some View {
         WithPerceptionTracking {
         VStack(spacing: 5) {
-            PosterImage(url: poster, headers: headers).frame(width: Self.width, height: Self.height)
+            PosterImage(url: poster, headers: headers, symbol: symbol).frame(width: width, height: height)
+                .coverOverlay(alignment: .topLeading) {
+                    if let badge {
+                        Text(badge.text).font(.system(size: 20, weight: .bold)).foregroundStyle(.white)
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(badge.color, in: Capsule()).padding(12)
+                    }
+                }
             VStack(spacing: 0) {
                 Text(title).font(.system(size: 26))
                 Text(detail.isEmpty ? " " : detail).font(.system(size: 22, weight: .medium)).foregroundStyle(.white.opacity(0.5))
             }
-            .lineLimit(1).cardCaption()
+            .lineLimit(1).cardCaption(drop: square ? 0.09 : 0.06)
         }
+<<<<<<< HEAD
         .frame(width: Self.width)
 
         }
+=======
+        .frame(width: width)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 }
 
@@ -518,10 +622,11 @@ private struct WatchNowTVFavorite: View {
                 }
             }
         case .live(let channel):
-            plate(title: channel.name, detail: channel.displayGroup, action: { store.playing = channel }) {
+            plate(title: channel.name, detail: channel.displayGroup, action: { store.watchFavorite(channel) }) {
                 ChannelLogo(channel: channel).frame(width: 140, height: 140)
             }
-        case .music(let track):
+        case .music(let saved):
+            let track = store.favorites.liked(saved)
             plate(title: track.title, detail: track.artistLine, action: { store.music.play(track) }) {
                 MusicArtwork(url: track.artwork, size: 170)
             }
@@ -591,7 +696,7 @@ struct WatchNowTVCategoryRail: View {
                         ForEach(row.videos.prefix(20)) { video in
                             WithPerceptionTracking {
                             let cover = WatchNowTVCover(title: video.name, detail: video.remarks, poster: video.poster, headers: video.posterHeaders)
-                            if isIndex {
+                            if isIndex && video.namesTitle {
                                 Button { store.searchVideos(video.name) } label: { cover }.cardButton()
                             } else {
                                 RouteLink { CatalogDestination(video: video, client: client) } label: { cover }.cardButton()
@@ -628,6 +733,9 @@ struct WatchNowTVCategoryRail: View {
     var paints: [String: DiscoverPaint] = [:]
     var details: [String: TMDBMatch.Details] = [:]
     var paint: DiscoverPaint? { selected.flatMap { paints[$0] } }
+    /// Titles whose cover could not be loaded.
+    var failed: Set<String> = []
+    var coverFailed: Bool { paint == nil && selected.map(failed.contains) == true }
 
     /// Artwork for each title, two at a time, the shown one first: on Apple TV the TMDB backdrop this device already has
     /// for it (from its page), else its own poster, blurred; on iPhone the TMDB cover, else its own. Never a new TMDB lookup.
@@ -646,11 +754,12 @@ struct WatchNowTVCategoryRail: View {
                         await DiscoverPainter.shared.paint(poster, headers: entry.context.posterHeaders ?? [:], soft: true)
                     } else { nil }
                     #else
-                    // The phone's hero is portrait: a cover fills it, sharp at the top, as Discover's.
+                    // The phone's hero is portrait: a cover fills it, sharp at the top, as Discover's. A source's own
+                    // landscape thumbnail is far shorter there than a poster: only its lowest third blurs and fades.
                     let paint: DiscoverPaint? = if let poster = details?.heroPoster ?? details?.poster {
                         await DiscoverPainter.shared.paint(poster)
                     } else if let poster = entry.context.poster {
-                        await DiscoverPainter.shared.paint(poster, headers: entry.context.posterHeaders ?? [:])
+                        await DiscoverPainter.shared.paint(poster, headers: entry.context.posterHeaders ?? [:], shortFootWhenWide: Self.portraitHero)
                     } else { nil }
                     #endif
                     return (entry.id, details, paint)
@@ -660,11 +769,17 @@ struct WatchNowTVCategoryRail: View {
             for await (id, details, paint) in group {
                 guard !Task.isCancelled else { group.cancelAll(); break }
                 if let details { self.details[id] = details }
-                if let paint { paints[id] = paint }
+                if let paint { paints[id] = paint } else { failed.insert(id) }
                 if let entry = remaining.next() { enqueue(entry) }
             }
         }
     }
+
+    #if os(iOS)
+    private nonisolated static let portraitHero = true
+    #else
+    private nonisolated static let portraitHero = false
+    #endif
 
     /// The details the title's page found: the work the viewer chose for it, else a match kept on this device.
     nonisolated static func knownDetails(_ context: PlaybackHistoryContext) async -> TMDBMatch.Details? {
@@ -695,7 +810,9 @@ struct WatchNowTVCategoryRail: View {
         Task {
             defer { loading.remove(key) }
             do {
-                let page = try await client.list(category: category, query: "", page: 1)
+                // Rows of one plugin source start together (Discover starts four at once), and its queue turns
+                // away calls past the few it holds: wait and ask again, or the row would be gone for ten minutes.
+                let page = try await PluginQueue.retrying { try await client.list(category: category, query: "", page: 1) }
                 var seen = Set<String>()
                 let videos = page.videos.filter { seen.insert($0.id).inserted }
                 if rows[key]?.videos != videos { rows[key] = Row(videos: videos, date: Date()) } else { rows[key]?.date = Date() }

@@ -1,5 +1,8 @@
+<<<<<<< HEAD
 import Perception
 import NavigationBackport
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 import SwiftUI
 import TVCore
 
@@ -10,6 +13,7 @@ struct SubtitleSourcesView: View {
     @State private var address = ""
     @State private var adding = false
     @State private var failure: String?
+<<<<<<< HEAD
 
     var body: some View {
         WithPerceptionTracking {
@@ -18,6 +22,13 @@ struct SubtitleSourcesView: View {
             .task { await reload() }
     
         }
+=======
+    @AppStorage(SubtitleSearchPolicy.timeLimitKey) private var timeLimit = SubtitleSearchPolicy.defaultTimeLimit
+
+    var body: some View {
+        page
+            .task { await reload() }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     @ViewBuilder private var page: some View {
@@ -25,11 +36,21 @@ struct SubtitleSourcesView: View {
         TVSettingsSubpage(symbol: "captions.bubble", title: L10n.text("Subtitle Sources"), subtitle: Self.note) {
             TVSettingsSection {
                 ForEach(items) { item in
+<<<<<<< HEAD
                     WithPerceptionTracking {
 
                     TVSettingsLink(title: item.name, value: status(item), warning: item.enabled && missingKey(item)) { SubtitleSourcePage(item: item) }
                 
                     }
+=======
+                    TVSettingsLink(title: item.name, value: status(item), warning: item.enabled && missingKey(item)) { SubtitleSourcePage(item: item) }
+                }
+            }
+            TVSettingsSection(footer: Self.timeLimitNote) {
+                TVSettingsAction(title: L10n.text("Search Time Limit"), value: Self.seconds(timeLimit)) {
+                    let limits = SubtitleSearchPolicy.timeLimits
+                    timeLimit = limits[((limits.firstIndex(of: timeLimit) ?? 0) + 1) % limits.count]
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 }
             }
             TVSettingsSection(title: L10n.text("Add a Source"), footer: failure ?? Self.addNote) {
@@ -42,6 +63,7 @@ struct SubtitleSourcesView: View {
         Form {
             Section {
                 ForEach(items) { item in
+<<<<<<< HEAD
                     WithPerceptionTracking {
 
                     RouteLink { SubtitleSourcePage(item: item) } label: {
@@ -56,15 +78,38 @@ struct SubtitleSourcesView: View {
                     }
                 
                     }
+=======
+                    RouteLink { SubtitleSourcePage(item: item) } label: {
+                        LabeledContent {
+                            Text(status(item)).foregroundStyle(item.enabled && missingKey(item) ? AnyShapeStyle(Brand.amber) : AnyShapeStyle(.secondary))
+                        } label: {
+                            FormLabel(symbol: "captions.bubble.fill", tint: .orange, title: item.name,
+                                      subtitle: item.builtIn ? nil : item.origin?.host())
+                        }
+                    }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 }
             } footer: {
                 Text(Self.note)
             }
             Section {
+<<<<<<< HEAD
+=======
+                Picker(selection: $timeLimit) {
+                    ForEach(SubtitleSearchPolicy.timeLimits, id: \.self) { Text(Self.seconds($0)).tag($0) }
+                } label: {
+                    FormLabel(symbol: "timer", tint: .blue, title: L10n.text("Search Time Limit"))
+                }
+            } footer: {
+                Text(Self.timeLimitNote)
+            }
+            Section {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 TextField(L10n.text("Script Address"), text: $address, prompt: Text("https://…"))
                     #if os(iOS)
                     .keyboardType(.URL).textInputAutocapitalization(.never)
                     #endif
+<<<<<<< HEAD
                     .disableAutocorrection(true)
                     .onSubmit(add)
                 Button { add() } label: {
@@ -74,18 +119,33 @@ struct SubtitleSourcesView: View {
                     }
                 }
                 .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || adding)
+=======
+                    .autocorrectionDisabled()
+                    .onSubmit(add)
+                SettingsActionRow(symbol: "plus", tint: .green, title: L10n.text("Add"), busy: adding) { add() }
+                    .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || adding)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             } header: {
                 Text(L10n.text("Add a Source"))
             } footer: {
                 if let failure { Text(failure).foregroundStyle(Brand.rose) } else { Text(Self.addNote) }
             }
         }
+<<<<<<< HEAD
         .tvGroupedForm()
+=======
+        .formStyle(.grouped)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         .navigationTitle(L10n.text("Subtitle Sources"))
         #endif
     }
 
     static let note = L10n.text("Search Online in the player's subtitle menu asks the sources that are on. Most need a free key from their site.")
+<<<<<<< HEAD
+=======
+    static let timeLimitNote = L10n.text("How long Search Online waits for the sources. Results show as each source answers, so a longer limit only waits longer for slow ones.")
+    static func seconds(_ value: Double) -> String { L10n.text("%@ seconds", String(Int(value))) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     static let addNote = L10n.text("A source script reaches only the sites it lists, and can't read your files or other sources' keys.")
 
     private func status(_ item: SubtitleSourceItem) -> String {
@@ -142,8 +202,11 @@ struct SubtitleSourcePage: View {
     @State private var loaded = false
 
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
 
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         page
             .task {
                 guard !loaded else { return }
@@ -151,17 +214,28 @@ struct SubtitleSourcePage: View {
                 values = await SubtitleSourceLibrary.shared.values(for: item.id)
                 loaded = true
             }
+<<<<<<< HEAD
             .tvOnChange(of: enabled) { _, on in
                 guard loaded else { return }
                 Task { await SubtitleSourceLibrary.shared.setEnabled(item.id, on) }
             }
             .tvOnChange(of: values) { _, new in
+=======
+            .onChange(of: enabled) { _, on in
+                guard loaded else { return }
+                Task { await SubtitleSourceLibrary.shared.setEnabled(item.id, on) }
+            }
+            .onChange(of: values) { _, new in
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 guard loaded else { return }
                 SubtitleSourceKeys.values[item.id] = new
                 Task { await SubtitleSourceLibrary.shared.setValues(new, for: item.id) }
             }
+<<<<<<< HEAD
     
         }
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     private var reaches: String { L10n.text("Reaches %@.", item.domains.joined(separator: ", ")) }
@@ -179,11 +253,15 @@ struct SubtitleSourcePage: View {
             if !item.credentials.isEmpty {
                 TVSettingsSection(title: L10n.text("Account"), footer: item.credentials.compactMap(\.note).joined(separator: "\n")) {
                     ForEach(item.credentials) { field in
+<<<<<<< HEAD
                         WithPerceptionTracking {
 
                         TVSettingsField(title: Self.title(field), text: binding(field.key), secret: field.secret)
                     
                         }
+=======
+                        TVSettingsField(title: Self.title(field), text: binding(field.key), secret: field.secret)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                     }
                 }
             }
@@ -196,18 +274,30 @@ struct SubtitleSourcePage: View {
         #else
         Form {
             Section {
+<<<<<<< HEAD
                 Toggle(L10n.text("Search This Source"), isOn: $enabled)
                     .settingsSwitch()
+=======
+                Toggle(isOn: $enabled) {
+                    FormLabel(symbol: "magnifyingglass", tint: .blue, title: L10n.text("Search This Source"))
+                }
+                .settingsSwitch()
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             } footer: {
                 Text(reaches)
             }
             if !item.credentials.isEmpty {
                 Section {
                     ForEach(item.credentials) { field in
+<<<<<<< HEAD
                         WithPerceptionTracking {
 
                         // The name on the leading edge, the value on the trailing one, as in the Settings app.
                         TVLabeledContent(Self.title(field)) {
+=======
+                        // The name on the leading edge, the value on the trailing one, as in the Settings app.
+                        LabeledContent {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                             let prompt = Text(field.required ? L10n.text("Required") : L10n.text("Optional"))
                             Group {
                                 if field.secret {
@@ -217,13 +307,22 @@ struct SubtitleSourcePage: View {
                                         #if os(iOS)
                                         .textInputAutocapitalization(.never)
                                         #endif
+<<<<<<< HEAD
                                         .disableAutocorrection(true)
+=======
+                                        .autocorrectionDisabled()
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                                 }
                             }
                             .labelsHidden()
                             .multilineTextAlignment(.trailing)
+<<<<<<< HEAD
                         }
                     
+=======
+                        } label: {
+                            FormLabel(symbol: field.secret ? "key.fill" : "person.fill", tint: field.secret ? .orange : .gray, title: Self.title(field))
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                         }
                     }
                 } header: {
@@ -237,13 +336,21 @@ struct SubtitleSourcePage: View {
             }
             if !item.builtIn {
                 Section {
+<<<<<<< HEAD
                     Button(L10n.text("Remove Source"), role: .destructive) { remove() }
+=======
+                    SettingsActionRow(symbol: "trash", title: L10n.text("Remove Source"), destructive: true) { remove() }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 } footer: {
                     if let origin = item.origin { Text(origin.absoluteString) }
                 }
             }
         }
+<<<<<<< HEAD
         .tvGroupedForm()
+=======
+        .formStyle(.grouped)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         .navigationTitle(item.name)
         #endif
     }
@@ -264,22 +371,34 @@ struct SubtitleSourcePage: View {
 /// each source's progress, and the results best first with why they rank there. Choosing one downloads it and shows it.
 struct SubtitleSearchSheet: View {
     let subtitles: ExternalSubtitles
+<<<<<<< HEAD
+=======
+    var slot: ExternalSubtitles.Slot = .primary
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
     @State private var season = ""
     @State private var episode = ""
 
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
 
         NBNavigationStack {
             WithPerceptionTracking {
 
+=======
+        NavigationStack {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             Form {
                 Section {
                     TextField(L10n.text("Title"), text: $title)
                         .onSubmit(search)
+<<<<<<< HEAD
                         .disableAutocorrection(true)
+=======
+                        .autocorrectionDisabled()
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                     HStack {
                         TextField(L10n.text("Season"), text: $season)
                         TextField(L10n.text("Episode"), text: $episode)
@@ -292,8 +411,13 @@ struct SubtitleSearchSheet: View {
                 }
                 results
             }
+<<<<<<< HEAD
             .tvGroupedForm()
             .navigationTitle(L10n.text("Search Subtitles"))
+=======
+            .formStyle(.grouped)
+            .navigationTitle(slot == .secondary ? L10n.text("Search Secondary Subtitles") : L10n.text("Search Subtitles"))
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -305,8 +429,11 @@ struct SubtitleSearchSheet: View {
                 }
             }
             .routeDestinations()
+<<<<<<< HEAD
         
             }
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 520)
@@ -318,8 +445,11 @@ struct SubtitleSearchSheet: View {
             episode = hint?.episode.map(String.init) ?? ""
             if subtitles.onlineState == .idle || subtitles.onlineState == .noSources { search() }
         }
+<<<<<<< HEAD
     
         }
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     @ViewBuilder private var results: some View {
@@ -336,11 +466,15 @@ struct SubtitleSearchSheet: View {
         case .searching, .done:
             Section {
                 ForEach(subtitles.sourceNames, id: \.id) { source in
+<<<<<<< HEAD
                     WithPerceptionTracking {
 
                     TVLabeledContent(source.name) { status(subtitles.online.statuses[source.id]) }
                 
                     }
+=======
+                    LabeledContent(source.name) { status(subtitles.online.statuses[source.id]) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 }
             }
             Section {
@@ -348,12 +482,17 @@ struct SubtitleSearchSheet: View {
                     if subtitles.online.finished { Text(L10n.text("No subtitles found.")).foregroundStyle(.secondary) }
                 } else {
                     ForEach(subtitles.online.candidates.prefix(60)) { candidate in
+<<<<<<< HEAD
                         WithPerceptionTracking {
 
                         Button { subtitles.download(candidate); dismiss() } label: { SubtitleCandidateRow(candidate: candidate, chosen: subtitles.selected == candidate.id) }
                             .buttonStyle(.plain)
                     
                         }
+=======
+                        Button { subtitles.download(candidate, to: slot); dismiss() } label: { SubtitleCandidateRow(candidate: candidate, chosen: subtitles.selected(in: slot) == candidate.id) }
+                            .buttonStyle(.plain)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                     }
                 }
             } header: {
@@ -387,8 +526,11 @@ struct SubtitleCandidateRow: View {
     let candidate: SubtitleCandidate
     var chosen = false
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
 
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(candidate.title).lineLimit(2)
@@ -396,12 +538,17 @@ struct SubtitleCandidateRow: View {
                 if !candidate.tags.isEmpty {
                     HStack(spacing: 4) {
                         ForEach(candidate.tags, id: \.self) { tag in
+<<<<<<< HEAD
                             WithPerceptionTracking {
 
                             Text(tag).font(.caption2.weight(.medium)).padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(.quaternary, in: Capsule())
                         
                             }
+=======
+                            Text(tag).font(.caption2.weight(.medium)).padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(.quaternary, in: Capsule())
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                         }
                     }
                 }
@@ -410,8 +557,11 @@ struct SubtitleCandidateRow: View {
             if chosen { Image(systemName: "checkmark").foregroundStyle(.tint) }
         }
         .contentShape(Rectangle())
+<<<<<<< HEAD
     
         }
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 }
 #endif

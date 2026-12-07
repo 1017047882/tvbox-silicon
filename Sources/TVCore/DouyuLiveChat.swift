@@ -13,7 +13,11 @@ public final class DouyuLiveChat: LiveChat, @unchecked Sendable {
     private let lock = NSLock()
     private var handler: LiveChatHandler?
     /// When each sender's latest comments arrived, by sender and text: Douyu repeats some every few seconds.
+<<<<<<< HEAD
     private var recent: [String: TVInstant] = [:]
+=======
+    private var recent: [String: ContinuousClock.Instant] = [:]
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 
     public init(room: Int) { self.room = room }
 
@@ -81,10 +85,17 @@ public final class DouyuLiveChat: LiveChat, @unchecked Sendable {
     private func read(_ data: Data) {
         for message in Self.messages(data) {
             guard let (text, color) = Self.comment(message) else { continue }
+<<<<<<< HEAD
             let now = TVInstant.now, key = (message["uid"] ?? "") + "\u{0}" + text
             let deliver = lock.withLock { () -> LiveChatHandler? in
                 if let last = recent[key], last.duration(to: now) < .seconds(10) { return nil }
                 if recent.count > 500 { recent = recent.filter { $0.value.duration(to: now) < .seconds(10) } }
+=======
+            let now = ContinuousClock.now, key = (message["uid"] ?? "") + "\u{0}" + text
+            let deliver = lock.withLock { () -> LiveChatHandler? in
+                if let last = recent[key], now - last < .seconds(10) { return nil }
+                if recent.count > 500 { recent = recent.filter { now - $0.value < .seconds(10) } }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 recent[key] = now
                 return handler
             }

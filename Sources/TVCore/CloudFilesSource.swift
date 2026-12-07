@@ -42,6 +42,20 @@ public enum CloudFilesSource {
             let found = try await search(query, in: drive, page: page)
             return ["list": .array(found.files.map { .object(video($0, opensAsListing: false)) }), "pagecount": .number(Double(found.pages))]
         }
+        // An Emby or Jellyfin film or series library lists a page at a time (#1208).
+        if case .alist(let server) = drive, server.isEmby {
+            let folder = params["t"].flatMap(Entry.init)?.id ?? drive.root
+            let found = try await Emby.shared.page(server, id: folder, page: page, size: pageSize)
+            let files = CloudFile.arranged(found.files).filter { $0.isFolder || drive.plays($0) }
+            return ["class": .array([]), "list": .array(files.map { .object(video($0, opensAsListing: true)) }), "pagecount": .number(Double(found.pages))]
+        }
+        // A Plex film or series library lists a page at a time, like an Emby one.
+        if case .alist(let server) = drive, server.isPlex {
+            let folder = params["t"].flatMap(Entry.init)?.id ?? drive.root
+            let found = try await Plex.shared.page(server, id: folder, page: page, size: pageSize)
+            let files = CloudFile.arranged(found.files).filter { $0.isFolder || drive.plays($0) }
+            return ["class": .array([]), "list": .array(files.map { .object(video($0, opensAsListing: true)) }), "pagecount": .number(Double(found.pages))]
+        }
         // The home page is the drive's first folder; a folder lists in one page.
         guard page == 1 else { return ["list": .array([]), "pagecount": .number(1)] }
         let folder = params["t"].flatMap(Entry.init)?.id ?? drive.root
@@ -56,9 +70,19 @@ public enum CloudFilesSource {
         case .quark: found = try await QuarkFiles.quark.search(query, page: page, size: pageSize)
         case .uc: found = try await QuarkFiles.uc.search(query, page: page, size: pageSize)
         case .pan115: found = try await Pan115Files.shared.search(query, page: page, size: pageSize)
-        case .alist(let server) where server.isWebDAV: return ([], 1)
+        case .baidu: found = try await BaiduFiles.shared.search(query, page: page, size: pageSize)
+        case .tianyi: found = try await TianyiFiles.shared.search(query, page: page, size: pageSize)
+        case .pan123: found = try await Pan123Files.shared.search(query, page: page, size: pageSize)
+        // Guangya's web page has no search to ask.
+        case .guangya: return ([], 1)
+        // China Mobile Cloud's search wants more of the web page's state than its sign-in; browse instead.
+        case .yun139: return ([], 1)
+        case .alist(let server) where server.isWebDAV || server.isSMB: return ([], 1)
         case .alist(let server) where server.isEmby: found = try await Emby.shared.search(server, query, page: page, size: pageSize)
+        case .alist(let server) where server.isFnOS: found = try await FnOS.shared.search(server, query, page: page, size: pageSize)
+        case .alist(let server) where server.isPlex: found = try await Plex.shared.search(server, query, page: page, size: pageSize)
         case .alist(let server): found = try await AList.shared.search(server, query, page: page, size: pageSize)
+        case .local: return ([], 1)
         }
         return (found.files.filter { $0.isFolder || drive.plays($0) }, max(1, (found.total + pageSize - 1) / pageSize))
     }
@@ -75,8 +99,23 @@ public enum CloudFilesSource {
     /// A file is one episode. A folder's are the files in it that play here, then each subfolder's as a line.
     static func details(_ entry: Entry, in drive: CloudFilesDrive) async throws -> [String: JSONValue] {
         var fields: [String: JSONValue] = ["vod_id": .string(entry.token), "vod_name": .string(title(entry.file))]
+        // The title its name gives, for the page and for its TMDB lookup (#1220, #1333): "The.Silent.Storm.2026.S01.2160p"
+        // is The Silent Storm · Season 1, from 2026. The name itself stays in the remarks, where the lookup reads it too.
+        let name = MediaName(entry.name, isFile: !entry.isFolder)
+        if name.isTitle {
+            let season = name.season.map { L10n.text("Season %@", String($0)) }
+            fields["vod_name"] = .string([name.title, season].compactMap { $0 }.joined(separator: " "))
+            fields["vod_remarks"] = .string(title(entry.file))
+            if let year = name.year { fields["vod_year"] = .string(String(year)) }
+        }
         guard entry.isFolder else {
-            fields["vod_play_from"] = .string(lineName(drive.name)); fields["vod_play_url"] = .string(episode(entry.file))
+            fields["vod_play_from"] = .string(lineName(drive.name))
+            // A film an Emby or Jellyfin server keeps in several versions lists each, named by its picture (#3930).
+            if case .alist(let server) = drive, server.isEmby, let versions = try? await Emby.shared.versions(server, id: entry.id) {
+                fields["vod_play_url"] = .string(versions.map(versionEpisode).joined(separator: "#"))
+            } else {
+                fields["vod_play_url"] = .string(episode(entry.file))
+            }
             return fields
         }
         let files = try await CloudFiles.list(drive, folder: entry.id)
@@ -90,7 +129,13 @@ public enum CloudFilesSource {
             return lists
         }
         let lines = playlist(entry.name, files, subfolders: zip(subfolders, inside).map { (name: $0.name, files: $1) }, drive: drive)
-        guard !lines.isEmpty else { throw TVError.unsupported(L10n.text("This folder has no videos Apple devices can play.")) }
+        guard !lines.isEmpty else {
+            // The kinds of file it held, so a report says why nothing plays.
+            let types = Dictionary(grouping: (files + inside.joined()).filter { !$0.isFolder }) { ($0.name as NSString).pathExtension.lowercased() }
+                .map { "\($0.key.isEmpty ? "-" : $0.key)×\($0.value.count)" }.sorted().joined(separator: " ")
+            Diagnostics.shared.record(.warning, "files", "nothing plays folders=\(subfolders.count) files=\(types.isEmpty ? "none" : types)")
+            throw TVError.unsupported(L10n.text("This folder has no videos Apple devices can play."))
+        }
         fields["vod_play_from"] = .string(lines.map { lineName($0.name) }.joined(separator: "$$$"))
         fields["vod_play_url"] = .string(lines.map { $0.files.map(episode).joined(separator: "#") }.joined(separator: "$$$"))
         return fields
@@ -103,7 +148,36 @@ public enum CloudFilesSource {
             .filter { !$0.files.isEmpty }
     }
 
+    /// A drive's folder or video as a title of its source: a folder's page lists its videos, then each subfolder's as a line,
+    /// and finds the title on TMDB (#880).
+    public static func titleVideo(_ file: CloudFile, poster: URL? = nil) -> Video {
+        Video(id: Entry(file).token, name: title(file), poster: poster ?? file.artwork)
+    }
+
+    /// The folder or file a listed title of a drive's source is, with the artwork its drive keeps.
+    public static func file(of video: Video) -> CloudFile? {
+        Entry(video.id).map { CloudFile(id: $0.id, name: $0.name, isFolder: $0.isFolder, artwork: video.poster) }
+    }
+
+    /// The source a drive's titles open from, in Cloud Files too: WebDAV shares aren't among the subscription's sources.
+    public static func client(_ drive: CloudFilesDrive, origin: URL) -> CatalogClient {
+        CatalogClient(site: site(drive), origin: origin)
+    }
+
+    /// The drive a source of Cloud Files browses.
+    public static func drive(of site: Site) -> CloudFilesDrive? { drive(sourceKey: site.key) }
+
+    /// The drive behind a source key that history or favorites kept.
+    public static func drive(sourceKey: String) -> CloudFilesDrive? {
+        sourceKey.hasPrefix(keyPrefix) ? CloudFiles.drive(key: String(sourceKey.dropFirst(keyPrefix.count))) : nil
+    }
+
     static func episode(_ file: CloudFile) -> String { lineName(title(file)) + "$" + Entry(file).token }
+    /// A version of a film, by what tells it apart: "4K" rather than the film's whole name again.
+    static func versionEpisode(_ file: CloudFile) -> String {
+        let label = title(file).components(separatedBy: " · ").last ?? title(file)
+        return lineName(label) + "$" + Entry(file).token
+    }
     /// A file's name without its extension.
     static func title(_ file: CloudFile) -> String { file.isFolder ? file.name : (file.name as NSString).deletingPathExtension }
     /// TVBox's play lists separate episodes with `#` and names from addresses with `$`.
@@ -135,9 +209,10 @@ extension Site {
 }
 
 extension CloudFilesDrive {
-    /// Whether its files can be searched: all but WebDAV shares.
+    /// Whether its files can be searched: all but WebDAV and SMB shares and folders on this device, which have no index.
     public var searches: Bool {
-        if case .alist(let server) = self { return !server.isWebDAV }
+        if case .alist(let server) = self { return !server.isWebDAV && !server.isSMB }
+        if case .local = self { return false }
         return true
     }
 }

@@ -44,7 +44,11 @@ export function MacWatchNow() {
             ))}
           </div>
         ))}
+<<<<<<< HEAD
         <p className="mac-ver">{m("Version 1.8.13")}</p>
+=======
+        <p className="mac-ver">{m("Version 1.8.43")}</p>
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
       </aside>
       <div className="mac-main">
         <p className="mac-title">{m("Watch Now")}</p>

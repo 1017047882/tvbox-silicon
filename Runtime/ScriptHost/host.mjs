@@ -8,6 +8,7 @@ import zlib from 'node:zlib';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
+import { inspect } from 'node:util';
 
 const serving = process.argv[2] === '--serve';
 const input = JSON.parse(fs.readFileSync(process.argv[serving ? 3 : 2], 'utf8'));
@@ -24,7 +25,20 @@ function writeJSON(file, object) {
     fs.writeFileSync(file + '.tmp', JSON.stringify(object));
     fs.renameSync(file + '.tmp', file);
 }
-function log(...values) { process.stderr.write(values.map(v => typeof v === 'string' ? v : JSON.stringify(v)).join(' ') + '\n'); }
+// Bundles log anything through console, also from their own uncaughtException listeners, and Node ends the process
+// (exit code 7; in the app, the app itself) when an uncaughtException listener throws. So logging never throws: what JSON
+// can't write (a circular object, a BigInt) is written as Node's own console writes it, and a failed write is dropped.
+function logText(value) {
+    if (typeof value === 'string') return value;
+    try { return JSON.stringify(value); } catch { return inspect(value); }
+}
+function log(...values) {
+    try { process.stderr.write(values.map(logText).join(' ') + '\n'); } catch { }
+}
+// A thrown value need not be an Error: one without a prototype has no string form.
+function thrownText(error) {
+    try { return error?.stack || String(error); } catch { return error; }
+}
 function envelope(error) {
     log(error.stack || error.message || error);
     // A spider that parses a failed response (an HTML error page, an empty body) throws a SyntaxError.
@@ -450,7 +464,7 @@ async function startCatPaw() {
     // Bundles log with console.log; stdout carries the one-shot answer, so their logs join the host's on stderr.
     Object.assign(console, { log, info: log, warn: log, error: log, debug: log });
     // Some bundles' handlers answer a request twice; the CatVod apps keep serving, so this does too.
-    process.on('uncaughtException', error => log('CATPAW_UNCAUGHT', error?.stack || String(error)));
+    process.on('uncaughtException', error => log('CATPAW_UNCAUGHT', thrownText(error)));
     await new Promise(resolve => messages.listen(0, '127.0.0.1', resolve));
     globalThis.catDartServerPort = () => messages.address()?.port || 0;
     globalThis.catServerFactory = handler => {
@@ -487,6 +501,7 @@ async function startCatPaw() {
 // The app's cloud-drive sign-ins, for bundles that keep their own and sign in through a config center the app can't
 // show. Bundles of the wexfnw family take a drive's cookie at PUT /website/api/credential/<drive>/cookie as {value}, and
 // the Xunlei sign-in (its device and tokens) as their whole Xunlei config. The catpaw.douer.me bundle (豆儿) takes the
+<<<<<<< HEAD
 // cookie at PUT /website/<drive>/cookie as {cookie} (#651). Each sign-in passes on once per change in the app, so the
 // bundle's own refreshes of it stay. Keep in step with NodeHost/main.mjs.
 const sharedDrives = { quark: 'quarkCookie', uc: 'ucCookie', baidu: 'baiduCookie' };
@@ -497,6 +512,20 @@ const cookieRoutes = [
 function sharedSignIns(accounts, layout) {
     const shares = Object.entries(sharedDrives)
         .map(([drive, key]) => ({ drive, route: layout.route(drive), value: String(accounts[key] || '').trim(), body: layout.body }));
+=======
+// cookie at PUT /website/<drive>/cookie as {cookie} (#651). 115's address is its own in each (#1075). Each sign-in
+// passes on once per change in the app, so the bundle's own refreshes of it stay. Keep in step with NodeHost/main.mjs.
+const sharedDrives = { quark: 'quarkCookie', uc: 'ucCookie', baidu: 'baiduCookie', pan115: 'pan115Cookie' };
+// Drives shared since a bundle's layout was first told apart; a bundle that takes the others may lack these.
+const laterDrives = new Set(['pan115']);
+const cookieRoutes = [
+    { route: drive => `/website/api/credential/${drive}/cookie`, body: value => ({ value }), thunder: true, routes: { pan115: '/website/api/pan115/cookie' } },
+    { route: drive => `/website/${drive}/cookie`, body: value => ({ cookie: value }), routes: { pan115: '/website/115/cookie' } },
+];
+function sharedSignIns(accounts, layout) {
+    const shares = Object.entries(sharedDrives)
+        .map(([drive, key]) => ({ drive, route: layout.routes?.[drive] ?? layout.route(drive), value: String(accounts[key] || '').trim(), body: layout.body, later: laterDrives.has(drive) }));
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     // A bundle from before Xunlei sign-ins lacks this address; the other drives still pass.
     if (layout.thunder) shares.push({ drive: 'thunder', route: '/website/api/thunder/config', value: accounts.xunlei ? JSON.stringify(accounts.xunlei) : '', body: value => ({ value }), optional: true });
     return shares;
@@ -516,8 +545,13 @@ async function shareCatPawAccounts(port) {
     let changed = false;
     // The bundle's layout is the first that takes a cookie; until then each is tried in turn.
     for (const layout of catCookieLayout ? [catCookieLayout] : cookieRoutes) {
+<<<<<<< HEAD
         let missing = false;
         for (const { drive, route, value, body, optional } of sharedSignIns(accounts, layout)) {
+=======
+        let missing = false, unsure = false;
+        for (const { drive, route, value, body, optional, later } of sharedSignIns(accounts, layout)) {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             if (!value || given[drive] === digest(value)) continue;
             const response = await fetch(`http://127.0.0.1:${port}${route}`, {
                 method: 'PUT', headers: { 'x-yingxia-host': '1', 'content-type': 'application/json' }, body: JSON.stringify(body(value)),
@@ -528,13 +562,25 @@ async function shareCatPawAccounts(port) {
             try { answer = JSON.parse(await response.text()); } catch { }
             if (!(response.ok && answer?.code === 0)) {
                 if (optional || (response.status !== 404 && answer?.code !== undefined)) continue;
+<<<<<<< HEAD
+=======
+                // A later drive missing from a bundle whose layout is known is skipped; before that, it may be the
+                // other layout's, or a bundle without that drive, so the next layout is tried but the bundle keeps
+                // its accounts.
+                if (later) { if (!catCookieLayout) unsure = true; continue; }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 missing = true; break;
             }
             catCookieLayout = layout;
             given[drive] = digest(value); changed = true; log('CATPAW_ACCOUNT', drive);
         }
+<<<<<<< HEAD
         if (!missing) break;
         if (catCookieLayout || layout === cookieRoutes.at(-1)) { catTakesAccounts = false; break; }
+=======
+        if (!missing && !(unsure && !catCookieLayout)) break;
+        if (catCookieLayout || layout === cookieRoutes.at(-1)) { if (missing) catTakesAccounts = false; break; }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
     if (changed) writeJSON(givenFile, given);
 }

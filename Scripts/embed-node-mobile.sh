@@ -31,7 +31,11 @@ done
 STAMP="${DERIVED_FILE_DIR:-$TARGET_TEMP_DIR}/embed-node-mobile.stamp"
 if [ -z "$FRAMEWORK" ]; then
   echo "warning: This build has no Node.js runtime, so CatPawOpen sources won't run. Scripts/fetch-node-mobile.sh downloads it."
+<<<<<<< HEAD
   preserve_build_path "$APP/Frameworks/NodeMobile.framework" "$APP/NodeHost" "$STAMP"
+=======
+  rm -rf "$APP/Frameworks/NodeMobile.framework" "$APP/NodeHost" "$STAMP"
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
   exit 0
 fi
 rsync -a "$SRCROOT/Runtime/NodeHost/" "$APP/NodeHost/"

@@ -51,10 +51,20 @@ public struct MusicTrack: Identifiable, Hashable, Codable, Sendable {
     public var artwork: URL?
     public var tags: Set<MusicVersionTag>
     public var ids: [MusicPlatform: String]
+    /// QQ's numeric song ID, alongside the MID used for playback. AMLL submissions may list either one.
+    /// Optional so songs saved before it was kept still decode.
+    public var qqSongID: String?
     /// Why entries from different catalogs were taken as one recording, for diagnostics.
     public var evidence: [String]
     /// Set for an episode of a TVBox source (an audiobook's chapter, #289): it plays from the source, not a catalog.
     public var source: MusicSourceEpisode?
+    /// The release year, genre and language, for search filters (#649). Only QQ Music's entries carry them.
+    public var year: Int?
+    public var genre: MusicGenre?
+    public var language: MusicLanguage?
+    /// Its album's ID in each catalog that listed one (QQ's album mid, NetEase's album ID), for Go to Album (#3862).
+    /// Nil in songs saved before it was kept: those find their album by a search (`MusicAlbumLookup`).
+    public var albumIDs: [MusicPlatform: String]?
 
     public init(platform: MusicPlatform, songID: String, title: String, artists: [String], album: String? = nil,
                 duration: Double? = nil, artwork: URL? = nil) {
@@ -70,11 +80,25 @@ public struct MusicTrack: Identifiable, Hashable, Codable, Sendable {
     }
 
     public var artistLine: String { artists.joined(separator: " / ") }
+
+    /// Whether every word typed is in the title, an artist or the album, ignoring case and width: what searching
+    /// Liked Songs keeps (#1854).
+    public func matches(_ text: String) -> Bool {
+        let words = text.split(whereSeparator: \.isWhitespace)
+        let fields = [title, album ?? ""] + artists
+        return words.allSatisfy { word in
+            fields.contains { $0.range(of: word, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil }
+        }
+    }
 }
 
 public enum MusicCodec: String, Codable, Sendable, Hashable {
     case flac, alac, wav, aac, mp3, vorbis, opus, unknown
     public var isLossless: Bool { [.flac, .alac, .wav].contains(self) }
+    /// AVFoundation seeks in a FLAC stream by its share of the bytes unless asked for exact timing. After a seek its
+    /// clock then runs seconds ahead of the sound, past the song's length, and the end never comes: the bar stops at
+    /// the end while the song plays on, and the next song or Repeat never starts (#2346, #2605).
+    public var needsPreciseTiming: Bool { self == .flac }
     public var name: String {
         switch self {
         case .flac: "FLAC"
@@ -145,35 +169,21 @@ public struct MusicProbeResult: Hashable, Codable, Sendable {
 }
 
 /// A service that turns a catalog song ID into a temporary audio address.
-public enum MusicProviderID: String, Codable, Sendable, Hashable, CaseIterable {
-    case vkeys, gdstudio, hyw, migu, nianxin, xinghai
+/// A way a song's audio is found: a channel of the recommended sources' subscription (`CloudMusic`), named by
+/// the subscription, or one of the two kinds of script the listener imports.
+public struct MusicProviderID: RawRepresentable, Codable, Sendable, Hashable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
     /// What a music extension's `getSongInfo` gives for its own songs.
-    case `extension`
+    public static let `extension` = MusicProviderID(rawValue: "extension")
     /// The LX Music sources the listener imported (MusicLXSources.swift).
-    case lx
+    public static let lx = MusicProviderID(rawValue: "lx")
+
     public var name: String {
         switch self {
-        case .vkeys: "VKeys"
-        case .gdstudio: L10n.text("GD Music")
-        case .hyw: "HYW"
-        case .migu: L10n.text("Migu")
-        case .nianxin: L10n.text("Nianxin")
-        case .xinghai: L10n.text("Xinghai")
         case .extension: L10n.text("Extension")
         case .lx: L10n.text("LX Music Sources")
-        }
-    }
-    /// Services this provider is known to call itself, so a fallback never repeats a failed one.
-    public var upstreams: Set<String> {
-        switch self {
-        case .vkeys: ["vkeys"]
-        case .gdstudio: ["gdstudio"]
-        case .hyw: ["hyw"]
-        case .migu: ["migu"]
-        case .nianxin: ["nianxin"]
-        case .xinghai: ["xinghai"]
-        case .extension: ["extension"]
-        case .lx: ["lx"]
+        default: CloudMusic.current?.channel(self)?.name ?? rawValue
         }
     }
 }
@@ -187,7 +197,7 @@ public struct MusicCandidate: Identifiable, Hashable, Codable, Sendable {
         self.platform = platform; self.songID = songID; self.provider = provider
     }
     public var id: String { provider.rawValue + "|" + platform.rawValue + "|" + songID }
-    /// "VKeys · QQ Music".
+    /// The channel and the catalog: "Channel · QQ Music".
     public var name: String { provider.name + " · " + platform.name }
 }
 
@@ -274,6 +284,17 @@ public struct MusicPlaybackSelection: Sendable {
     public var attempts: [MusicAttempt]
     /// Channels not tried yet, in the order they would be tried.
     public var untried: [MusicCandidate]
+
+    public init(track: MusicTrack, candidate: MusicCandidate, stream: ResolvedMusicStream, probe: MusicProbeResult, degraded: Bool,
+                attempts: [MusicAttempt], untried: [MusicCandidate]) {
+        self.track = track
+        self.candidate = candidate
+        self.stream = stream
+        self.probe = probe
+        self.degraded = degraded
+        self.attempts = attempts
+        self.untried = untried
+    }
 }
 
 public enum MusicProviderError: LocalizedError, Hashable, Sendable {
@@ -296,6 +317,9 @@ public enum MusicProviderError: LocalizedError, Hashable, Sendable {
     case notLossless
     case network(String)
     case cancelled
+    /// No subscription the listener added lists music channels (`yingxiaMusic`), and the LX Music sources, if
+    /// any, found nothing: no song can play until one is added.
+    case noChannels
 
     public var errorDescription: String? {
         switch self {
@@ -312,6 +336,7 @@ public enum MusicProviderError: LocalizedError, Hashable, Sendable {
         case .notLossless: L10n.text("No lossless version is available right now.")
         case .network: L10n.text("Can't connect to the network.")
         case .cancelled: L10n.text("Cancelled.")
+        case .noChannels: L10n.text("None of your subscriptions lists music channels. Add one that does, such as the recommended sources, to play music.")
         }
     }
 
@@ -330,7 +355,7 @@ public enum MusicProviderError: LocalizedError, Hashable, Sendable {
     public var countsAgainstChannel: Bool {
         switch self {
         case .rateLimited, .upstreamRisk, .authRequired, .timeout, .invalidResponse: true
-        case .noMatch, .noResource, .preview, .differentRecording, .unsupportedFormat, .notLossless, .network, .cancelled: false
+        case .noMatch, .noResource, .preview, .differentRecording, .unsupportedFormat, .notLossless, .network, .cancelled, .noChannels: false
         }
     }
 
@@ -354,26 +379,51 @@ public enum MusicProviderError: LocalizedError, Hashable, Sendable {
 public struct MusicPreferences: Equatable, Sendable {
     public var quality: MusicQualityPreference
     public var disabled: Set<MusicProviderID>
-    /// HYW needs a key from its own published script; without one it stays off.
-    public var hywKey: String
-    public init(quality: MusicQualityPreference = .losslessPreferred, disabled: Set<MusicProviderID> = [], hywKey: String = "") {
-        self.quality = quality; self.disabled = disabled; self.hywKey = hywKey
+    /// The keys the listener entered, by channel, for the channels that need one (`CloudMusic.Channel.keyLabel`).
+    public var keys: [String: String]
+    public init(quality: MusicQualityPreference = .losslessPreferred, disabled: Set<MusicProviderID> = [], keys: [String: String] = [:]) {
+        self.quality = quality; self.disabled = disabled; self.keys = keys
     }
 
+    public func key(_ provider: MusicProviderID) -> String { (keys[provider.rawValue] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// A channel is used while it is switched on; one that needs a key stays off until it has one.
     public func enabled(_ provider: MusicProviderID) -> Bool {
         guard !disabled.contains(provider) else { return false }
-        return provider != .hyw || !hywKey.trimmingCharacters(in: .whitespaces).isEmpty
+        return CloudMusic.current?.channel(provider)?.keyLabel == nil || !key(provider).isEmpty
     }
 
-    public static func load(_ defaults: UserDefaults = .standard) -> MusicPreferences {
+    public static func load(_ defaults: UserDefaults = .standard) -> MusicPreferences { load(defaults, keys: keysVault) }
+    static func load(_ defaults: UserDefaults, keys vault: SecretVault) -> MusicPreferences {
         MusicPreferences(quality: defaults.string(forKey: "musicQuality").flatMap(MusicQualityPreference.init(rawValue:)) ?? .losslessPreferred,
-                         disabled: Set((defaults.stringArray(forKey: "musicDisabledProviders") ?? []).compactMap(MusicProviderID.init(rawValue:))),
-                         hywKey: defaults.string(forKey: "musicHYWKey") ?? "")
+                         disabled: Set((defaults.stringArray(forKey: "musicDisabledProviders") ?? []).map(MusicProviderID.init(rawValue:))),
+                         keys: vault.decoded([String: String].self) ?? [:])
     }
 
-    public func save(_ defaults: UserDefaults = .standard) {
+    public func save(_ defaults: UserDefaults = .standard) { save(defaults, keys: Self.keysVault) }
+    func save(_ defaults: UserDefaults, keys vault: SecretVault) {
         defaults.set(quality.rawValue, forKey: "musicQuality")
         defaults.set(disabled.map(\.rawValue).sorted(), forKey: "musicDisabledProviders")
-        defaults.set(hywKey, forKey: "musicHYWKey")
+        let keys = keys.filter { !$0.value.isEmpty }
+        guard keys != vault.decoded([String: String].self) ?? [:] else { return }
+        do { try vault.encode(keys.isEmpty ? nil : keys) } catch {
+            Diagnostics.shared.record(.warning, "secrets", "music channel keys not saved: \(error)")
+        }
+    }
+
+    /// The keys are in the Keychain (#3782). They used to be in user defaults (`musicChannelKeys`; up to 1.8.17 one
+    /// `musicHYWKey`); the first read moves them in and removes those.
+    static let keysVault = SecretVault(store: SecretStores.app, account: "music-channel-keys", legacyFile: nil,
+                                              legacyOther: SecretStores.isApp ? legacyKeys(.standard) : nil)
+    static func legacyKeys(_ defaults: UserDefaults) -> LegacySecret {
+        LegacySecret(read: {
+            var keys = defaults.dictionary(forKey: "musicChannelKeys") as? [String: String] ?? [:]
+            if keys["hyw"] == nil, let earlier = defaults.string(forKey: "musicHYWKey"), !earlier.isEmpty { keys["hyw"] = earlier }
+            keys = keys.filter { !$0.value.isEmpty }
+            return keys.isEmpty ? nil : try? JSONEncoder().encode(keys)
+        }, remove: {
+            defaults.removeObject(forKey: "musicChannelKeys")
+            defaults.removeObject(forKey: "musicHYWKey")
+        })
     }
 }

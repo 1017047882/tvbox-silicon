@@ -1,5 +1,8 @@
+<<<<<<< HEAD
 import Perception
 import NavigationBackport
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 import ImageIO
 import SwiftUI
 import TVCore
@@ -27,6 +30,7 @@ struct CatPawSignInView: View {
     private var title: String { tvToken ? L10n.text("UC TV Token") : L10n.text("Sign In to %@", name) }
 
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
 
         if let ownSignIn {
@@ -34,12 +38,27 @@ struct CatPawSignInView: View {
             WebSignInView(service: ownSignIn.webSignIn, signedIn: signedIn) { CloudQRLoginView(drive: ownSignIn.qrDrive, signedIn: signedIn) }
             #else
             CloudQRLoginView(drive: ownSignIn.qrDrive, signedIn: signedIn)
+=======
+        if let ownSignIn {
+            #if os(iOS)
+            if let service = WebSignIn(rawValue: ownSignIn.rawValue) {
+                WebSignInView(service: service, signedIn: signedIn) { CloudCodeSignIn(provider: ownSignIn, signedIn: signedIn) }
+            } else {
+                // 115 has no sign-in page here, only the code to scan with its app on another phone.
+                CloudCodeSignIn(provider: ownSignIn, signedIn: signedIn)
+            }
+            #else
+            CloudCodeSignIn(provider: ownSignIn, signedIn: signedIn)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             #endif
         } else {
             bundleCode
         }
+<<<<<<< HEAD
 
         }
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     @ViewBuilder private var bundleCode: some View {
@@ -51,8 +70,12 @@ struct CatPawSignInView: View {
             .screenBackdrop()
             .task(id: attempt) { await run() }
         #else
+<<<<<<< HEAD
         NBNavigationStack {
             WithPerceptionTracking {
+=======
+        NavigationStack {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             // Side by side on an iPad or Mac; stacked on a phone.
             Group {
             if #available(iOS 16, macOS 13, tvOS 16, *) {
@@ -209,6 +232,10 @@ private extension CloudProvider {
         case "quark": self = .quark
         case "ucCookie": self = .uc
         case "baidu": self = .baidu
+<<<<<<< HEAD
+=======
+        case "pan115": self = .pan115
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         default: return nil
         }
     }

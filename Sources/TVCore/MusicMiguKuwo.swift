@@ -57,6 +57,7 @@ public struct MiguMusicCatalog: MusicCatalogSource {
     }
 }
 
+<<<<<<< HEAD
 /// Migu's own playback addresses, as its web player asks for them. The answer names the 128 kbps
 /// file; the same song's FLAC and 320 kbps files sit at sibling paths on the same server, so
 /// those are tried first, each confirmed with a HEAD request.
@@ -156,6 +157,8 @@ public struct MiguProvider: MusicStreamProvider {
     }
 }
 
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 /// Kuwo's own search, as its Android app asks it.
 public struct KuwoMusicCatalog: MusicCatalogSource {
     public let platform = MusicPlatform.kuwo

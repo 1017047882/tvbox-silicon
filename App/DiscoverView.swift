@@ -10,6 +10,11 @@ import TVCore
     private(set) var collections: TMDBCatalog.Collections?
     private(set) var collectionsFailed = false
     private(set) var loading = false
+<<<<<<< HEAD
+=======
+    /// The first load finished. Before it the page is still loading, not empty: its first frame comes before `load` starts.
+    private(set) var loaded = false
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// The featured charts answered once, with titles or not: until then the carousel doesn't fall back to trending.
     private(set) var featuredAnswered = false
     /// Douban's hot lists, only fetched while their section is shown. A list that fails is just left out.
@@ -17,7 +22,13 @@ import TVCore
     private var doubanLoading = false
     /// This week's airing calendars (the Airing Today shelves). One that fails is just left out.
     private(set) var calendar: [TMDBCalendar.Kind: TMDBCalendar.Week] = [:]
+<<<<<<< HEAD
     static let feeds: [TMDBCatalog.Feed] = [.featured, .trending, .nowPlaying, .onTheAir, .variety, .chinese, .animation, .topMovies, .topTelevision, .family, .kids, .netflix, .disney, .appleTV, .hbo, .warner, .universal, .paramount, .sony]
+=======
+    /// The followed series' schedules (the Following Calendar shelf), by TMDB id: the kept copies at once, then fresh ones.
+    private(set) var following: [Int: AirSchedule] = [:]
+    static let feeds: [TMDBCatalog.Feed] = [.featured, .trending, .nowPlaying, .onTheAir, .variety, .chinese, .television, .animation, .topMovies, .topTelevision, .family, .kids, .netflix, .disney, .appleTV, .hbo, .warner, .universal, .paramount, .sony]
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     func items(_ feed: TMDBCatalog.Feed) -> [TMDBCatalog.Item] { pages[feed]?.items ?? [] }
 
     private enum LoadResult: Sendable {
@@ -32,16 +43,24 @@ import TVCore
     func load(refresh: Bool = false) async {
         guard !loading else { return }
         loading = true
-        defer { loading = false }
+        defer { loading = false; loaded = true }
         let pending = Self.feeds.filter { refresh || pages[$0] == nil }
+<<<<<<< HEAD
         await withTaskGroup(of: LoadResult.self) { group in
             group.addTask { .collections(try? await TMDBCatalog.collections()) }
             for kind in [TMDBCalendar.Kind.anime, .tv] {
                 group.addTask { .calendar(kind, try? await TMDBCalendar.week(kind)) }
             }
+=======
+        async let metadata = try? TMDBCatalog.collections()
+        async let anime = try? TMDBCalendar.week(.anime)
+        async let series = try? TMDBCalendar.week(.tv, region: .all)
+        await withTaskGroup(of: (TMDBCatalog.Feed, TMDBCatalog.Page?).self) { group in
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             for feed in pending {
                 group.addTask { .page(feed, try? await TMDBCatalog.page(feed)) }
             }
+<<<<<<< HEAD
             for await result in group {
                 guard !Task.isCancelled else { group.cancelAll(); break }
                 switch result {
@@ -55,8 +74,24 @@ import TVCore
                 case let .calendar(kind, week):
                     if let week { calendar[kind] = week }
                 }
+=======
+            for await (feed, page) in group {
+                guard !Task.isCancelled else { continue }
+                if feed == .featured { featuredAnswered = true }
+                if let page { pages[feed] = page; failures.remove(feed) }
+                // The carousel falls back to Trending This Week instead (and before the Worker serves `featured`).
+                else if feed != .featured { failures.insert(feed) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             }
         }
+    }
+
+    func loadFollowing(_ ids: [Int]) async {
+        guard !ids.isEmpty else { following = [:]; return }
+        let kept = await AirSchedules.shared.cached(ids)
+        if following.isEmpty { following = kept }
+        let fresh = await AirSchedules.shared.schedules(ids)
+        if !Task.isCancelled { following = kept.merging(fresh) { _, new in new } }
     }
 
     func loadDouban(refresh: Bool = false) async {
@@ -83,19 +118,29 @@ import TVCore
 /// Catalog layout: a 1.5:1 portrait hero, 17 pt gutters,
 /// 116 × 174 pt covers, and a wider landscape rail for the weekly trend list.
 struct DiscoverView: View {
+    @Environment(Store.self) private var store
+    @Environment(\.colorScheme) private var systemScheme
     @State private var model = DiscoverModel()
     @State private var heroState = DiscoverHeroState()
     @State private var onScreen = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var editing = false
     @State private var searchShown = false
+    /// Scrolled past the hero's foot: on the Mac the toolbar's scroll edge comes back.
+    @State private var pastHero = false
     @Environment(\.openRoute) private var openRoute
     #if os(tvOS)
     @FocusState private var tvFocus: DiscoverTVFocus?
     #endif
-    @AppStorage("discover.hiddenSections") private var hiddenSections = ""
+    @StoredSetting("discover.hiddenSections") private var hiddenSections = ""
+    /// The shelves in the viewer's order (#3663), Featured Titles always first.
+    @StoredSetting("discover.sectionOrder") private var sectionOrder = ""
     /// Douban's lists are in Chinese: shown by default only when the app is.
+<<<<<<< HEAD
     @AppStorage("discover.doubanShown") private var doubanShown = TMDBMatch.language.hasPrefix("zh")
+=======
+    @StoredSetting("discover.doubanShown") private var doubanShown = TMDBMatch.language.hasPrefix("zh")
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// IMDb's and Douban's charts of the day (#631), or this week's TMDB trending titles when those didn't load.
     /// Not trending while they still may: the carousel would change under the viewer.
     private var featured: [TMDBCatalog.Item] {
@@ -104,16 +149,25 @@ struct DiscoverView: View {
         return Array(model.items(.trending).filter { $0.poster != nil }.prefix(8))
     }
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
 
         // Turning Featured Titles off in Edit Layout also drops its backdrop, trailer and colours (#447).
         let heroShown = visible(.hero)
+=======
+        // Turning Featured Titles off in Edit Layout also drops its backdrop, trailer and colours (#447).
+        let heroShown = visible(.hero)
+        // Edit Layout and the TMDB note sit at the foot of the page: under the spinner they showed for a moment on every
+        // first visit, then the shelves pushed them away (#2036).
+        let waiting = featured.isEmpty && (model.loading || !model.loaded)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         GeometryReader { proxy in
             WithPerceptionTracking {
             let heroHeight = DiscoverLayout.heroHeight(proxy.size.width)
             ZStack(alignment: .top) {
                 if heroShown {
                     DiscoverHeroBackground(state: heroState, items: featured, width: proxy.size.width, height: heroHeight,
+<<<<<<< HEAD
                                            active: onScreen && scenePhase == .active)
                 } else {
                     DiscoverBackdrop(paint: nil, width: proxy.size.width, heroHeight: heroHeight, scrollY: 0, trailer: nil, playsTrailer: false)
@@ -135,43 +189,74 @@ struct DiscoverView: View {
                                     #if !os(tvOS)
                                     .font(.subheadline).frame(maxWidth: .infinity).padding()
                                     #endif
+=======
+                                           // The search's cover is see-through (#2610): the trailer stops under it.
+                                           active: onScreen && scenePhase == .active && !searchShown)
+                } else {
+                    DiscoverBackdrop(paint: nil, width: proxy.size.width, heroHeight: heroHeight, scrollY: 0, trailer: nil, playsTrailer: false, plainFollowsScheme: true)
+                }
+                ScrollView {
+                    let sections = DiscoverSection.ordered(sectionOrder).filter(visible)
+                    let heroFirst = sections.first == .hero
+                    VStack(alignment: .leading, spacing: 30) {
+                        if waiting {
+                            ProgressView().frame(maxWidth: .infinity).frame(height: heroShown ? min(proxy.size.width * 1.5, 660) : 160)
+                        }
+                        // The hero at the top stays out of the lazy stack: in it, the hero was thrown away whenever it
+                        // scrolled off and its pager built again on the way back up, a dropped frame or two each time.
+                        if heroFirst { sectionView(.hero, width: proxy.size.width) }
+                        DiscoverRows {
+                            ForEach(heroFirst ? Array(sections.dropFirst()) : sections) { section in
+                                sectionView(section, width: proxy.size.width)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                             }
-                            #if os(tvOS)
-                            .controlButton().frame(maxWidth: .infinity)
-                            #else
-                            .buttonStyle(.plain)
-                            #endif
-                            .accessibilityIdentifier("discover.retry")
-                        }
-                        if !model.loading, model.pages.values.allSatisfy({ $0.items.isEmpty }) {
-                            EmptyResults(symbol: "film", title: L10n.text("No Titles Available"), message: L10n.text("Please try again later."),
-                                         // The failure row above already offers a retry.
-                                         action: model.failures.isEmpty && !model.collectionsFailed ? L10n.text("Try Again") : nil) { Task { await model.load() } }
-                        }
-                        Button { editing = true } label: {
-                            Label(L10n.text("Edit Layout"), systemImage: "slider.horizontal.3")
-                                #if !os(tvOS)
-                                .font(.subheadline).padding(18).glassSurface(.regular, in: Capsule())
+                            if !model.failures.isEmpty || model.collectionsFailed {
+                                Button { Task { await model.load() } } label: {
+                                    Label(L10n.text("Some lists couldn't load. Try again."), systemImage: "arrow.clockwise")
+                                        #if !os(tvOS)
+                                        .font(.subheadline).frame(maxWidth: .infinity).padding()
+                                        #endif
+                                }
+                                #if os(tvOS)
+                                .controlButton().frame(maxWidth: .infinity)
+                                #else
+                                .buttonStyle(.plain)
                                 #endif
+                                .accessibilityIdentifier("discover.retry")
+                            }
+                            if !model.loading, model.loaded, model.pages.values.allSatisfy({ $0.items.isEmpty }) {
+                                EmptyResults(symbol: "film", title: L10n.text("No Titles Available"), message: L10n.text("Please try again later."),
+                                             // The failure row above already offers a retry.
+                                             action: model.failures.isEmpty && !model.collectionsFailed ? L10n.text("Try Again") : nil) { Task { await model.load() } }
+                            }
+                            if !waiting {
+                                Button { editing = true } label: {
+                                    Label(L10n.text("Edit Layout"), systemImage: "slider.horizontal.3")
+                                        #if !os(tvOS)
+                                        .font(.subheadline).padding(18).glassSurface(.regular, in: Capsule())
+                                        #endif
+                                }
+                                // On tvOS .plain lays its focus platter under the glass capsule; one glass control instead.
+                                #if os(tvOS)
+                                .controlButton()
+                                #else
+                                .buttonStyle(.plain)
+                                #endif
+                                .frame(maxWidth: .infinity).padding(.top, 10)
+                                HStack(spacing: 8) {
+                                    TMDBBadge()
+                                    Text(L10n.text("This product uses the TMDB API but is not endorsed or certified by TMDB."))
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }.padding(.horizontal, DiscoverLayout.gutter).padding(.vertical, 20)
+                            }
                         }
-                        // On tvOS .plain lays its focus platter under the glass capsule; one glass control instead.
-                        #if os(tvOS)
-                        .controlButton()
-                        #else
-                        .buttonStyle(.plain)
-                        #endif
-                        .frame(maxWidth: .infinity).padding(.top, 10)
-                        HStack(spacing: 8) {
-                            TMDBBadge()
-                            Text(L10n.text("This product uses the TMDB API but is not endorsed or certified by TMDB."))
-                                .font(.caption2).foregroundStyle(.white.opacity(0.5))
-                        }.padding(.horizontal, DiscoverLayout.gutter).padding(.vertical, 20)
                     }
                     .padding(.bottom, 28)
                     #if os(tvOS)
                     // Without the hero the first shelf would sit under the search button.
                     .padding(.top, heroShown ? 0 : 150)
                     #endif
+<<<<<<< HEAD
                     .background {
                         WithPerceptionTracking {
                         GeometryReader { geometry in
@@ -187,6 +272,24 @@ struct DiscoverView: View {
                 .coordinateSpace(name: "discoverScroll")
                 .modifier(DiscoverScrollObserver(offset: Binding(get: { heroState.scrollY }, set: { heroState.scrollY = $0 })))
                 .tvScrollIndicators(.hidden)
+=======
+                    .modifier(DiscoverScrollReader(space: "discoverScroll"))
+                }
+                .coordinateSpace(name: "discoverScroll")
+                .modifier(DiscoverScrollObserver { value in
+                    // Past the hero's foot the backdrop has faded out and nothing else follows the scroll: the offset
+                    // stops there, so scrolling the shelves no longer draws the backdrop again on every frame (#3412).
+                    let y = min(value, heroHeight)
+                    if heroState.scrollY != y { heroState.scrollY = y }
+                    // Only crossing the hero's foot changes the toolbar, so scrolling doesn't evaluate the page again.
+                    let past = value > heroHeight - 140
+                    if pastHero != past { pastHero = past }
+                })
+                .scrollIndicators(.hidden)
+                #if DEBUG
+                .modifier(DiscoverQAAnchor())
+                #endif
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 .refreshable {
                     let loader = model
                     await withTaskGroup(of: Void.self) { group in
@@ -195,10 +298,20 @@ struct DiscoverView: View {
                     }
                 }
             }
+<<<<<<< HEAD
 
             }
         }
         .modifier(DiscoverHeroTheme(state: heroState, hero: heroShown))
+=======
+            #if os(macOS)
+            // The reader's own frame ignoring the safe area isn't enough on the Mac: what it holds still starts below the
+            // window toolbar, leaving a band over the hero.
+            .ignoresSafeArea(edges: heroShown ? .top : [])
+            #endif
+        }
+        .modifier(DiscoverHeroTheme(state: heroState, hero: heroShown, systemScheme: systemScheme))
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         .navigationTitle("")
         #if !os(macOS)
         .tvToolbar(.visible, for: .navigationBar)
@@ -206,11 +319,16 @@ struct DiscoverView: View {
         #if os(tvOS)
         .tvToolbarColorScheme(.dark, for: .navigationBar)
         #else
+<<<<<<< HEAD
         .tvToolbarColorScheme(heroShown && heroState.paint?.isDark == false ? .light : .dark, for: .navigationBar)
+=======
+        .toolbarColorScheme(heroShown ? (heroState.paint?.isDark == false ? .light : .dark) : (systemScheme == .light ? .light : .dark), for: .navigationBar)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         #endif
         #endif
         #if os(tvOS)
         .overlay(alignment: .topTrailing) {
+<<<<<<< HEAD
             Button { searchShown = true } label: {
                 Image(systemName: "text.magnifyingglass").font(.system(size: 28))
                     .frame(width: 76, height: 76).glassSurface(.regular, in: Circle())
@@ -219,16 +337,36 @@ struct DiscoverView: View {
                 .onMoveCommand { direction in
                     if direction == .down, heroShown, !featured.isEmpty {
                         tvFocus = .page(featured.firstIndex { $0.key == heroState.id } ?? 0)
+=======
+            HStack(spacing: 24) {
+                // The assistant, once turned on in Settings (App/Agent).
+                AssistantTVButton()
+                Button { searchShown = true } label: {
+                    Image(systemName: "text.magnifyingglass").font(.system(size: 28))
+                        .frame(width: 76, height: 76).glassSurface(.regular, in: Circle())
+                }.tileButton()
+                    .focused($tvFocus, equals: .search)
+                    .onMoveCommand { direction in
+                        if direction == .down, heroShown, !featured.isEmpty {
+                            tvFocus = .page(featured.firstIndex { $0.key == heroState.id } ?? 0)
+                        }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                     }
-                }
-                .accessibilityLabel(L10n.text("Search Catalog"))
-                .accessibilityIdentifier("discover.home.search")
+                    .accessibilityLabel(L10n.text("Search Catalog"))
+                    .accessibilityIdentifier("discover.home.search")
+            }
                 .padding(.trailing, 50)
                 .frame(maxWidth: .infinity, alignment: .trailing).focusSection()
                 .padding(.top, 50)
         }
         #else
         .toolbar {
+            // Also at the foot of the page; up here it is found without scrolling to the end (#3663).
+            ToolbarItem(placement: .primaryAction) {
+                Button { editing = true } label: { Image(systemName: "slider.horizontal.3") }
+                    .accessibilityLabel(L10n.text("Edit Layout"))
+                    .accessibilityIdentifier("discover.editLayout")
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button { searchShown = true } label: { Image(systemName: "text.magnifyingglass") }
                     .accessibilityLabel(L10n.text("Search Catalog"))
@@ -242,12 +380,37 @@ struct DiscoverView: View {
         #else
         // Only the hero runs under the status and navigation bars; without it the first shelf starts below them.
         .ignoresSafeArea(edges: heroShown ? .top : [])
+<<<<<<< HEAD
+=======
+        #endif
+        #if os(macOS)
+        .heroUnderToolbar(heroShown && !pastHero, scheme: heroState.paint?.isDark == false ? .light : .dark)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         #endif
         .onAppear { onScreen = true }
         .onDisappear { onScreen = false }
+        #if DEBUG && !os(macOS)
+        .onAppear { QAFramePacing.startIfAsked() }
+        #endif
         .task { await model.load() }
         .task(id: doubanShown) { if doubanShown { await model.loadDouban() } }
+        #if DEBUG
+        // `-qaPage douban-list:<movie_hot_gaia|tv_hot|show_hot>` opens that list's See All once it has loaded.
+        .task(id: model.douban.count) {
+            guard !QALaunch.openedDoubanList, let page = QALaunch.page, page.hasPrefix("douban-list:"),
+                  let feed = DoubanCatalog.Feed(rawValue: String(page.dropFirst(12))), let items = model.douban[feed], !items.isEmpty
+            else { return }
+            QALaunch.openedDoubanList = true
+            openRoute?(Route { AnyView(DoubanListView(feed: feed, initial: items)) })
+        }
+        #endif
+        .task(id: store.followedShows.shows.map(\.id)) { if visible(.following) { await model.loadFollowing(store.followedShows.shows.map(\.id)) } }
+        .modifier(DiscoverToastHost())
+        #if DEBUG
+        .task { await qaFollowing() }
+        #endif
         .sheet(isPresented: $editing) {
+<<<<<<< HEAD
             WithPerceptionTracking {
             NBNavigationStack {
                 WithPerceptionTracking {
@@ -271,6 +434,13 @@ struct DiscoverView: View {
             }
         }
 
+=======
+            NavigationStack {
+                DiscoverLayoutEditor(order: $sectionOrder, shown: shown)
+                    .navigationTitle(L10n.text("Edit Layout"))
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.text("Done")) { editing = false } } }
+            }.preferredColorScheme(.dark).discoverSheetSize(width: 420, height: 620)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
     }
 
@@ -299,6 +469,8 @@ struct DiscoverView: View {
                 #endif
             }
         case .douban: doubanShelves
+        case .following: following
+        case .favorites: favorites
         case .airingAnime: airing(.anime)
         case .airingSeries: airing(.tv)
         case .nowPlaying: shelf(.nowPlaying)
@@ -314,16 +486,117 @@ struct DiscoverView: View {
         }
     }
 
+    #if DEBUG
+    /// QA: `-qaFollowShows 261315,…` follows those TMDB series; `-qaDiscoverOpen tv:<id>|movie:<id>|following` opens that page.
+    private func qaFollowing() async {
+        let defaults = UserDefaults.standard
+        if let ids = defaults.string(forKey: "qaFollowShows"), !DiscoverQA.followSeeded {
+            DiscoverQA.followSeeded = true
+            // Unstructured, so the page being rebuilt at launch (the Mac's sidebar) doesn't cancel it halfway.
+            let followed = store.followedShows
+            await Task { @MainActor in
+                for id in ids.split(separator: ",").compactMap({ Int($0) }) where !followed.contains(id) {
+                    guard let value = try? await TMDBMatch.details(.tv, id: id, season: nil) else { continue }
+                    followed.follow(TMDBCatalog.Item(id: id, mediaType: .tv, name: value.name, originalName: value.originalName, year: value.year,
+                                                     overview: value.overview, poster: value.poster, backdrop: value.backdrop, rating: value.rating, genreIDs: []))
+                }
+            }.value
+        }
+        if let page = defaults.string(forKey: "qaDiscoverOpen"), !DiscoverQA.pageOpened {
+            DiscoverQA.pageOpened = true
+            if page == "following" { openRoute?(Route { AnyView(DiscoverFollowingView()) }) }
+            else if let colon = page.firstIndex(of: ":"), let type = TMDBMatch.MediaType(rawValue: String(page[..<colon])),
+                    let id = Int(page[page.index(after: colon)...]) {
+                let item = TMDBCatalog.Item(id: id, mediaType: type, name: "", originalName: "", year: nil, overview: "", poster: nil, backdrop: nil, rating: nil, genreIDs: [])
+                openRoute?(Route { AnyView(DiscoverDetailView(item: item)) })
+            }
+        }
+    }
+    #endif
+
+    /// The followed series (#1186), the next to air first, with when and which episodes; its heading opens the coming
+    /// weeks. Only once the viewer follows something.
+    @ViewBuilder private var following: some View {
+        let shows = store.followedShows.shows
+        if !shows.isEmpty {
+            let today = DiscoverFollowing.today
+            let entries = AirSchedule.upcoming(shows, schedules: model.following, today: today)
+            VStack(alignment: .leading, spacing: 0) {
+                #if os(tvOS)
+                sectionHeading(DiscoverSection.following.title)
+                DiscoverTVNativeShelf(entries: entries.map(DiscoverFollowing.entry), identifier: "following") { index in
+                    if let index {
+                        let show = entries[index].show
+                        openRoute?(Route { AnyView(DiscoverDetailView(item: show.catalogItem)) })
+                    } else {
+                        let schedules = model.following
+                        openRoute?(Route { AnyView(DiscoverFollowingView(initial: schedules)) })
+                    }
+                }.frame(height: DiscoverLayout.posterWidth * 1.5 + DiscoverLayout.captionHeight + 48)
+                #else
+                moreHeading(DiscoverSection.following.title, identifier: "discover.more.following") {
+                    DiscoverFollowingView(initial: model.following)
+                }
+                DiscoverRail(arrowCenter: 87) {
+                    LazyHStack(alignment: .top, spacing: DiscoverLayout.spacing) {
+                        ForEach(entries) { entry in
+                            DiscoverFollowingLink(show: entry.show) {
+                                DiscoverFollowingTile(show: entry.show, caption: DiscoverFollowing.caption(entry, today: today),
+                                                      highlight: entry.day?.date == today).frame(width: DiscoverLayout.posterWidth)
+                            }
+                        }
+                    }.padding(.horizontal, DiscoverLayout.gutter)
+                }
+                #endif
+            }
+            // Followed series are kept without scores: the Worker has them (`LibraryRatings`).
+            .task(id: shows.map(\.id)) { await LibraryRatings.shared.load(shows.map(\.ratingTitle)) }
+        }
+    }
+
+    /// The movies favorited from Discover (#2782), newest first, as the shelf above opens their pages. Only once the
+    /// viewer favorites something.
+    @ViewBuilder private var favorites: some View {
+        let titles = store.followedTitles.titles
+        if !titles.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                sectionHeading(DiscoverSection.favorites.title)
+                #if os(tvOS)
+                DiscoverTVRow {
+                    ForEach(titles) { title in
+                        DiscoverFavoriteLink(title: title) {
+                            DiscoverFavoriteTile(title: title, width: DiscoverLayout.posterWidth)
+                        }
+                    }
+                }
+                #else
+                DiscoverRail(arrowCenter: 87) {
+                    LazyHStack(alignment: .top, spacing: DiscoverLayout.spacing) {
+                        ForEach(titles) { title in
+                            DiscoverFavoriteLink(title: title) {
+                                DiscoverFavoriteTile(title: title, width: DiscoverLayout.posterWidth)
+                            }
+                        }
+                    }.padding(.horizontal, DiscoverLayout.gutter)
+                }
+                #endif
+            }
+            .task(id: titles.map(\.id)) { await LibraryRatings.shared.load(titles.map(\.ratingTitle)) }
+        }
+    }
+
     /// Today's anime or series from the one before the next to air, as a shelf; its heading opens the week.
     @ViewBuilder private func airing(_ kind: TMDBCalendar.Kind) -> some View {
-        if let today = model.calendar[kind]?.today(), !today.items.isEmpty {
+        if let week = model.calendar[kind], let today = week.today(), !today.items.isEmpty {
             let next = DiscoverAiring.next(today.items)
+            let source = week.source
             VStack(alignment: .leading, spacing: 0) {
                 #if os(tvOS)
                 // The native row, as the TMDB shelves: Left from the first title brings out See All (the week page).
                 sectionHeading(kind.shelfTitle)
                 let items = DiscoverAiring.fromNow(today.items)
-                DiscoverTVNativeShelf(entries: items.map { DiscoverAiring.entry($0, next: $0.id == next) }, identifier: "calendar.\(kind.rawValue)") { index in
+                DiscoverTVNativeShelf(entries: items.map { DiscoverAiring.entry($0, next: $0.id == next, source: source) },
+                                      identifier: "calendar.\(kind.rawValue)") { index in
                     if let index {
                         let item = items[index]
                         openRoute?(Route { AnyView(DiscoverAiring.destination(item)) })
@@ -341,7 +614,8 @@ struct DiscoverView: View {
                         ForEach(DiscoverAiring.fromNow(today.items)) { item in
                             WithPerceptionTracking {
                             DiscoverAiringLink(item: item) {
-                                DiscoverAiringTile(item: item, next: item.id == next).frame(width: DiscoverLayout.posterWidth)
+                                DiscoverAiringTile(item: item, next: item.id == next, source: source)
+                                    .frame(width: DiscoverLayout.posterWidth)
                             }
                             .accessibilityIdentifier("discover.calendar.\(item.id)")
 
@@ -494,7 +768,8 @@ struct DiscoverView: View {
             }
             #else
             DiscoverRail {
-                HStack(spacing: 13) {
+                // Lazy, as the other rails: an eager stack laid out every card of the row each time it scrolled in.
+                LazyHStack(spacing: 13) {
                     ForEach([TMDBCatalog.Feed.family, .animation, .kids], id: \.self) { feed in
                         WithPerceptionTracking {
                         RouteLink { DiscoverBrowseView(title: feed.title, filter: .genre(feed == .family ? 10751 : feed == .kids ? 10762 : 16, type: feed == .family ? .movie : .tv)) } label: {
@@ -551,7 +826,7 @@ struct DiscoverView: View {
         }
         #else
         DiscoverRail {
-            HStack(spacing: 13) {
+            LazyHStack(spacing: 13) {
                 ForEach([TMDBCatalog.Feed.topTelevision, .topMovies], id: \.self) { feed in
                     WithPerceptionTracking {
                     RouteLink { DiscoverListView(feed: feed, initial: model.pages[feed]) } label: {
@@ -576,7 +851,8 @@ struct DiscoverView: View {
                         #if os(tvOS)
                         // The native row, as the TMDB shelves: Left from the first title brings out See All.
                         sectionHeading(feed.title)
-                        DiscoverTVNativeShelf(entries: items.map { .init(key: $0.id, title: $0.title, detail: $0.caption, image: $0.cover) },
+                        DiscoverTVNativeShelf(entries: items.map { .init(key: $0.id, title: $0.title, detail: $0.year.map(String.init) ?? "",
+                                                                             image: $0.cover, ratings: $0.ratingValues) },
                                               identifier: "douban.\(feed.rawValue)") { index in
                             if let index {
                                 let item = items[index]
@@ -595,7 +871,8 @@ struct DiscoverView: View {
                                 ForEach(items) { item in
                                     WithPerceptionTracking {
                                     RouteLink { DoubanTitleView(item: item) } label: {
-                                        DoubanTile(item: item).frame(width: DiscoverLayout.posterWidth)
+                                        // A light page with Featured Titles off (#4291): the captions' white would vanish.
+                                        DoubanTile(item: item, light: !visible(.hero) && systemScheme == .light).frame(width: DiscoverLayout.posterWidth)
                                     }
                                     .tmdbCardButton()
                                     .accessibilityIdentifier("discover.douban.\(feed.rawValue).\(item.id)")
@@ -659,7 +936,7 @@ struct DiscoverView: View {
     }
 
     @ViewBuilder private func collections(width: CGFloat) -> some View {
-        let feeds: [TMDBCatalog.Feed] = [.variety, .chinese]
+        let feeds: [TMDBCatalog.Feed] = [.variety, .chinese, .television]
         if feeds.contains(where: { !model.items($0).isEmpty }) {
             #if os(tvOS)
             ScrollView(.horizontal) {
@@ -674,7 +951,9 @@ struct DiscoverView: View {
             }.tvScrollClipDisabled().focusSection()
             #else
             DiscoverRail {
-                HStack(spacing: 13) {
+                // Lazy: each collection card holds a rail of its own, and an eager stack laid out every card and every
+                // title in them whenever the row scrolled into view (35-45 ms on an M5 simulator, many dropped frames).
+                LazyHStack(spacing: 13) {
                     ForEach(feeds, id: \.self) { feed in
                         WithPerceptionTracking {
                         if !model.items(feed).isEmpty {
@@ -703,18 +982,37 @@ struct DiscoverView: View {
     var dragging = false
     var paint: DiscoverPaint? { paints[id ?? firstKey ?? ""] ?? paints[firstKey ?? ""] }
     var trailer: TMDBMatch.Trailer? { details[id ?? firstKey ?? ""]?.trailer }
+    /// Titles whose cover could not be loaded.
+    var failed: Set<String> = []
+    var coverFailed: Bool {
+        let keys = [id, firstKey].compactMap { $0 }
+        return paint == nil && !keys.isEmpty && keys.allSatisfy(failed.contains)
+    }
 }
 
 private struct DiscoverHeroTheme: ViewModifier {
     let state: DiscoverHeroState
+<<<<<<< HEAD
     /// Off: Featured Titles is hidden, and the page keeps the plain dark backdrop's colours.
     let hero: Bool
+=======
+    /// Off: Featured Titles is hidden, so there is no dark poster behind the shelves.
+    let hero: Bool
+    let systemScheme: ColorScheme
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     func body(content: Content) -> some View {
         WithPerceptionTracking {
         #if os(tvOS)
         content.foregroundStyle(.white).environment(\.colorScheme, .dark)
         #else
+<<<<<<< HEAD
         let light = hero && state.paint?.isDark == false
+=======
+        // With the hero off, follow the chosen appearance: a light-mode viewer otherwise got a black
+        // Discover page while every other tab stayed light (#4291). With it on, keep the hero's own
+        // light/dark choice so the white ink still reads over the poster.
+        let light = hero ? (state.paint?.isDark == false) : (systemScheme == .light)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         content.foregroundStyle(light ? Color.black : Color.white)
             .environment(\.colorScheme, light ? .light : .dark)
         #endif
@@ -746,7 +1044,8 @@ private struct DiscoverHeroBackground: View {
                 }
             } else {
                 DiscoverBackdrop(paint: state.paint, width: width, heroHeight: height, scrollY: state.scrollY,
-                                 trailer: state.trailer, playsTrailer: active && state.scrollY < height * 0.35)
+                                 trailer: state.trailer, playsTrailer: active && state.scrollY < height * 0.35,
+                                 heroCover: true, coverFailed: state.coverFailed)
                 #if os(tvOS)
                     .id(state.id ?? items.first?.key)
                     .transition(.opacity)
@@ -764,11 +1063,19 @@ private struct DiscoverHeroBackground: View {
                         group.addTask {
                             let details = try? await TMDBMatch.details(item.mediaType, id: item.id, season: nil)
                             #if os(tvOS)
-                            let url = details?.backdrop ?? item.backdrop ?? item.poster
+                            let candidates = [details?.backdrop, item.backdrop, item.poster]
                             #else
-                            let url = details?.heroPoster ?? item.poster
+                            let candidates = [details?.heroPoster, item.poster]
                             #endif
-                            let paint = if let url { await DiscoverPainter.shared.paint(url) } else { nil as DiscoverPaint? }
+                            // A missing or failed first choice must not leave the hero on a flat colour (#4564):
+                            // try each cover in order, skipping repeats so a failed URL isn't fetched twice.
+                            var seen = Set<URL>()
+                            var paint: DiscoverPaint?
+                            for url in candidates.compactMap({ $0 }) {
+                                guard seen.insert(url).inserted else { continue }
+                                paint = await DiscoverPainter.shared.paint(url)
+                                if paint != nil { break }
+                            }
                             return (item.key, details, paint)
                         }
                     }
@@ -776,7 +1083,7 @@ private struct DiscoverHeroBackground: View {
                     for await (key, details, paint) in group {
                         guard !Task.isCancelled else { group.cancelAll(); break }
                         if let details { state.details[key] = details }
-                        if let paint { state.paints[key] = paint }
+                        if let paint { state.paints[key] = paint } else { state.failed.insert(key) }
                         if let item = remaining.next() { enqueue(item) }
                     }
                 }
@@ -941,6 +1248,10 @@ private struct DiscoverNativeHeroPager: UIViewRepresentable {
         layout.minimumLineSpacing = 0; layout.minimumInteritemSpacing = 0
         let view = HeroPagerCollectionView(frame: .zero, collectionViewLayout: layout)
         view.page = { [weak coordinator = context.coordinator] in coordinator?.selectedIndex ?? 0 }
+<<<<<<< HEAD
+=======
+        view.settle = { [weak coordinator = context.coordinator] in coordinator?.settle($0) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         view.backgroundColor = .clear; view.isPagingEnabled = true
         view.isDirectionalLockEnabled = true; view.decelerationRate = .fast
         view.showsHorizontalScrollIndicator = false
@@ -958,6 +1269,8 @@ private struct DiscoverNativeHeroPager: UIViewRepresentable {
         if let selection, let index = items.firstIndex(where: { $0.key == selection }), view.bounds.width > 0 {
             let target = CGFloat(index) * view.bounds.width
             if abs(view.contentOffset.x - target) > 1 {
+                context.coordinator.heading = index
+                context.coordinator.moving = true
                 dragging(true)
                 view.setContentOffset(CGPoint(x: target, y: 0), animated: context.transaction.animation != nil)
                 if context.transaction.animation == nil { context.coordinator.finish(view) }
@@ -967,6 +1280,10 @@ private struct DiscoverNativeHeroPager: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
         var parent: DiscoverNativeHeroPager
         var needsReload = false
+        /// A swipe or a page dot is moving the pager and `finish` has not run yet.
+        var moving = false
+        /// The page that move is heading for: where a released swipe will come to rest, or the dot's page.
+        var heading: Int?
         init(_ parent: DiscoverNativeHeroPager) { self.parent = parent }
         var selectedIndex: Int { parent.selection.flatMap { key in parent.items.firstIndex { $0.key == key } } ?? 0 }
         func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { parent.items.count }
@@ -989,7 +1306,11 @@ private struct DiscoverNativeHeroPager: UIViewRepresentable {
             }
             return cell
         }
-        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { parent.dragging(true) }
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { moving = true; heading = nil; parent.dragging(true) }
+        func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+            guard scrollView.bounds.width > 0 else { return }
+            heading = Int((targetContentOffset.pointee.x / scrollView.bounds.width).rounded())
+        }
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard scrollView.bounds.width > 0 else { return }
             parent.progress(scrollView.contentOffset.x / scrollView.bounds.width)
@@ -1000,10 +1321,47 @@ private struct DiscoverNativeHeroPager: UIViewRepresentable {
         func finish(_ scrollView: UIScrollView) {
             guard scrollView.bounds.width > 0, !parent.items.isEmpty else { parent.dragging(false); return }
             let index = min(max(Int((scrollView.contentOffset.x / scrollView.bounds.width).rounded()), 0), parent.items.count - 1)
+            moving = false; heading = nil
             parent.selection = parent.items[index].key
             parent.dragging(false)
             if needsReload, let view = scrollView as? UICollectionView { needsReload = false; view.reloadData() }
         }
+        /// Ends a move the pager can no longer end by itself. When the pager leaves the window partway through a swipe
+        /// or a page dot's animation (another tab chosen, a title opened), UIKit stops the motion where it is and sends
+        /// none of the callbacks that call `finish`: the pager stayed between two titles, with both backdrops mixed
+        /// behind it, until the next swipe. Called when the pager leaves the window and when it comes back.
+        func settle(_ view: UICollectionView) {
+            guard view.bounds.width > 0, !parent.items.isEmpty, !view.isTracking else { return }
+            let page = view.contentOffset.x / view.bounds.width
+            guard moving || view.isDecelerating || abs(page - page.rounded()) > 0.001 else { return }
+            let index = min(max(heading ?? Int(page.rounded()), 0), parent.items.count - 1)
+            let x = CGFloat(index) * view.bounds.width
+            // Setting the offset without animation also stops a deceleration that is still running.
+            view.setContentOffset(CGPoint(x: x, y: 0), animated: false)
+            finish(view)
+        }
+    }
+}
+
+/// Each page is as wide as the pager. When the pager changes size (an iPhone turned sideways, an iPad window resized),
+/// the flow layout kept the old page size and the old offset, so the titles slid out of line (#516). A new size lays
+/// the pages out again and goes back to the selected one.
+private final class HeroPagerCollectionView: UICollectionView {
+    var page: () -> Int = { 0 }
+    var settle: (UICollectionView) -> Void = { _ in }
+    private var pageSize: CGSize = .zero
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        settle(self)
+    }
+    override func layoutSubviews() {
+        guard bounds.size != pageSize, bounds.width > 0 else { return super.layoutSubviews() }
+        pageSize = bounds.size
+        collectionViewLayout.invalidateLayout()
+        super.layoutSubviews()
+        guard !isDragging, !isDecelerating else { return }
+        let x = min(CGFloat(page()) * bounds.width, max(0, contentSize.width - bounds.width))
+        if abs(contentOffset.x - x) > 0.5 { contentOffset = CGPoint(x: x, y: 0) }
     }
 }
 
@@ -1104,16 +1462,81 @@ struct DiscoverScrollKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
+#if DEBUG
+/// `-qaDiscoverOffset 700`: Discover scrolls that many points down once its shelves are in, for screenshots of them.
+private struct DiscoverQAAnchor: ViewModifier {
+    func body(content: Content) -> some View {
+        if let y = UserDefaults.standard.string(forKey: "qaDiscoverOffset").flatMap(Double.init) {
+            if #available(iOS 18, macOS 15, tvOS 18, *) { content.modifier(Offset(y: y)) } else { content }
+        } else { content }
+    }
+
+    @available(iOS 18, macOS 15, tvOS 18, *)
+    private struct Offset: ViewModifier {
+        let y: Double
+        @State private var position = ScrollPosition()
+
+        func body(content: Content) -> some View {
+            content.scrollPosition($position).task {
+                try? await Task.sleep(for: .seconds(6))
+                position.scrollTo(y: y)
+            }
+        }
+    }
+}
+#endif
+
+/// The scroll offset as a preference, for `DiscoverScrollObserver` on iOS 17 and tvOS 17, which have no
+/// `onScrollGeometryChange`. Later systems leave it out: it changed on every frame of a scroll and went up through the
+/// whole page for nothing (#3412).
+struct DiscoverScrollReader: ViewModifier {
+    let space: String
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 18, macOS 15, tvOS 18, *) {
+            content
+        } else {
+            content.background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: DiscoverScrollKey.self, value: -geometry.frame(in: .named(space)).minY)
+                }
+            }
+        }
+    }
+}
+
+/// Hands the scroll offset to `action` on every change. An action, not a `Binding`: SwiftUI reads a binding's value
+/// whenever it updates the view holding it, so a getter reading the page's scroll state made the page depend on the
+/// offset, and every frame of a scroll evaluated it again.
 struct DiscoverScrollObserver: ViewModifier {
-    @Binding var offset: CGFloat
+    let action: (CGFloat) -> Void
     @ViewBuilder func body(content: Content) -> some View {
         WithPerceptionTracking {
         if #available(iOS 18, macOS 15, tvOS 18, *) {
             content.onScrollGeometryChange(for: CGFloat.self) { geometry in
                 geometry.contentOffset.y + geometry.contentInsets.top
-            } action: { _, value in offset = value }
+            } action: { _, value in action(value) }
         } else {
-            content.onPreferenceChange(DiscoverScrollKey.self) { offset = $0 }
+            content.onPreferenceChange(DiscoverScrollKey.self) { action($0) }
+        }
+    }
+}
+
+/// The hero's title: TMDB often returns a logo URL whose image is missing or cannot load. Keep the
+/// text title as the fallback so the top of the hero is never blank (#4564). Recreated when the
+/// logo URL changes, so a failed load on one title doesn't hide the next title's logo.
+private struct DiscoverHeroLogo: View {
+    let item: TMDBCatalog.Item
+    let logo: URL?
+    @State private var failed = false
+    var body: some View {
+        Group {
+            if let logo, !failed {
+                TMDBArtwork(url: logo, maxPixels: 1000, fill: false, onFailure: { failed = true })
+                    .accessibilityLabel(item.name)
+            } else {
+                Text(item.name).font(.system(size: 40, weight: .semibold))
+                    .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.6)
+            }
         }
 
         }
@@ -1129,15 +1552,8 @@ private struct DiscoverHero: View {
             WithPerceptionTracking {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
-                Group {
-                    if let logo = details?.logo {
-                        TMDBArtwork(url: logo, maxPixels: 1000, fill: false)
-                            .accessibilityLabel(item.name)
-                    } else {
-                        Text(item.name).font(.system(size: 40, weight: .semibold))
-                            .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.6)
-                    }
-                }
+                DiscoverHeroLogo(item: item, logo: details?.logo)
+                    .id("\(item.key)-\(details?.logo?.absoluteString ?? "text")")
                 .frame(width: proxy.size.width * 0.8, height: 145, alignment: .bottom)
                 .padding(.bottom, 15)
                 Text([details?.genres.prefix(2).joined(separator: " / ") ?? item.genreNames,
@@ -1146,12 +1562,16 @@ private struct DiscoverHero: View {
                 Text("「\(item.name)」" + item.overview)
                     .font(.system(size: 12)).lineLimit(2).multilineTextAlignment(.center)
                     .frame(height: 34, alignment: .top).padding(.top, 5)
+<<<<<<< HEAD
                 HStack(spacing: 4) {
                     if let rating = item.rating {
                         TMDBBadge()
                         Text(rating, format: .number.precision(.fractionLength(1))).font(.system(size: 11))
                     }
                 }.frame(height: 14).padding(.top, 5)
+=======
+                CatalogRatings(item: item.addingRatings(details?.ratings), size: 14, onPicture: true).frame(height: 24).padding(.top, 6)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             }
             .padding(.horizontal, 30).padding(.bottom, 42)
             .frame(width: proxy.size.width, height: proxy.size.height)
@@ -1187,6 +1607,7 @@ struct DiscoverTile: View {
                 }
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.name).font(.system(size: DiscoverLayout.caption)).lineLimit(1)
+<<<<<<< HEAD
                 HStack(spacing: 5) {
                     if let year = item.year { Text(String(year)) }
                     if landscape, !item.genreNames.isEmpty { Text(item.genreNames).lineLimit(1) }
@@ -1195,6 +1616,18 @@ struct DiscoverTile: View {
                     }
                 }.font(.system(size: DiscoverLayout.secondary, design: .rounded)).foregroundStyle(.primary.opacity(0.56))
             }.frame(maxWidth: .infinity, alignment: .leading).frame(height: DiscoverLayout.captionHeight)
+=======
+                // The year, then the scores' badges, on the one line every row's cards share (#467): "2026 · [TMDB] 7.2". A
+                // wide card (Trending) shows its genres only without scores, so its row reads the same card to card.
+                CatalogRatings(item: item, size: DiscoverLayout.secondary, compact: true,
+                               facts: [item.year.map(String.init) ?? "", landscape ? item.genreNames : ""],
+                               firstFactOnly: true)
+                    .frame(height: DiscoverLayout.secondary + 4, alignment: .leading)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+                // Center the caption in its fixed-height box, as DoubanTile does, so the title keeps the same
+                // breathing room under the poster. A topLeading alignment glued TMDB titles to the artwork (#4436).
+                .frame(height: DiscoverLayout.captionHeight)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
         .accessibilityElement(children: .combine)
 
@@ -1228,7 +1661,7 @@ private struct DiscoverCollection: View {
                     }.frame(width: 450, height: 270).clipped()
                 }.buttonStyle(.plain)
                 ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: 27.5) {
+                    LazyHStack(alignment: .top, spacing: 27.5) {
                         ForEach(items, id: \.key) { item in
                             WithPerceptionTracking {
                             RouteLink { DiscoverDetailView(item: item) } label: {
@@ -1426,14 +1859,25 @@ struct DiscoverTVGrid<Chips: View, Footer: View>: View {
     }
 
     private func tile(_ item: TMDBCatalog.Item) -> some View {
+<<<<<<< HEAD
         let caption = [item.date ?? item.year.map(String.init),
                        showsRating ? item.rating.map { "★ " + $0.formatted(.number.precision(.fractionLength(1))) } : nil]
             .compactMap { $0 }.joined(separator: " · ")
+=======
+        let caption = item.date ?? item.year.map(String.init) ?? " "
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         return VStack(spacing: 5) {
             PosterImage(url: item.poster).frame(width: 224, height: 336)
             VStack(spacing: 0) {
                 Text(item.name).font(.system(size: 29))
+<<<<<<< HEAD
                 Text(caption.isEmpty ? " " : caption).font(.system(size: 23, weight: .medium)).foregroundStyle(.white.opacity(0.5))
+=======
+                Text(caption).font(.system(size: 23, weight: .medium)).foregroundStyle(.white.opacity(0.5))
+                if showsRating {
+                    CatalogRatings(item: item, size: 21, compact: true).frame(height: 28)
+                }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             }.lineLimit(1).cardCaption()
         }.frame(width: 224)
     }
@@ -1461,8 +1905,12 @@ private struct DiscoverTVRow<Content: View>: View {
 private struct DiscoverTVLogo: View {
     let brand: TMDBCatalog.Brand
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
         AsyncImage(url: brand.logo) { phase in
+=======
+        AsyncImage(url: MetadataProxy.route(brand.logo)) { phase in
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             if let image = phase.image { image.renderingMode(.template).resizable().scaledToFit() }
             else { Text(brand.name).font(.system(size: 32, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6) }
         }
@@ -1624,7 +2072,7 @@ private struct DiscoverBrandCard: View {
             }.rotationEffect(.degrees(16)).offset(x: width * 0.38, y: 6)
             LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .leading, endPoint: .trailing)
             HStack {
-                AsyncImage(url: brand.logo) { phase in
+                AsyncImage(url: MetadataProxy.route(brand.logo)) { phase in
                     if let image = phase.image { image.renderingMode(.template).resizable().scaledToFit() }
                     else { Text(brand.name).font(.system(size: 24, weight: .semibold)) }
                 }.frame(width: width * 0.44, height: 64)
@@ -1686,6 +2134,9 @@ private struct DiscoverRankingCard: View {
 private struct DiscoverListView: View {
     let feed: TMDBCatalog.Feed
     let initial: TMDBCatalog.Page?
+    #if !os(tvOS)
+    @StoredSetting(DiscoverGridSize.key) private var gridSize = DiscoverGridSize.large
+    #endif
     @State private var items: [TMDBCatalog.Item] = []
     @State private var page = 0
     @State private var totalPages = 1
@@ -1717,8 +2168,12 @@ private struct DiscoverListView: View {
         }
         #else
         ScrollView {
+<<<<<<< HEAD
             LazyVGrid(columns: [GridItem(.adaptive(minimum: DiscoverLayout.posterWidth), spacing: DiscoverLayout.spacing)], alignment: .leading, spacing: 22) {
                 WithPerceptionTracking {
+=======
+            LazyVGrid(columns: gridSize.columns, alignment: .leading, spacing: gridSize.rowSpacing) {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 ForEach(items, id: \.key) { item in
                     WithPerceptionTracking {
 
@@ -1749,6 +2204,7 @@ private struct DiscoverListView: View {
         }
         .foregroundStyle(.white).preferredColorScheme(.dark)
         .navigationTitle(feed.title)
+        .toolbar { ToolbarItem(placement: .primaryAction) { DiscoverGridSizeMenu(size: $gridSize) } }
         .task {
             if items.isEmpty { await loadMore() }
         }
@@ -1799,20 +2255,32 @@ private extension TMDBCatalog.Feed {
         }
     }
     var collectionTitle: String {
-        self == .variety ? L10n.text("Popular Variety Shows") : L10n.text("Popular Chinese Dramas")
+        switch self {
+        case .variety: L10n.text("Popular Variety Shows")
+        case .chinese: L10n.text("Popular Chinese Dramas")
+        case .television: L10n.text("Popular TV Shows")
+        default: title
+        }
     }
 }
 
 #if DEBUG
-@MainActor private enum DiscoverQA { static var calendarOpened = false }
+@MainActor private enum DiscoverQA { static var calendarOpened = false, followSeeded = false, pageOpened = false }
 #endif
 
 private enum DiscoverSection: String, CaseIterable, Identifiable {
-    case hero, airingAnime, airingSeries, douban, nowPlaying, onTheAir, trending, collections, animation, people, networks, genres, rankings, companies
+    case hero, following, favorites, airingAnime, airingSeries, douban, nowPlaying, onTheAir, trending, collections, animation, people, networks, genres, rankings, companies
     var id: String { rawValue }
+    /// The shelves in the saved order (comma-separated), Featured Titles first: it is the top of the page (#3663).
+    static func ordered(_ saved: String) -> [DiscoverSection] {
+        let shelves = allCases.filter { $0 != .hero }.map(\.rawValue)
+        return [.hero] + RowOrder.arrange(saved.split(separator: ",").map(String.init), defaults: shelves).compactMap(DiscoverSection.init)
+    }
     var title: String {
         switch self {
         case .hero: L10n.text("Featured Titles")
+        case .following: L10n.text("Following Calendar")
+        case .favorites: L10n.text("Favorite Movies")
         case .airingAnime: TMDBCalendar.Kind.anime.shelfTitle
         case .airingSeries: TMDBCalendar.Kind.tv.shelfTitle
         case .douban: L10n.text("Douban Hot Lists")
@@ -1891,6 +2359,58 @@ private struct DiscoverTVShelf: View {
 }
 #endif
 
+#if !os(tvOS)
+/// How big a See All page draws its posters (#3915): Large is the grid as it was, two to a row on most iPhones;
+/// Medium fits three and Small four. Every See All page of Discover shares the choice.
+enum DiscoverGridSize: String, CaseIterable, Identifiable {
+    case large, medium, small
+    static let key = "discover.gridSize"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .large: L10n.text("Large")
+        case .medium: L10n.text("Medium")
+        case .small: L10n.text("Small")
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .large: "square.grid.2x2"
+        case .medium: "square.grid.3x3"
+        case .small: "square.grid.4x3.fill"
+        }
+    }
+    /// The narrowest a poster may be: the grid fits as many as this allows.
+    private var posterWidth: CGFloat {
+        switch self {
+        case .large: DiscoverLayout.posterWidth
+        case .medium: 96
+        case .small: 72
+        }
+    }
+    var columns: [GridItem] { [GridItem(.adaptive(minimum: posterWidth), spacing: self == .small ? 10 : DiscoverLayout.spacing, alignment: .top)] }
+    var rowSpacing: CGFloat { self == .large ? 22 : 16 }
+}
+
+/// The See All pages' poster size menu, in the navigation bar.
+struct DiscoverGridSizeMenu: View {
+    @Binding var size: DiscoverGridSize
+    var body: some View {
+        let title = L10n.text("Poster Size")
+        Menu {
+            Picker(title, selection: $size) {
+                ForEach(DiscoverGridSize.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label(title, systemImage: size.symbol)
+        }
+        .accessibilityIdentifier("discover.gridSize")
+        .help(title)
+    }
+}
+#endif
+
 // MARK: Douban
 
 extension DoubanCatalog.Feed {
@@ -1910,9 +2430,34 @@ private extension DoubanCatalog.Item {
     }
 }
 
+extension DoubanCatalog.Item {
+    /// Douban's score as a badge.
+    var ratingValues: [RatingValue] {
+        guard let rating, rating > 0 else { return [] }
+        return [RatingValue(site: .douban, score: rating.formatted(.number.precision(.fractionLength(1))), name: L10n.text("Douban"))]
+    }
+}
+
+/// The year, then Douban's score as its badge, on one line under a Douban cover.
+private struct DoubanCaption: View {
+    let item: DoubanCatalog.Item
+    var size = DiscoverLayout.secondary
+    // These captions sit on the dark Discover backdrop (and its See All pages), so the year and the score must stay
+    // white whatever the surrounding color scheme: `Color.primary` resolves to black when a light scheme leaks in,
+    // leaving both unreadable on the dark cover (#3235).
+    var factsColor = Color.white.opacity(0.56)
+    var badgeColor = Color.white.opacity(0.8)
+    var body: some View {
+        CardFactsLine(facts: [item.year.map(String.init) ?? ""], values: item.ratingValues, size: size,
+                      factsColor: factsColor, badgeColor: badgeColor)
+    }
+}
+
 /// A Douban title as Discover draws its covers, with the year and Douban's score under it.
 private struct DoubanTile: View {
     let item: DoubanCatalog.Item
+    /// On Discover's own light page (Featured Titles off, light appearance), not on a dark cover.
+    var light = false
     var body: some View {
         WithPerceptionTracking {
         #if os(tvOS)
@@ -1920,7 +2465,7 @@ private struct DoubanTile: View {
             PosterImage(url: item.cover).frame(width: DiscoverLayout.posterWidth, height: DiscoverLayout.posterWidth * 1.5)
             VStack(spacing: 0) {
                 Text(item.title).font(.system(size: DiscoverLayout.caption))
-                Text(item.caption.isEmpty ? " " : item.caption).font(.system(size: DiscoverLayout.secondary, weight: .medium)).foregroundStyle(.white.opacity(0.5))
+                DoubanCaption(item: item, factsColor: .white.opacity(0.5))
             }.lineLimit(1).cardCaption()
         }.frame(width: DiscoverLayout.posterWidth)
         #else
@@ -1939,8 +2484,10 @@ private struct DoubanTile: View {
                 }
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title).font(.system(size: DiscoverLayout.caption)).lineLimit(1)
-                Text(item.caption).lineLimit(1)
-                    .font(.system(size: DiscoverLayout.secondary, design: .rounded)).foregroundStyle(.primary.opacity(0.56))
+                Group {
+                    if light { DoubanCaption(item: item, factsColor: .black.opacity(0.5), badgeColor: .black.opacity(0.7)) }
+                    else { DoubanCaption(item: item) }
+                }.frame(height: DiscoverLayout.secondary + 4, alignment: .leading)
             }.frame(maxWidth: .infinity, alignment: .leading).frame(height: DiscoverLayout.captionHeight)
         }
         .accessibilityElement(children: .combine)
@@ -1954,6 +2501,9 @@ private struct DoubanTile: View {
 private struct DoubanListView: View {
     let feed: DoubanCatalog.Feed
     @State private var items: [DoubanCatalog.Item]
+    #if !os(tvOS)
+    @StoredSetting(DiscoverGridSize.key) private var gridSize = DiscoverGridSize.large
+    #endif
     @State private var loading = false
     @State private var failed = false
     @State private var ended = false
@@ -1974,8 +2524,12 @@ private struct DoubanListView: View {
                 }
             }.padding(.top, 54)
             #else
+<<<<<<< HEAD
             LazyVGrid(columns: [GridItem(.adaptive(minimum: DiscoverLayout.posterWidth), spacing: DiscoverLayout.spacing)], alignment: .leading, spacing: 22) {
                 WithPerceptionTracking {
+=======
+            LazyVGrid(columns: gridSize.columns, alignment: .leading, spacing: gridSize.rowSpacing) {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 cells
 
                 }
@@ -1993,6 +2547,13 @@ private struct DoubanListView: View {
         .tvToolbar(.hidden, for: .navigationBar)
         #else
         .navigationTitle(feed.title)
+        .toolbar { ToolbarItem(placement: .primaryAction) { DiscoverGridSizeMenu(size: $gridSize) } }
+        #if os(iOS)
+        // This page is painted dark whatever the system setting. Without a dark toolbar scheme the title and
+        // back button use the system's light-mode ink, invisible against the dark scroll-edge background until
+        // a scroll gives the bar an opaque one; dark mode happened to work because its ink was already light.
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        #endif
         #endif
         .background {
             WithPerceptionTracking {
@@ -2050,7 +2611,8 @@ private struct DoubanTitleView: View {
     var body: some View {
         WithPerceptionTracking {
         Group {
-            if let match { DiscoverDetailView(item: match) }
+            // Douban's name goes with it: a source lists the title by the name it was released under (#2744).
+            if let match { DiscoverDetailView(item: match, doubanItem: item) }
             else if looked { card }
             else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
@@ -2070,7 +2632,7 @@ private struct DoubanTitleView: View {
             VStack(spacing: 16) {
                 PosterImage(url: item.cover).frame(width: 220, height: 330).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 Text(item.title).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
-                if !item.caption.isEmpty { Text(item.caption).font(.headline).opacity(0.7) }
+                if !item.caption.isEmpty { DoubanCaption(item: item, size: 16).font(.headline).opacity(0.7) }
                 if !item.subtitle.isEmpty { Text(item.subtitle).font(.subheadline).opacity(0.6).multilineTextAlignment(.center) }
                 DiscoverFindSourcesButton(title: item.title).padding(.top, 8).accessibilityIdentifier("discover.douban.findSources")
             }.padding(40).frame(maxWidth: .infinity)
@@ -2081,5 +2643,66 @@ private struct DoubanTitleView: View {
             }
         }
         .foregroundStyle(.white).preferredColorScheme(.dark)
+    }
+}
+
+/// Edit Layout on Discover: Featured Titles' switch, then every shelf with its switch, in order. A shelf moves by dragging
+/// (iPhone, iPad, Mac) or from its menu (everywhere; press and hold on Apple TV) (#3663).
+private struct DiscoverLayoutEditor: View {
+    @Binding var order: String
+    let shown: (DiscoverSection) -> Binding<Bool>
+    var body: some View {
+        let shelves = DiscoverSection.ordered(order).filter { $0 != .hero }
+        let save: ([String]) -> Void = { order = $0.joined(separator: ",") }
+        List {
+            Section { toggle(.hero) }
+            Section {
+                ForEach(shelves) { section in
+                    toggle(section).contextMenu {
+                        let ids = shelves.map(\.rawValue), index = shelves.firstIndex(of: section) ?? 0
+                        Button { save(RowOrder.step(ids, section.rawValue, by: -1)) } label: { Label(L10n.text("Move Up"), systemImage: "arrow.up") }
+                            .disabled(index == 0)
+                        Button { save(RowOrder.step(ids, section.rawValue, by: 1)) } label: { Label(L10n.text("Move Down"), systemImage: "arrow.down") }
+                            .disabled(index == shelves.count - 1)
+                    }
+                }
+                #if !os(tvOS)
+                .onMove { save(RowOrder.move(shelves.map(\.rawValue), fromOffsets: $0, toOffset: $1)) }
+                #endif
+            } footer: {
+                #if os(tvOS)
+                Text(L10n.text("Press and hold a shelf to move it."))
+                #else
+                Text(L10n.text("Drag a shelf to move it."))
+                #endif
+            }
+        }
+        #if os(iOS)
+        // The drag handles from the start: this page is only for arranging.
+        .environment(\.editMode, .constant(.active))
+        #endif
+    }
+
+    private func toggle(_ section: DiscoverSection) -> some View {
+        Toggle(section.title, isOn: shown(section))
+            #if !os(tvOS)
+            .settingsSwitch()
+            #endif
+            .accessibilityIdentifier("discover.layout." + section.rawValue)
+    }
+}
+
+/// Discover's sections under the hero. On iPhone and iPad an eager stack: the page's rails are built once and kept, not
+/// built again every time one scrolls back into view (a rail of covers coming in cost about 20 ms, one late frame in
+/// three while scrolling). Each rail stays a lazy row, so only its first covers are built. tvOS and the Mac keep the lazy
+/// stack.
+private struct DiscoverRows<Content: View>: View {
+    @ViewBuilder let content: Content
+    var body: some View {
+        #if os(iOS)
+        VStack(alignment: .leading, spacing: 30) { content }
+        #else
+        LazyVStack(alignment: .leading, spacing: 30) { content }
+        #endif
     }
 }

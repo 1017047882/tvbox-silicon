@@ -74,12 +74,7 @@ struct DiscoverTVHeroPager: View {
                     Text(detail?.overview ?? item.overview)
                         .font(.system(size: 24)).lineSpacing(4).lineLimit(2)
                         .frame(width: 600, alignment: .leading).foregroundStyle(.white.opacity(0.85))
-                    if let rating = item.rating {
-                        HStack(spacing: 8) {
-                            Text("TMDB").font(.system(size: 19, weight: .bold)).foregroundStyle(.cyan)
-                            Text(rating, format: .number.precision(.fractionLength(1))).font(.system(size: 23))
-                        }
-                    }
+                    CatalogRatings(item: item.addingRatings(detail?.ratings), size: 26, onPicture: true).frame(minHeight: 44)
                 }
                 .padding(.horizontal, DiscoverLayout.gutter).padding(.bottom, 64)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -171,6 +166,12 @@ struct DiscoverTVNativeShelf: UIViewControllerRepresentable {
         let image: URL?
         /// The detail in the accent colour (the next title to air).
         var highlight = false
+        /// A TMDB title's scores as badges after the detail, with Douban's when the device has it.
+        var ratingItem: TMDBCatalog.Item?
+        /// Scores as badges after the detail, for titles that aren't TMDB's (Douban's lists).
+        var ratings: [RatingValue] = []
+        /// Bangumi's score beside a TMDB title's (the airing calendar's anime).
+        var bangumi: Double? = nil
     }
     let entries: [Entry]
     let identifier: String
@@ -184,8 +185,8 @@ struct DiscoverTVNativeShelf: UIViewControllerRepresentable {
     init(items: [TMDBCatalog.Item], identifier: String, landscape: Bool, select: @escaping (TMDBCatalog.Item?) -> Void) {
         let entries = items.map { item in
             Entry(key: item.key, title: item.name,
-                  detail: [item.year.map(String.init), landscape && !item.genreNames.isEmpty ? item.genreNames : nil].compactMap { $0 }.joined(separator: "  "),
-                  image: landscape ? item.backdrop ?? item.poster : item.poster)
+                  detail: [item.year.map(String.init), landscape && !item.genreNames.isEmpty ? item.genreNames : nil].compactMap { $0 }.joined(separator: " · "),
+                  image: landscape ? item.backdrop ?? item.poster : item.poster, ratingItem: item)
         }
         self.init(entries: entries, identifier: identifier, landscape: landscape) { index in select(index.map { items[$0] }) }
     }
@@ -320,10 +321,13 @@ struct DiscoverTVNativeShelf: UIViewControllerRepresentable {
         private let poster = UIImageView()
         private let title = UILabel()
         private let detail = UILabel()
+        /// The detail with the scores' badges, drawn by SwiftUI (`RatingBadgeRow`), in place of `detail`.
+        private let badges = UIImageView()
         private var posterHeight: NSLayoutConstraint!
         private var url: URL?
         private var size = CGSize.zero
         private var task: Task<Void, Never>?
+        private var ratingTask: Task<Void, Never>?
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -337,7 +341,8 @@ struct DiscoverTVNativeShelf: UIViewControllerRepresentable {
             detail.font = .systemFont(ofSize: DiscoverLayout.secondary)
             detail.textColor = UIColor(white: 1, alpha: 0.55)
             for label in [title, detail] { label.textAlignment = .center; label.lineBreakMode = .byTruncatingTail }
-            for view in [poster, title, detail] { view.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview(view) }
+            badges.contentMode = .scaleAspectFit
+            for view in [poster, title, detail, badges] { view.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview(view) }
             posterHeight = poster.heightAnchor.constraint(equalToConstant: 330)
             NSLayoutConstraint.activate([
                 poster.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -349,24 +354,46 @@ struct DiscoverTVNativeShelf: UIViewControllerRepresentable {
                 title.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
                 detail.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2),
                 detail.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-                detail.trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
+                detail.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+                badges.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 5),
+                badges.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+                badges.widthAnchor.constraint(lessThanOrEqualTo: contentView.widthAnchor)
             ])
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func prepareForReuse() {
+            super.prepareForReuse()
+            ratingTask?.cancel()
+        }
 
         // The captions move down with the poster's focus growth (about 12%, half of it below), as on the Home screen.
         override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
             super.didUpdateFocus(in: context, with: coordinator)
             let shift = isFocused ? CGAffineTransform(translationX: 0, y: posterHeight.constant * 0.06) : .identity
-            coordinator.addCoordinatedAnimations { [title, detail] in title.transform = shift; detail.transform = shift }
+            coordinator.addCoordinatedAnimations { [title, detail, badges] in title.transform = shift; detail.transform = shift; badges.transform = shift }
         }
 
         func show(_ entry: Entry, size: CGSize, identifier: String) {
+            ratingTask?.cancel()
             accessibilityIdentifier = identifier
             accessibilityLabel = [entry.title, entry.detail].filter { !$0.isEmpty }.joined(separator: "、")
             title.text = entry.title
             detail.text = entry.detail
             detail.textColor = entry.highlight ? UIColor(Brand.accent) : UIColor(white: 1, alpha: 0.55)
+            var ratings = entry.ratings
+            if let item = entry.ratingItem {
+                // A shelf shows the device's scores only, like the cards (`CatalogRatingTitle.cachedDoubanScore`).
+                ratings = RatingValue.compact(tmdb: item.tmdbScore, douban: CatalogRatingTitle(item).cachedDoubanScore(), external: item.ratings,
+                                              bangumi: entry.bangumi)
+            }
+            detail.isHidden = !ratings.isEmpty
+            badges.isHidden = ratings.isEmpty
+            badges.image = ratings.isEmpty ? nil : Self.badges(entry.detail, ratings, width: size.width, wide: size.width > size.height,
+                                                                color: entry.highlight ? Brand.accent : .white.opacity(0.55))
+            if !ratings.isEmpty {
+                accessibilityLabel = ([entry.title, entry.detail] + ratings.map(\.label)).filter { !$0.isEmpty }.joined(separator: "、")
+            }
             posterHeight.constant = size.height
             let url = entry.image
             guard url != self.url || size != self.size || poster.image == nil else { return }
@@ -378,6 +405,18 @@ struct DiscoverTVNativeShelf: UIViewControllerRepresentable {
                 guard let image = await PosterPalette.image(url), !Task.isCancelled, let self, self.url == url else { return }
                 self.poster.image = Self.cover(image, size)
             }
+        }
+
+        /// The detail and the scores' badges on one line, as the SwiftUI cards draw them, at most the cell's width.
+        static func badges(_ detail: String, _ ratings: [RatingValue], width: CGFloat, wide: Bool, color: Color) -> UIImage? {
+            // The detail's parts ("2026 · Drama") give way one by one, as on the phone's cards (`CardFactsLine`); a wide
+            // card's genres show only without scores, as there.
+            let line = CardFactsLine(facts: detail.components(separatedBy: " · "), values: ratings, size: DiscoverLayout.secondary,
+                                     firstFactOnly: wide, factsColor: color, badgeColor: color)
+            let renderer = ImageRenderer(content: line)
+            renderer.proposedSize = ProposedViewSize(width: width, height: nil)
+            renderer.scale = 2
+            return renderer.uiImage
         }
 
         /// The cover cropped to fill the poster, or a placeholder plate.
@@ -777,6 +816,7 @@ private struct DiscoverTVSearchCard: View {
                       item.genreNames.isEmpty ? nil : item.genreNames.replacingOccurrences(of: " / ", with: " · ")]
                     .compactMap { $0 }.joined(separator: " · "))
                     .font(.system(size: 23)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+<<<<<<< HEAD
                 if let rating = item.rating {
                     HStack(spacing: 8) {
                         HStack(spacing: 2) {
@@ -792,6 +832,9 @@ private struct DiscoverTVSearchCard: View {
                     }.accessibilityElement(children: .ignore)
                         .accessibilityLabel("TMDB \(rating.formatted(.number.precision(.fractionLength(1))))")
                 }
+=======
+                CatalogRatings(item: item, size: 24).frame(minHeight: 28)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 Text(item.overview).font(.system(size: 22)).foregroundStyle(.white.opacity(0.6)).lineLimit(2).lineSpacing(3)
             }.padding(.top, 12)
             Spacer(minLength: 0)

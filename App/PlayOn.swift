@@ -81,7 +81,7 @@ import AVKit
         let route = switch plan { case .source: "source"; case .channel(let channel): CloudFiles.isFile(channel.url) ? "file" : "direct" }
         Diagnostics.shared.record(.info, "play-on", "request source=\(sent.historyContext?.sourceKey ?? "-") route=\(route)")
         task?.cancel()
-        incoming = (sent.historyContext.map { "\($0.videoName) · \($0.episodeName)" } ?? sent.name, request.sender)
+        incoming = (sent.historyContext.map(\.displayName) ?? sent.name, request.sender)
         task = Task { [weak self] in
             guard let self else { return }
             defer { if !Task.isCancelled { self.incoming = nil } }
@@ -183,6 +183,7 @@ struct PlayOnButton: View {
     @Environment(Store.self) private var store
     @State private var sending: String?
     @State private var failure: (receiver: String, message: String)?
+    private var cast: CastController { .shared }
     #if os(iOS)
     @State private var airPlay = AirPlayPicker()
     #endif
@@ -190,12 +191,32 @@ struct PlayOnButton: View {
     var body: some View {
         WithPerceptionTracking {
         Menu {
+<<<<<<< HEAD
             Section(L10n.text("Play On")) {
                 ForEach(browser.receivers) { receiver in
                     WithPerceptionTracking {
                     Button { send(to: receiver) } label: { Label(receiver.name, systemImage: Self.symbol(receiver.kind)) }
 
                     }
+=======
+            if !browser.receivers.isEmpty {
+                Section(L10n.text("Play On")) {
+                    ForEach(browser.receivers) { receiver in
+                        Button { send(to: receiver) } label: { Label(receiver.name, systemImage: Self.symbol(receiver.kind)) }
+                    }
+                }
+            }
+            // TVs and boxes that take DLNA casts (#749).
+            if !cast.devices.isEmpty {
+                Section(L10n.text("TVs (DLNA)")) {
+                    ForEach(cast.devices) { device in
+                        Button { send(to: device) } label: { Label(device.name, systemImage: "tv") }
+                    }
+                    Button { cast.refresh(force: true) } label: {
+                        Label(cast.searching ? L10n.text("Searching for TVs…") : L10n.text("Search for TVs Again"), systemImage: "arrow.clockwise")
+                    }
+                    .disabled(cast.searching)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 }
             }
             #if os(iOS)
@@ -214,7 +235,7 @@ struct PlayOnButton: View {
             #else
             Group {
                 if sending != nil { ProgressView().tint(.white) }
-                else { Image(systemName: "airplay.video").font(.headline) }
+                else { Image(systemName: "airplay.video").font(.airPlayGlyph) }
             }
             .frame(width: 22, height: 22)
             #endif
@@ -230,7 +251,7 @@ struct PlayOnButton: View {
         #if os(macOS)
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .fixedSize()
-        .glassSurface(.regular.interactive(), in: Circle())
+        .playerBarButton()
         .help(L10n.text("Play on Another Device"))
         #else
         .chromeButton()
@@ -253,6 +274,16 @@ struct PlayOnButton: View {
                 send(to: receiver)
             }
         }
+        // `-qaCast <TV name>`: casts to the DLNA TV of exactly that name (never "any": real TVs and speakers answer too) once a search finds it, once per launch, after `-qaPlayOnDelay`.
+        .onChange(of: cast.devices, initial: true) { _, devices in
+            guard let wanted = UserDefaults.standard.string(forKey: "qaCast"), !Self.qaSent,
+                  let device = devices.first(where: { $0.name == wanted }) else { return }
+            Self.qaSent = true
+            Task {
+                try? await Task.sleep(for: .seconds(UserDefaults.standard.double(forKey: "qaPlayOnDelay")))
+                send(to: device)
+            }
+        }
         #if os(iOS)
         // `-qaAirPlay 1`: opens the AirPlay picker from here a few seconds in.
         .task {
@@ -270,10 +301,33 @@ struct PlayOnButton: View {
     #endif
 
     #if os(macOS)
-    /// An Apple TV while every device found is one; a screen once a Mac is among them.
-    private var symbol: String { browser.receivers.allSatisfy { $0.kind == .tv } ? "appletv" : "play.tv" }
+    /// An Apple TV while every device found is one; a screen once a Mac or a DLNA TV is among them.
+    private var symbol: String { cast.devices.isEmpty && browser.receivers.allSatisfy { $0.kind == .tv } ? "appletv" : "play.tv" }
     #endif
     private static func symbol(_ kind: PlayOn.Kind) -> String { kind == .tv ? "appletv" : "display" }
+
+    /// Casts to a DLNA TV from where it plays here, then pauses here (#749).
+    private func send(to device: DLNADevice) {
+        let playing = session.castChannel ?? channel
+        let position = session.isLive ? nil : session.player.currentTime().seconds
+        // The show and the episode, unless the episode's name already says which show.
+        let show = store.catalog(for: channel)?.video.name ?? ""
+        let title = show.isEmpty || playing.name.contains(show) ? (playing.name.isEmpty ? show : playing.name)
+            : playing.name.isEmpty ? show : show + " · " + playing.name
+        sending = device.name
+        Task {
+            defer { sending = nil }
+            do {
+                try await cast.cast(playing, title: title, from: position, to: device)
+                sent(device.name)
+            } catch is CancellationError {
+                // Another cast, Play Here or the player closing called this one off: nothing went wrong.
+            } catch {
+                Diagnostics.shared.failure("cast", "send model=\(device.model)", error)
+                failure = (device.name, error.localizedDescription)
+            }
+        }
+    }
 
     private func send(to receiver: PlayOnBrowser.Receiver) {
         let position = session.isLive ? nil : session.player.currentTime().seconds
@@ -298,6 +352,14 @@ struct PlayOnButton: View {
 #if os(iOS)
 /// The system's AirPlay picker, opened from a menu item: AVRoutePickerView has no call for that, so this
 /// taps its button.
+extension Font {
+    /// AirPlay's mark in the player's bar. Its filled screen at .headline, like the symbols beside it, looked bigger and heavier.
+    /// Every icon in the iPhone and iPad player's buttons: one size and weight, so a wide symbol (AirPlay, Picture in
+    /// Picture) and a tall one (Rotate) read as the same size.
+    static let playerGlyph = Font.system(size: 17, weight: .medium)
+    static let airPlayGlyph = playerGlyph
+}
+
 @MainActor final class AirPlayPicker {
     fileprivate let view: AVRoutePickerView = {
         let view = AVRoutePickerView()
@@ -311,7 +373,7 @@ struct PlayOnButton: View {
     }
 }
 
-private struct AirPlayPickerView: UIViewRepresentable {
+struct AirPlayPickerView: UIViewRepresentable {
     let picker: AirPlayPicker
     func makeUIView(context: Context) -> AVRoutePickerView { picker.view }
     func updateUIView(_ view: AVRoutePickerView, context: Context) {}

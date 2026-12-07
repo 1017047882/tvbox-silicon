@@ -3,10 +3,29 @@ import Foundation
 
 /// How long and how wide a subtitle search runs (#576 M2).
 public struct SubtitleSearchPolicy: Sendable {
+<<<<<<< HEAD
     /// Each source gets this long.
     public var perSource: Double = 3
     /// The whole search ends by this, whatever is still out.
     public var total: Double = 3
+=======
+    /// Settings › Subtitle Sources › Search Time Limit (#967): seconds a search waits, for each source and in all.
+    public static let timeLimitKey = "subtitleSearchSeconds"
+    public static let timeLimits: [Double] = [3, 5, 8, 15, 30]
+    /// 3 s left OpenSubtitles out of many searches (#967). Results still show as each source answers, so a longer
+    /// limit only waits longer for the slow ones.
+    public static let defaultTimeLimit: Double = 8
+    /// The viewer's choice, else the default (also for a value that isn't one of `timeLimits`).
+    public static func timeLimit(_ defaults: UserDefaults = .standard) -> Double {
+        let value = defaults.double(forKey: timeLimitKey)
+        return timeLimits.contains(value) ? value : defaultTimeLimit
+    }
+
+    /// Each source gets this long.
+    public var perSource: Double = SubtitleSearchPolicy.defaultTimeLimit
+    /// The whole search ends by this, whatever is still out.
+    public var total: Double = SubtitleSearchPolicy.defaultTimeLimit
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// Sources asked at once.
     public var parallel = 3
     /// The most results kept from one source.
@@ -56,15 +75,24 @@ public actor SubtitleSearch {
         self.policy = policy; self.files = files
     }
 
+<<<<<<< HEAD
     /// The search's progress, ending with `finished`. Stopping the stream stops the search.
     public nonisolated func search(_ hint: SubtitleHint, sources: [SubtitleSearchSource]) -> AsyncStream<SubtitleSearchProgress> {
         AsyncStream { continuation in
             let task = Task { await self.run(hint, sources: sources) { continuation.yield($0) }; continuation.finish() }
+=======
+    /// The search's progress, ending with `finished`. Stopping the stream stops the search. `seconds`, when given,
+    /// is the time limit for each source and for the whole search, in place of the policy's.
+    public nonisolated func search(_ hint: SubtitleHint, sources: [SubtitleSearchSource], within seconds: Double? = nil) -> AsyncStream<SubtitleSearchProgress> {
+        AsyncStream { continuation in
+            let task = Task { await self.run(hint, sources: sources, within: seconds) { continuation.yield($0) }; continuation.finish() }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             continuation.onTermination = { _ in task.cancel() }
         }
     }
 
     /// The search, all at once (for tests and callers that don't show progress).
+<<<<<<< HEAD
     public func results(_ hint: SubtitleHint, sources: [SubtitleSearchSource]) async -> SubtitleSearchProgress {
         var last = SubtitleSearchProgress()
         for await progress in search(hint, sources: sources) { last = progress }
@@ -73,6 +101,17 @@ public actor SubtitleSearch {
 
     /// @brief Publishes Sendable progress snapshots; only this actor mutates search state.
     private func run(_ hint: SubtitleHint, sources: [SubtitleSearchSource], report: @Sendable (SubtitleSearchProgress) -> Void) async {
+=======
+    public func results(_ hint: SubtitleHint, sources: [SubtitleSearchSource], within seconds: Double? = nil) async -> SubtitleSearchProgress {
+        var last = SubtitleSearchProgress()
+        await run(hint, sources: sources, within: seconds) { last = $0 }
+        return last
+    }
+
+    private func run(_ hint: SubtitleHint, sources: [SubtitleSearchSource], within limit: Double?, report: (SubtitleSearchProgress) -> Void) async {
+        var policy = self.policy
+        if let limit { policy.perSource = limit; policy.total = limit }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         var progress = SubtitleSearchProgress()
         var found: [String: [SubtitleCandidate]] = [:]
         var waiting: [SubtitleSearchSource] = []
@@ -98,14 +137,24 @@ public actor SubtitleSearch {
         report(progress)
         guard !waiting.isEmpty else { return }
 
+<<<<<<< HEAD
         let deadline = TVInstant.now + .seconds(policy.total)
         let policy = policy
+=======
+        let deadline = ContinuousClock.now + .seconds(policy.total)
+        let limits = policy
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         await withTaskGroup(of: (SubtitleSearchSource, Result<[SubtitleCandidate], SubtitleProviderError>).self) { group in
             var queue = waiting.makeIterator()
             func next() -> Bool {
                 guard let source = queue.next() else { return false }
+<<<<<<< HEAD
                 let left = Self.seconds(TVInstant.now.duration(to: deadline))
                 let seconds = min(policy.perSource, left)
+=======
+                let left = Self.seconds(deadline - ContinuousClock.now)
+                let seconds = min(limits.perSource, left)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 group.addTask {
                     guard seconds > 0.05 else { return (source, .failure(.timeout)) }
                     do {
@@ -121,12 +170,20 @@ public actor SubtitleSearch {
                 }
                 return true
             }
+<<<<<<< HEAD
             for _ in 0..<max(1, policy.parallel) { _ = next() }
+=======
+            for _ in 0..<max(1, limits.parallel) { _ = next() }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             while let (source, result) = await group.next() {
                 if Task.isCancelled { group.cancelAll(); return }
                 switch result {
                 case .success(let list):
+<<<<<<< HEAD
                     let own = Array(rank([source.id: list], sources: [source], hint: hint).prefix(policy.perSourceLimit))
+=======
+                    let own = Array(rank([source.id: list], sources: [source], hint: hint).prefix(limits.perSourceLimit))
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                     found[source.id] = own
                     cache[cacheKey(source, hint)] = (Date(), own)
                     progress.statuses[source.id] = .found(own.count)
@@ -156,7 +213,11 @@ public actor SubtitleSearch {
         let key = source.partition + "/" + Self.digest(Data(candidate.id.utf8))
         if let cached = await files.data(for: key) {
             digests[candidate.id] = cached.digest
+<<<<<<< HEAD
             return try SubtitleDocument(id: candidate.id, name: cached.name, language: candidate.language, data: cached.data, format: cached.format ?? "")
+=======
+            return try Self.document(candidate, name: cached.name, data: cached.data, format: cached.format)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
         let seconds = policy.download
         var resource = try await Self.race(seconds: seconds) { try await source.provider.resolve(candidate, credentials: source.credentials, within: seconds) }
@@ -167,24 +228,48 @@ public actor SubtitleSearch {
             resource = try await Self.race(seconds: seconds) { try await source.provider.resolve(candidate, credentials: source.credentials, within: seconds) }
             data = try await fetch(resource, source: source, again: true)
         }
+<<<<<<< HEAD
         if data.starts(with: [0x50, 0x4B, 0x03, 0x04]) || data.starts(with: [0x52, 0x61, 0x72, 0x21]) {
             throw SubtitleProviderError.downloadFailed(L10n.text("It is an archive; only SRT, WebVTT and ASS files can be shown."))
+=======
+        if data.starts(with: [0x52, 0x61, 0x72, 0x21]) || data.starts(with: [0x37, 0x7A, 0xBC, 0xAF]) {
+            throw SubtitleProviderError.downloadFailed(L10n.text("It is a RAR or 7z archive; only ZIP archives and SRT, WebVTT and ASS files can be shown."))
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
         let name = resource.name ?? candidate.title
         let format = resource.format ?? candidate.format
         let document: SubtitleDocument
+<<<<<<< HEAD
         do { document = try SubtitleDocument(id: candidate.id, name: name, language: candidate.language, data: data, format: format ?? "") }
+=======
+        do { document = try Self.document(candidate, name: name, data: data, format: format) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         catch { throw SubtitleProviderError.downloadFailed(error.localizedDescription) }
         let digest = await files.store(data, key: key, name: name, format: format)
         digests[candidate.id] = digest
         return document
     }
 
+<<<<<<< HEAD
+=======
+    /// A downloaded result as a document. A ZIP archive (a season's upload) shows its file for the result's episode,
+    /// the best-named first (#576).
+    static func document(_ candidate: SubtitleCandidate, name: String, data: Data, format: String?) throws -> SubtitleDocument {
+        let episode = candidate.episode.map { "S\(candidate.season ?? 1)E\($0)" }
+        return try SubtitleDocument.documents(id: candidate.id, name: name, language: candidate.language, data: data, format: format ?? "",
+                                              video: episode, limit: 1)[0]
+    }
+
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// The resource's bytes. A refusal that a fresh address may cure becomes `authExpired` the first time.
     private func fetch(_ resource: SubtitleResource, source: SubtitleSearchSource, again: Bool = false) async throws -> Data {
         if let text = resource.text { return Data(text.utf8) }
         guard let url = resource.url else { throw SubtitleProviderError.downloadFailed(L10n.text("The source gave no file.")) }
+<<<<<<< HEAD
         guard source.provider.manifest.allows(url) else { throw SubtitleProviderError.blocked(url.host ?? "?") }
+=======
+        guard source.provider.manifest.allows(url) else { throw SubtitleProviderError.blocked(url.host() ?? "?") }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         if !again, let expires = resource.expires, expires < Date() { throw SubtitleProviderError.authExpired }
         do {
             return try await SubtitleFile.download(url, headers: resource.headers, limit: SubtitleFile.largest)
@@ -316,7 +401,11 @@ public actor SubtitleSearch {
             try await withCheckedThrowingContinuation { continuation in
                 gate.begin(continuation, work: Task { do { gate.finish(.success(try await work())) } catch { gate.finish(.failure(error)) } })
                 Task {
+<<<<<<< HEAD
                     try? await tvSleep(for: .seconds(seconds))
+=======
+                    try? await Task.sleep(for: .seconds(seconds))
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                     gate.finish(.failure(SubtitleProviderError.timeout))
                 }
             }
@@ -325,8 +414,14 @@ public actor SubtitleSearch {
         }
     }
 
+<<<<<<< HEAD
     static func seconds(_ duration: TVDelay) -> Double {
         return duration.seconds
+=======
+    static func seconds(_ duration: Duration) -> Double {
+        let parts = duration.components
+        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }

@@ -123,7 +123,12 @@ public enum MangaJump: Hashable, Sendable {
             if parts[0] == "search" { self = .search(parts[1]); return }
             if parts[0] == "category" {
                 let pieces = parts[1].split(separator: "@", maxSplits: 1).map(String.init)
+<<<<<<< HEAD
                 self = .category(pieces[0], param: pieces.count > 1 ? pieces[1] : nil); return
+=======
+                guard let name = pieces.first else { return nil }
+                self = .category(name, param: pieces.count > 1 ? pieces[1] : nil); return
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             }
             return nil
         }
@@ -188,7 +193,14 @@ public struct MangaSourceInfo: Sendable {
     public func text(_ key: String) -> String { translation[key] ?? key }
 
     init(_ value: Any?) throws {
+<<<<<<< HEAD
         guard let item = value as? [String: Any], let key = MangaValue.string(item["key"]) else { throw TVError.unsupported(L10n.text("This is not a Venera comic source.")) }
+=======
+        // The key becomes a file name (`<key>.js`) and a profile folder, so a key carrying a
+        // path separator would write outside the sources folder on install.
+        guard let item = value as? [String: Any], let key = MangaValue.string(item["key"]), !key.isEmpty,
+              !key.contains("/"), key != ".", key != ".." else { throw TVError.unsupported(L10n.text("This is not a Venera comic source.")) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         self.key = key
         name = MangaValue.string(item["name"]) ?? key
         version = MangaValue.string(item["version"]) ?? ""

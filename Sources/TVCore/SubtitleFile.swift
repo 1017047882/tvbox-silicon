@@ -67,6 +67,11 @@ enum SubtitleFile {
     private static func fetch(_ subtitle: ExternalSubtitle, headers: [String: String], session: URLSession) async -> Track? {
         do {
             let data = try await download(subtitle.url, headers: headers, session: session)
+<<<<<<< HEAD
+=======
+            // An archive's files are the player's to list and choose from (`ExternalSubtitles`), not one track here.
+            if SubtitleArchive.isArchive(data) { return nil }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             let cues = Self.cues(data, format: subtitle.format)
             Diagnostics.shared.record(.info, "subtitles", "file format=\(subtitle.format.isEmpty ? "-" : subtitle.format) bytes=\(data.count) cues=\(cues.count)")
             return cues.isEmpty ? nil : Track(name: subtitle.name, language: subtitle.language, cues: cues, source: subtitle.url)
@@ -81,9 +86,28 @@ enum SubtitleFile {
     /// A subtitle file's bytes, counted as they arrive: one that grows past `limit` is dropped then, not once it has
     /// all been held in memory. A Content-Length over the limit is refused before the body.
     static func download(_ url: URL, headers: [String: String], session: URLSession = .shared, limit: Int = largest) async throws -> Data {
+<<<<<<< HEAD
         var request = URLRequest(url: url, timeoutInterval: 8)
         // A plugin's loopback proxy wants none; a drive's CDN wants the video's.
         if !["127.0.0.1", "localhost"].contains(url.host ?? "") { headers.forEach { request.setValue($1, forHTTPHeaderField: $0) } }
+=======
+        // A file beside the video in Cloud Files: fetched from the drive with the drive's own headers.
+        if CloudFiles.isFile(url) {
+            let source = try await CloudFiles.source(url)
+            guard source.length <= limit else { throw SubtitleLoadError.tooLarge }
+            // Beside a video in a folder on this device.
+            if source.url.isFileURL { return try Data(contentsOf: source.url) }
+            return try await download(source.url, headers: source.headers, session: session, limit: limit, loopbackHeaders: true)
+        }
+        return try await download(url, headers: headers, session: session, limit: limit, loopbackHeaders: false)
+    }
+
+    private static func download(_ url: URL, headers: [String: String], session: URLSession, limit: Int, loopbackHeaders: Bool) async throws -> Data {
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        // A plugin's loopback proxy wants none; a drive's CDN wants the video's. A drive's own link (a WebDAV share on
+        // this machine) wants its own.
+        if loopbackHeaders || !["127.0.0.1", "localhost"].contains(url.host() ?? "") { headers.forEach { request.setValue($1, forHTTPHeaderField: $0) } }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         let (bytes, response) = try await session.bytes(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { bytes.task.cancel(); throw SubtitleLoadError.http(status) }
@@ -111,7 +135,11 @@ enum SubtitleFile {
     }
 
     static func cues(text: String, format: SubtitleDocument.Format) -> [RemuxPlan.Cue] {
+<<<<<<< HEAD
         let cues = format.isStyled ? assCues(text) : timedCues(text, webVTT: format == .vtt)
+=======
+        let cues = bccCues(text) ?? (format.isStyled ? assCues(text) : timedCues(text, webVTT: format == .vtt))
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         return cues.sorted { $0.start < $1.start }
     }
 
@@ -146,6 +174,7 @@ enum SubtitleFile {
         if let text = String(data: data, encoding: .shiftJIS), japanese(text) { return text }
         for encoding in [SubtitleEncoding.gb18030, .big5] {
             if let value = encoding.foundation, let text = String(data: data, encoding: value) { return text }
+<<<<<<< HEAD
         }
         return nil
     }
@@ -159,6 +188,35 @@ enum SubtitleFile {
             if (0x3041...0x30FF).contains(scalar.value) { kana += 1 }
         }
         return letters > 0 && kana * 5 >= letters
+=======
+        }
+        return nil
+    }
+
+    /// Japanese writes much of every sentence in kana. Chinese bytes read as Shift-JIS come out as half-width katakana
+    /// and kanji, almost never as full-width kana, so a fifth of the letters being kana tells the two apart.
+    static func japanese(_ text: String) -> Bool {
+        var letters = 0, kana = 0
+        for scalar in text.unicodeScalars where scalar.value > 0x7F {
+            letters += 1
+            if (0x3041...0x30FF).contains(scalar.value) { kana += 1 }
+        }
+        return letters > 0 && kana * 5 >= letters
+    }
+
+    /// Bilibili's subtitles (BCC): JSON whose `body` holds `{from, to, content}` in seconds. Nil for any other text.
+    static func bccCues(_ text: String) -> [RemuxPlan.Cue]? {
+        guard text.first(where: { !$0.isWhitespace }) == "{", text.contains("\"body\""),
+              let json = try? JSONDecoder().decode([String: JSONValue].self, from: Data(text.utf8)),
+              let body = json["body"]?.array else { return nil }
+        return body.compactMap { item in
+            guard let line = item.object, let from = line["from"]?.double, let to = line["to"]?.double,
+                  let content = line["content"]?.string, !content.isEmpty else { return nil }
+            // Cue text is WebVTT's: its markup characters are escaped.
+            let escaped = content.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+            return RemuxPlan.Cue(start: Int64(from * 1_000_000), end: Int64(max(from, to) * 1_000_000), text: escaped)
+        }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     /// SubRip and WebVTT: a timing line, then the cue's text up to a blank line. Numbers and cue names before

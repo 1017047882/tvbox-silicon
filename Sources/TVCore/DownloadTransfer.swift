@@ -48,6 +48,9 @@ struct TransferPlan: Codable, Sendable {
     var label: String?
     var cid: String?
     var duration: Double?
+    /// The source's comment feed for this episode, so cached playback can show the same
+    /// comments the stream had (#4819). Nil for a Bilibili feed, whose cid covers it.
+    var danmakuFeed: String?
     var expected: Int64? {
         guard kind != .hls else { return nil }
         let lengths = files.map(\.length)
@@ -71,10 +74,10 @@ enum TransferError: LocalizedError, Equatable {
         switch self {
         case .expired(let status): L10n.text("The video link stopped working (HTTP %lld) and could not be renewed. Try again later.", status)
         case .http(let status): L10n.text("The server returned HTTP %lld.", status)
-        case .live: L10n.text("Live streams can't be downloaded.")
-        case .protected: L10n.text("This video is protected and can't be downloaded.")
+        case .live: L10n.text("Live streams can't be cached.")
+        case .protected: L10n.text("This video is protected and can't be cached.")
         case .notMedia: L10n.text("This link didn't return a video.")
-        case .rangeLost: L10n.text("The server stopped allowing resumed downloads. Retry to start again.")
+        case .rangeLost: L10n.text("The server stopped allowing caching to resume. Retry to start again.")
         case .incomplete: L10n.text("The server closed the connection early.")
         case .noSpace(let needed, let available):
             L10n.text("Not enough storage: this needs %@ more, and %@ is free.", Self.size(needed), Self.size(available))
@@ -105,7 +108,16 @@ struct Transfer: Sendable {
 
     /// Downloads everything and returns the playable file's path inside the folder.
     func run() async throws -> String {
+<<<<<<< HEAD
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("parts"), withIntermediateDirectories: true)
+=======
+        try FileManager.default.createDirectory(at: folder.appending(path: "parts"), withIntermediateDirectories: true)
+        // What the player reads while this runs (`DownloadStream`): there before the plan is saved, so a player that
+        // opens the download at once hands what it fetches to this transfer.
+        let live = LiveTransfer()
+        DownloadStream.began(live, in: folder)
+        defer { DownloadStream.ended(live, in: folder) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         var plan: TransferPlan
         if let data = try? Data(contentsOf: planFile), let saved = try? JSONDecoder().decode(TransferPlan.self, from: data) { plan = saved }
         else { plan = try await prepare(try await resolve()); try save(plan) }
@@ -116,7 +128,8 @@ struct Transfer: Sendable {
             await note(.prepared(plan))
             let box = PlanBox(plan, file: planFile)
             do {
-                try await fetch(box)
+                defer { live.stopped() }
+                try await fetch(box, live: live)
                 plan = box.plan
                 try save(plan)
                 break
@@ -141,7 +154,11 @@ struct Transfer: Sendable {
 
     /// Works out what the resolved address is: DASH, an HLS playlist, or a plain file.
     func prepare(_ channel: Channel) async throws -> TransferPlan {
-        if let dash = DashStreams.files(for: channel.url) { return try await prepare(dash) }
+        if let dash = DashStreams.files(for: channel.url) {
+            var plan = try await prepare(dash)
+            plan.danmakuFeed = DanmakuSource.feed(for: channel.url)
+            return plan
+        }
         if channel.url.scheme == DashStreams.scheme { throw TVError.unsupported(L10n.text("This playback has expired. Open the video again.")) }
         var headers = channel.headers
         if !headers.keys.contains(where: { $0.lowercased() == "user-agent" }) { headers["User-Agent"] = HTTPClient.userAgent }
@@ -152,14 +169,17 @@ struct Transfer: Sendable {
             if Self.total(response).map({ $0 > Int64(head.count) }) ?? (head.count >= 65_536) {
                 text = String(decoding: try await get([channel.url], headers: headers, counts: false).0, as: UTF8.self)
             }
-            return try await prepareHLS(text, base: base, headers: headers)
+            var plan = try await prepareHLS(text, base: base, headers: headers)
+            plan.danmakuFeed = DanmakuSource.feed(for: channel.url)
+            return plan
         }
         let mime = response.mimeType?.lowercased() ?? ""
         if mime.hasPrefix("text/html") || mime.hasPrefix("application/json") { throw TransferError.notMedia }
         let ranged = response.statusCode == 206
         let length = ranged ? Self.total(response) : (response.expectedContentLength > 0 ? response.expectedContentLength : nil)
         let file = TransferPlan.RemoteFile(urls: [base], name: "media.part", length: length, ranged: ranged && length != nil)
-        return TransferPlan(kind: .file, headers: headers, files: [file], fileExtension: Self.fileExtension(base, mime: mime, head: head))
+        return TransferPlan(kind: .file, headers: headers, files: [file], fileExtension: Self.fileExtension(base, mime: mime, head: head),
+                            danmakuFeed: DanmakuSource.feed(for: channel.url))
     }
 
     private func prepare(_ dash: DashFiles) async throws -> TransferPlan {
@@ -198,6 +218,8 @@ struct Transfer: Sendable {
         var plan: TransferPlan
         if old.kind == .dash, let dash = DashStreams.files(for: channel.url, quality: old.quality) { plan = try await prepare(dash) }
         else { plan = try await prepare(channel) }
+        // A link renewed after the feed left the registry keeps the one the download started with (#4819).
+        if plan.danmakuFeed == nil { plan.danmakuFeed = old.danmakuFeed }
         if plan.kind == old.kind {
             switch plan.kind {
             case .file, .dash:
@@ -248,24 +270,40 @@ struct Transfer: Sendable {
 
     // MARK: Fetching
 
-    private func fetch(_ box: PlanBox) async throws {
+    private func fetch(_ box: PlanBox, live: LiveTransfer) async throws {
         let plan = box.plan
         switch plan.kind {
         case .file, .dash:
-            for index in plan.files.indices { try await fetch(file: index, box: box) }
+            for index in plan.files.indices { try await fetch(file: index, box: box, live: plan.kind == .file ? live : nil) }
         case .hls:
             let pending = plan.parts.filter { !FileManager.default.fileExists(atPath: folder.appendingPathComponent($0.name).path) }
             let queue = WorkQueue(pending)
+            live.fetching(box, parts: queue)
             try await withThrowingTaskGroup(of: Void.self) { group in
                 for _ in 0..<min(Self.connections, pending.count) {
                     group.addTask {
                         while let part = queue.next() {
                             try Task.checkCancellation()
+<<<<<<< HEAD
                             var (data, _) = try await get([part.url], headers: plan.headers, range: part.range)
                             if part.transportStream { data = MediaPayload.transportStream(data) }
                             let target = folder.appendingPathComponent(part.name)
                             try Self.writing { try data.write(to: target, options: .atomic) }
                             meter.finishedPart()
+=======
+                            let target = folder.appending(path: part.name)
+                            try await DownloadStream.exclusive(target.path) {
+                                // The player, playing this download, asked for the piece first and saved it.
+                                if let size = try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                                    meter.add(Int64(size))
+                                } else {
+                                    var (data, _) = try await get([part.url], headers: plan.headers, range: part.range)
+                                    if part.transportStream { data = MediaPayload.transportStream(data) }
+                                    try Self.writing { try data.write(to: target, options: .atomic) }
+                                }
+                                meter.finishedPart()
+                            }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                         }
                     }
                 }
@@ -274,7 +312,7 @@ struct Transfer: Sendable {
         }
     }
 
-    private func fetch(file index: Int, box: PlanBox) async throws {
+    private func fetch(file index: Int, box: PlanBox, live: LiveTransfer?) async throws {
         let file = box.plan.files[index], headers = box.plan.headers
         let target = folder.appendingPathComponent("parts").appendingPathComponent(file.name)
         guard file.ranged, let length = file.length else {
@@ -304,17 +342,26 @@ struct Transfer: Sendable {
         try writer.truncate(length)
         let pending = (0..<file.chunks).filter { !box.plan.files[index].done.contains($0) }
         let queue = WorkQueue(pending)
+        live?.fetching(box, writer: writer, chunks: queue)
+        defer { live?.stopped() }
         try await withThrowingTaskGroup(of: Void.self) { group in
             for _ in 0..<min(Self.connections, pending.count) {
                 group.addTask {
                     while let chunk = queue.next() {
                         try Task.checkCancellation()
                         let range = file.range(chunk)
-                        let (data, _) = try await get(box.plan.files[index].urls, headers: headers, range: range)
-                        guard data.count == range.count else { meter.add(-Int64(data.count)); throw TransferError.incomplete }
-                        try writer.write(data, at: UInt64(range.lowerBound))
-                        box.mark(index, chunk: chunk)
-                        meter.finishedPart()
+                        try await DownloadStream.exclusive(target.path + "#\(chunk)") {
+                            // The player, playing this download, asked for the chunk first and it is in the file.
+                            if box.plan.files[index].done.contains(chunk) {
+                                meter.add(Int64(range.count))
+                            } else {
+                                let (data, _) = try await get(box.plan.files[index].urls, headers: headers, range: range)
+                                guard data.count == range.count else { meter.add(-Int64(data.count)); throw TransferError.incomplete }
+                                try writer.write(data, at: UInt64(range.lowerBound))
+                                box.mark(index, chunk: chunk)
+                            }
+                            meter.finishedPart()
+                        }
                     }
                 }
             }
@@ -393,6 +440,9 @@ struct Transfer: Sendable {
             try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
             try FileManager.default.moveItem(at: parts.appendingPathComponent(plan.files[0].name), to: folder.appendingPathComponent(name))
             try? FileManager.default.removeItem(at: parts)
+            // Being played as it finished (#1264): the file stays as it is under the player, and is rewrapped the
+            // next time it opens (`DownloadLibrary.playbackAddress`).
+            if DownloadStream.isPlaying(folder) { return name }
             return await DownloadLibrary.rewrap(name, in: folder)
         case .hls:
             try Self.writing { try Data((plan.playlist ?? "").utf8).write(to: folder.appendingPathComponent("index.m3u8"), options: .atomic) }
@@ -620,6 +670,15 @@ final class WorkQueue<Item: Sendable>: @unchecked Sendable {
             guard position < items.count else { return nil }
             defer { position += 1 }
             return items[position]
+        }
+    }
+    /// Goes on from the item left whose `value` is the lowest at or past `key`; the ones before it wait behind the
+    /// rest. A download being played carries on from where the player is (#1264).
+    func advance<Key: Comparable>(to key: Key, by value: (Item) -> Key) {
+        lock.withLock {
+            let left = items.indices[position...].filter { value(items[$0]) >= key }
+            guard let target = left.min(by: { value(items[$0]) < value(items[$1]) }), target > position else { return }
+            items = Array(items[..<position]) + Array(items[target...]) + Array(items[position..<target])
         }
     }
 }

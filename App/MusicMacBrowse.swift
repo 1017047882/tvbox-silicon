@@ -6,7 +6,7 @@ import TVCore
 
 /// Search results in rows, as Music on the Mac and Spotify on Apple TV lay them out: albums and
 /// playlists as rows of covers, songs as columns of a few rows, each scrolling sideways. On the
-/// Mac a row's title opens all of it; on Apple TV the filter chips above do.
+/// Mac a row's title opens all of it; on Apple TV See All, left of the first cover, does.
 struct MusicTopResults: View {
     let search: MusicSearchModel
     /// Plays the results from this song.
@@ -23,7 +23,7 @@ struct MusicTopResults: View {
                     #if os(macOS)
                     MusicSectionLink(title: L10n.text("Songs")) { MusicSongsPage(title: L10n.text("Songs"), tracks: search.results) }
                     #else
-                    SectionHeader(title: L10n.text("Songs"))
+                    WatchNowTVHeading(title: L10n.text("Songs"), gutter: 0)
                     #endif
                     MusicSongGrid(tracks: Array(search.results.prefix(36)), play: play)
                 }
@@ -45,8 +45,12 @@ struct MusicTopResults: View {
                 // scrolled to where the old first item went. A new first item starts it over.
                 .id(items.first?.id)
             #else
-            SectionHeader(title: title)
-            ChipRow { tiles(items) }.tvFocusSection()
+            // The Music page's rails (`MusicBrowseShelves`), with See All left of the first cover.
+            let all = Route { AnyView(MusicCollectionsPage(title: title, collections: items)) }
+            WatchNowTVRail(title: title, seeAll: WatchNowTVSeeAll(height: WatchNowTVCover.width, route: all), gutter: MusicBrowseMetrics.inset) {
+                ForEach(items.prefix(24)) { MusicCollectionTile(collection: $0) }
+            }
+            .padding(.horizontal, -MusicBrowseMetrics.inset)
             #endif
         }
     }
@@ -62,7 +66,10 @@ struct MusicTopResults: View {
 
 enum MusicBrowseMetrics {
     #if os(tvOS)
-    static let cover: CGFloat = 230, tileSpacing: CGFloat = 40, sectionSpacing: CGFloat = 50, headerSpacing: CGFloat = 18
+    static let cover = DiscoverLayout.posterWidth, tileSpacing = DiscoverLayout.spacing, sectionSpacing: CGFloat = 50, headerSpacing: CGFloat = 18
+    /// The Music pages' margin: `pageContainer`'s gutter and `glassRowInsets`. Rails run out to the page's edge and
+    /// take it back as their own gutter, so a row scrolls under the margin and See All has room there.
+    static let inset = Layout.gutter + 40
     static let songArt: CGFloat = 72, songColumn: CGFloat = 560, songRows = 3
     #elseif os(iOS)
     static let cover: CGFloat = 148, tileSpacing: CGFloat = 14, sectionSpacing: CGFloat = 28, headerSpacing: CGFloat = 8
@@ -101,7 +108,19 @@ struct MusicCollectionTile: View {
     @State private var hovering = false
 
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
+=======
+        #if os(tvOS)
+        // Watch Now's and Discover's card: the cover lifts and the captions move down from under it.
+        RouteLink { MusicCollectionView(collection: collection) } label: {
+            WatchNowTVCover(title: collection.title, detail: collection.subtitle ?? collection.platform.name, poster: collection.artwork,
+                            square: true, symbol: collection.kind == .album ? "square.stack" : "music.note.list")
+        }
+        .cardButton()
+        .contextMenu { MusicCollectionLikeButton(collection: collection) }
+        #else
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         let link = RouteLink { MusicCollectionView(collection: collection) } label: {
             VStack(alignment: .leading, spacing: 7) {
                 MusicArtwork(url: collection.artwork, size: size, symbol: collection.kind == .album ? "square.stack" : "music.note.list")
@@ -119,22 +138,19 @@ struct MusicCollectionTile: View {
             .frame(width: size, alignment: .leading)
             .contentShape(Rectangle())
         }
-        #if os(tvOS)
-        link.cardButton()
-        #else
         link.buttonStyle(.plain)
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.15), value: hovering)
+            // A right click (a long press on iPhone) likes the whole album or playlist (#720).
+            .contextMenu { MusicCollectionLikeButton(collection: collection) }
         #endif
 
         }
     }
 
-    #if os(tvOS)
-    private static let titleFont = Font.system(size: 24, weight: .semibold), subtitleFont = Font.system(size: 20)
-    #elseif os(iOS)
+    #if os(iOS)
     private static let titleFont = Font.subheadline.weight(.medium), subtitleFont = Font.caption
-    #else
+    #elseif os(macOS)
     private static let titleFont = Font.system(size: 12, weight: .medium), subtitleFont = Font.system(size: 11)
     #endif
 }
@@ -146,6 +162,7 @@ struct MusicBrowseShelves: View {
     let sections: [MusicBrowseSection]
 
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
         VStack(alignment: .leading, spacing: MusicBrowseMetrics.sectionSpacing) {
             ForEach(sections) { section in
@@ -158,13 +175,37 @@ struct MusicBrowseShelves: View {
                     MusicSectionLink(title: section.title) { MusicCollectionsPage(title: section.title, collections: section.collections) }
                     ScrollStrip(overlayArrows: true, arrowCenter: MusicBrowseMetrics.cover / 2) { tiles(section.collections) }
                     #endif
+=======
+        #if os(tvOS)
+        // Watch Now's rails: a heading, covers that lift, and See All waiting left of the first cover.
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(sections) { section in
+                let all = Route { AnyView(MusicCollectionsPage(title: section.title, collections: section.collections)) }
+                WatchNowTVRail(title: section.title, seeAll: WatchNowTVSeeAll(height: WatchNowTVCover.width, route: all),
+                               gutter: MusicBrowseMetrics.inset) {
+                    ForEach(section.collections) { MusicCollectionTile(collection: $0) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 }
 
                 }
             }
         }
+<<<<<<< HEAD
 
         }
+=======
+        .padding(.horizontal, -MusicBrowseMetrics.inset)
+        #else
+        VStack(alignment: .leading, spacing: MusicBrowseMetrics.sectionSpacing) {
+            ForEach(sections) { section in
+                VStack(alignment: .leading, spacing: MusicBrowseMetrics.headerSpacing) {
+                    MusicSectionLink(title: section.title) { MusicCollectionsPage(title: section.title, collections: section.collections) }
+                    ScrollStrip(overlayArrows: true, arrowCenter: MusicBrowseMetrics.cover / 2) { tiles(section.collections) }
+                }
+            }
+        }
+        #endif
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     private func tiles(_ items: [MusicCollection]) -> some View {
@@ -174,7 +215,6 @@ struct MusicBrowseShelves: View {
     }
 }
 
-#if !os(tvOS)
 /// Every album or playlist a search found, or a whole shelf of the Music page, as a grid of covers.
 struct MusicCollectionsPage: View {
     let title: String
@@ -186,10 +226,18 @@ struct MusicCollectionsPage: View {
                 #if os(macOS)
                 Text(title).font(.largeTitle.weight(.bold))
                 #endif
+                #if os(tvOS)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: WatchNowTVCover.width), spacing: DiscoverLayout.spacing, alignment: .top)],
+                          alignment: .leading, spacing: 30) {
+                    ForEach(collections) { MusicCollectionTile(collection: $0) }
+                }
+                .focusSection()
+                #else
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: MusicBrowseMetrics.cover, maximum: MusicBrowseMetrics.cover * 1.35), spacing: 20, alignment: .top)],
                           alignment: .leading, spacing: 24) {
                     ForEach(collections) { MusicCollectionTile(collection: $0) }
                 }
+                #endif
             }
             .pageContainer()
         }
@@ -205,7 +253,6 @@ struct MusicCollectionsPage: View {
         }
     }
 }
-#endif
 
 #if os(macOS) || os(tvOS)
 /// Songs a few to a column, scrolling sideways: three columns to the width on the Mac.
@@ -283,12 +330,19 @@ private struct MusicSongCell: View {
         }
         .glassRow()
         .contextMenu {
+<<<<<<< HEAD
             WithPerceptionTracking {
 
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             FavoriteMenuButton(item: .music(track), name: track.title)
             Divider()
             Button { store.music.playNext([track]) } label: { Label(L10n.text("Play Next"), systemImage: "text.line.first.and.arrowtriangle.forward") }
             Button { store.music.addToUpNext([track]) } label: { Label(L10n.text("Add to Up Next"), systemImage: "text.line.last.and.arrowtriangle.forward") }
+            MusicPlaylistMenu(tracks: [track])
+            MusicArtistMenu(track: track)
+            MusicAlbumMenu(track: track)
+            MusicVideoMenuItem(track: track)
             Divider()
             MusicDownloadMenuItems(tracks: [track])
 
@@ -354,6 +408,8 @@ private struct MusicPlayingBadge: View {
 struct MusicTrackMenu: View {
     @Environment(Store.self) private var store
     let tracks: [MusicTrack]
+    /// A saved song on a cached page offers to write its file out.
+    var export: (() -> Void)?
     var body: some View {
         WithPerceptionTracking {
         Menu {
@@ -363,8 +419,17 @@ struct MusicTrackMenu: View {
             }
             Button { store.music.playNext(tracks) } label: { Label(L10n.text("Play Next"), systemImage: "text.line.first.and.arrowtriangle.forward") }
             Button { store.music.addToUpNext(tracks) } label: { Label(L10n.text("Add to Up Next"), systemImage: "text.line.last.and.arrowtriangle.forward") }
+            MusicPlaylistMenu(tracks: tracks)
+            if tracks.count == 1, let track = tracks.first {
+                MusicArtistMenu(track: track)
+                MusicAlbumMenu(track: track)
+                MusicVideoMenuItem(track: track)
+            }
             Divider()
             MusicDownloadMenuItems(tracks: tracks)
+            if let export {
+                Button(L10n.text("Export"), systemImage: "square.and.arrow.up", action: export)
+            }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                 .frame(width: 26, height: 26).contentShape(Rectangle())
@@ -382,6 +447,8 @@ struct MusicTrackMenu: View {
 struct MusicSongTable: View {
     let tracks: [MusicTrack]
     var numbered = false
+    /// A saved song on a cached page offers to write its file out; nil in the rest of the app.
+    var export: ((MusicTrack) -> Void)?
     let play: (Int) -> Void
     @State private var width: CGFloat = 800
 
@@ -407,12 +474,18 @@ struct MusicSongTable: View {
                 }
             }
             ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
+<<<<<<< HEAD
                 WithPerceptionTracking {
                 MusicSongTableRow(index: index, track: track, numbered: numbered, artist: artist, album: album) { play(index) }
 
                 }
             }
 
+=======
+                let exporter = export.map { exporter in { exporter(track) } }
+                MusicSongTableRow(index: index, track: track, numbered: numbered, artist: artist, album: album,
+                                  export: exporter) { play(index) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             }
         }
         .tvOnGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -428,6 +501,8 @@ private struct MusicSongTableRow: View {
     let numbered: Bool
     let artist: CGFloat
     let album: CGFloat
+    /// A saved song on a cached page offers to write its file out.
+    let export: (() -> Void)?
     let action: () -> Void
     @State private var hovering = false
 
@@ -463,7 +538,7 @@ private struct MusicSongTableRow: View {
                 Text(track.album ?? "").lineLimit(1).foregroundStyle(.secondary).frame(width: album, alignment: .leading)
             }
             Text(track.duration.map(MusicTime.text) ?? "").monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
-            MusicTrackMenu(tracks: [track])
+            MusicTrackMenu(tracks: [track], export: export)
         }
         .font(.system(size: 13))
         .padding(.horizontal, 10).padding(.vertical, numbered ? 9 : 6)
@@ -512,11 +587,14 @@ struct MusicCollectionHeader: View {
     @Environment(Store.self) private var store
     let collection: MusicCollection
     let tracks: [MusicTrack]
+    /// Apple Music's cover of the album, when its catalog has it (`MusicLargeArtwork`).
+    var apple: String?
 
     var body: some View {
         WithPerceptionTracking {
         HStack(alignment: .bottom, spacing: 28) {
-            MusicArtwork(url: collection.artwork, size: 236, symbol: collection.kind == .album ? "square.stack" : "music.note.list")
+            MusicLargeArtwork(url: collection.artwork, lookup: .album(apple), size: 236,
+                              symbol: collection.kind == .album ? "square.stack" : "music.note.list")
                 .shadow(color: .black.opacity(0.18), radius: 16, y: 8)
             VStack(alignment: .leading, spacing: 4) {
                 Text(collection.title).font(.system(size: 26, weight: .bold)).lineLimit(2)
@@ -539,7 +617,10 @@ struct MusicCollectionHeader: View {
                         Image(systemName: "plus").frame(width: 34, height: 34)
                     }
                     .buttonStyle(MusicHeaderButtonStyle()).help(L10n.text("Add to Up Next")).accessibilityLabel(L10n.text("Add to Up Next"))
+                    .disabled(store.music.isUpNextTail(tracks))
                     MusicDownloadButton(tracks: tracks, collection: collection, side: 34).buttonStyle(MusicHeaderButtonStyle())
+                    MusicCollectionLikeButton(collection: collection, iconOnly: true, side: 34).buttonStyle(MusicHeaderButtonStyle())
+                        .help(L10n.text(store.favorites.contains(collection) ? "Unlike" : "Like"))
                 }
                 .disabled(tracks.isEmpty)
             }

@@ -208,6 +208,11 @@ import Testing
     #expect(CatPawSignIn.provider(for: "还没有配置夸克 Cookie，请先去配置中心登录夸克") == "quark")
     #expect(CatPawSignIn.provider(for: "还没有配置 UC Cookie，请先去配置中心登录 UC 网盘") == "ucCookie")
     #expect(CatPawSignIn.provider(for: "115 Cookie 未配置或已失效，请前往配置中心配置") == "pan115")
+<<<<<<< HEAD
+=======
+    // The catpaw.douer.me bundle (#1075).
+    #expect(CatPawSignIn.provider(for: "请先在配置中填入115 Cookie") == "pan115")
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     #expect(CatPawSignIn.provider(for: "还没有配置光鸭 Token，请先去配置中心登录光鸭") == "guangya")
     #expect(CatPawSignIn.provider(for: "天翼自动登录需要短信验证，请到配置中心完成登录") == "pan189")
     // Drives the bundle signs in to with a form, not a code, and other failures.
@@ -298,4 +303,12 @@ import Testing
     #else
     #expect(site.runtime == .unsupported)
     #endif
+}
+
+@Test func configCentersShowTheirAddress() throws {
+    // The config center's page is shown with its address above it (#3458), without a query that can carry a token.
+    #expect(ConfigCenter.shown(try #require(URL(string: "http://127.0.0.1:52380/website"))) == "127.0.0.1:52380/website")
+    #expect(ConfigCenter.shown(try #require(URL(string: "http://127.0.0.1:9978/proxy?do=pan&token=secret"))) == "127.0.0.1:9978/proxy")
+    #expect(ConfigCenter.shown(try #require(URL(string: "https://pan.example.com/"))) == "pan.example.com")
+    #expect(ConfigCenter.shown(try #require(URL(string: "http://[::1]:8080/config"))) == "[::1]:8080/config")
 }

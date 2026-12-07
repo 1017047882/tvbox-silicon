@@ -284,6 +284,13 @@ public struct MusicDownloadedCollection: Codable, Identifiable, Hashable, Sendab
 
     // MARK: Playback
 
+    /// The saved file on this device, for exporting it.
+    public func file(for item: MusicDownload) -> URL? {
+        guard item.status == .completed, let media = item.media else { return nil }
+        let file = folder(item.id).appending(path: media)
+        return FileManager.default.fileExists(atPath: file.path) ? file : nil
+    }
+
     /// The saved file as the song's channel, when it is on this device.
     public func localSelection(for track: MusicTrack) -> MusicPlaybackSelection? {
         guard let item = item(for: track), item.status == .completed, let media = item.media,
@@ -319,9 +326,15 @@ public struct MusicDownloadedCollection: Codable, Identifiable, Hashable, Sendab
     // MARK: Persistence
 
     /// Song IDs hold ":"; the folder name keeps only letters and digits plain.
+<<<<<<< HEAD
     func folder(_ id: String) -> URL { root.appendingPathComponent(id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id) }
     private var index: URL { root.appendingPathComponent("music-downloads.json") }
     private var collectionIndex: URL { root.appendingPathComponent("music-collections.json") }
+=======
+    func folder(_ id: String) -> URL { root.appending(path: id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id) }
+    private var index: URL { root.appending(path: "music-downloads.json") }
+    private var collectionIndex: URL { root.appending(path: "music-collections.json") }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     private func hasMedia(_ item: MusicDownload) -> Bool {
         guard let media = item.media else { return false }
         return FileManager.default.fileExists(atPath: folder(item.id).appendingPathComponent(media).path)

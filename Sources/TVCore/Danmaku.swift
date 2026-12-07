@@ -19,13 +19,21 @@ public struct Danmaku: Sendable, Hashable {
 /// player asks for that address's comments when it starts.
 public enum DanmakuSource {
     private struct Track { let cid: String; let duration: Double? }
+    /// A comment feed a source's `play()` returned that is not a Bilibili `seg.so` URL (#3115): the feed itself,
+    /// fetched and parsed when the video plays.
+    private struct Feed { let feed: String; let duration: Double? }
     nonisolated(unsafe) private static var tracks: [String: Track] = [:]
     nonisolated(unsafe) private static var order: [String] = []
+    nonisolated(unsafe) private static var feeds: [String: Feed] = [:]
+    nonisolated(unsafe) private static var feedOrder: [String] = []
     private static let lock = NSLock()
 
     static func register(_ url: URL, bilibiliCID cid: String, duration: Double?) {
         lock.withLock {
-            tracks[url.absoluteString] = Track(cid: cid, duration: duration); order.append(url.absoluteString)
+            let key = url.absoluteString
+            tracks[key] = Track(cid: cid, duration: duration)
+            order.removeAll { $0 == key }
+            order.append(key)
             while order.count > 8 { tracks[order.removeFirst()] = nil }
         }
     }
@@ -38,10 +46,24 @@ public enum DanmakuSource {
         return String(cid)
     }
 
-    /// Registers a play result's comment feed for its media address. Returns whether the feed was usable.
+    /// Registers a play result's comment feed for its media address. Returns whether the feed was usable: a Bilibili
+    /// `seg.so` feed registers its cid, and any other HTTP(S) feed registers as a raw feed to fetch and parse
+    /// (#3115) — before, every non-Bilibili feed was silently dropped. A feed the parser cannot read still yields
+    /// no comments at play time; the issue gave no feed sample, so only the parser's existing formats (Bilibili XML,
+    /// Dandanplay JSON) are supported, nothing is guessed about other formats.
     @discardableResult public static func register(_ url: URL, feed: String?, duration: Double?) -> Bool {
-        guard let cid = feed.flatMap(bilibiliCID) else { return false }
-        register(url, bilibiliCID: cid, duration: duration)
+        if let cid = feed.flatMap(bilibiliCID) {
+            register(url, bilibiliCID: cid, duration: duration)
+            return true
+        }
+        guard let feed, let feedURL = URL(string: feed), feedURL.scheme == "http" || feedURL.scheme == "https" else { return false }
+        lock.withLock {
+            let key = url.absoluteString
+            feeds[key] = Feed(feed: feed, duration: duration)
+            feedOrder.removeAll { $0 == key }
+            feedOrder.append(key)
+            while feedOrder.count > 8 { feeds[feedOrder.removeFirst()] = nil }
+        }
         return true
     }
 
@@ -55,12 +77,40 @@ public enum DanmakuSource {
     }
 
     /// Whether the address has comments to load.
-    public static func has(_ url: URL) -> Bool { lock.withLock { tracks[url.absoluteString] != nil } }
+    public static func has(_ url: URL) -> Bool {
+        lock.withLock { tracks[url.absoluteString] != nil || feeds[url.absoluteString] != nil }
+    }
+
+    /// The raw comment feed registered for an address, if any — for a cached copy to
+    /// re-register under its own address (#4819). A Bilibili feed registers as a cid
+    /// track, not a feed, so this is nil for those; their cid travels with the download.
+    public static func feed(for url: URL) -> String? {
+        lock.withLock { feeds[url.absoluteString]?.feed }
+    }
 
     /// The comments for a media address in time order, or nil when it has none.
     public static func comments(for url: URL, session: URLSession = .shared) async -> [Danmaku]? {
-        guard let track = lock.withLock({ tracks[url.absoluteString] }) else { return nil }
-        return await BilibiliDanmaku.load(cid: track.cid, duration: track.duration, session: session)
+        if let track = lock.withLock({ tracks[url.absoluteString] }) {
+            return await BilibiliDanmaku.load(cid: track.cid, duration: track.duration, session: session)
+        }
+        guard let feed = lock.withLock({ feeds[url.absoluteString] }) else { return nil }
+        return await loadFeed(feed.feed, session: session)
+    }
+
+    /// Fetches a source's own comment feed and parses it with the existing catalog parser (Bilibili XML,
+    /// Dandanplay JSON); anything else parses to nothing instead of failing playback.
+    private static func loadFeed(_ feed: String, session: URLSession) async -> [Danmaku] {
+        guard let url = URL(string: feed) else { return [] }
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await session.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200,
+              let parsed = try? CatalogDanmakuParser.parse(data) else { return [] }
+        let comments = parsed.map { comment in
+            Danmaku(time: comment.time, position: comment.mode == .bottom ? .bottom : comment.mode == .top ? .top : .scroll,
+                    color: comment.color, text: comment.text)
+        }
+        Diagnostics.shared.record(.info, "danmaku", "feed=\(feed) comments=\(comments.count)")
+        return comments
     }
 }
 
@@ -160,13 +210,28 @@ struct ProtobufReader {
 
 /// How much of the picture comments may use, from the top (弹幕区域): a quarter or a half keeps them off faces
 /// and subtitles. Stored in percent under `key`; three quarters is where comments always scrolled.
+/// One line (zero percent) is a single row along the top edge, so nothing covers the picture below it; two and three
+/// lines (#924) store their number of rows.
 public enum DanmakuArea: Int, CaseIterable, Sendable {
-    case quarter = 25, half = 50, threeQuarters = 75, full = 100
+    case oneLine = 0, twoLines = 2, threeLines = 3, quarter = 25, half = 50, threeQuarters = 75, full = 100
     public static let key = "danmakuArea"
     public static let standard = DanmakuArea.threeQuarters
-    public var share: Double { Double(rawValue) / 100 }
+    /// The rows a line choice keeps comments to; nil for a share of the picture.
+    public var lines: Int? {
+        switch self {
+        case .oneLine: 1
+        case .twoLines: 2
+        case .threeLines: 3
+        default: nil
+        }
+    }
+    /// The share of the picture; zero for a line choice, whose rows are counted instead.
+    public var share: Double { lines == nil ? Double(rawValue) / 100 : 0 }
     public var title: String {
         switch self {
+        case .oneLine: L10n.text("One Line")
+        case .twoLines: L10n.text("Two Lines")
+        case .threeLines: L10n.text("Three Lines")
         case .quarter: L10n.text("Top Quarter")
         case .half: L10n.text("Top Half")
         case .threeQuarters: L10n.text("Top Three Quarters")
@@ -177,11 +242,12 @@ public enum DanmakuArea: Int, CaseIterable, Sendable {
     public var next: DanmakuArea { Self.allCases[((Self.allCases.firstIndex(of: self) ?? 0) + 1) % Self.allCases.count] }
 }
 
-/// Text size and opacity for every comment track (matched or imported comments, Bilibili videos and live rooms).
-/// The size is stored in points under `fontSizeKey`, where 22 is the standard size.
+/// Display preferences for every comment track (matched or imported comments, Bilibili videos and live rooms).
+/// The size is stored in points under `fontSizeKey`, where 22 is the standard size. Comment types default to shown.
 public enum DanmakuStyle {
-    public static let fontSizeKey = "danmakuFontSize", opacityKey = "danmakuOpacity"
-    public static let standardFontSize = 22.0, standardOpacity = 0.85
+    public static let fontSizeKey = "danmakuFontSize", opacityKey = "danmakuOpacity", speedKey = "danmakuSpeed"
+    public static let scrollKey = "danmakuScroll", topKey = "danmakuTop", bottomKey = "danmakuBottom"
+    public static let standardFontSize = 22.0, standardOpacity = 0.85, standardSpeed = 1.0
     /// The sizes the player's menu offers, smallest first. A size the older slider stored between them stays in the list.
     public static func fontSizes(including current: Double) -> [Double] {
         choices([16, 18, 20, 22, 26, 30, 36], current).sorted()
@@ -190,12 +256,145 @@ public enum DanmakuStyle {
     public static func opacities(including current: Double) -> [Double] {
         choices([1, 0.85, 0.7, 0.5, 0.3], current).sorted(by: >)
     }
+    /// Scrolling speeds, slowest first; a stored value between the menu's choices remains selectable.
+    public static func speeds(including current: Double) -> [Double] {
+        choices([0.5, 0.75, 1, 1.25, 1.5, 2], clampedSpeed(current)).sorted()
+    }
+    /// Lane height as a multiple of the text size (行距, #1218): Compact, Standard, Relaxed and Wide. 1.35 is how
+    /// comments were always spaced, so nobody's comments move until they choose another.
+    public static let spacingKey = "danmakuLineSpacing", standardSpacing = 1.35
+    public static let spacings = [1.15, 1.35, 1.7, 2.1]
+    /// The choice nearest a stored spacing; the lanes are drawn from it.
+    public static func lineSpacing(_ stored: Double) -> Double {
+        guard stored.isFinite else { return standardSpacing }
+        return spacings.min { abs($0 - stored) < abs($1 - stored) } ?? standardSpacing
+    }
+    public static func spacingTitle(_ stored: Double) -> String {
+        let titles = [L10n.text("Compact"), L10n.text("Standard"), L10n.text("Relaxed"), L10n.text("Wide")]
+        return titles[spacings.firstIndex(of: lineSpacing(stored)) ?? 1]
+    }
+    /// The spacing after this one, for a row that steps through them with each press.
+    public static func nextSpacing(after stored: Double) -> Double {
+        spacings[((spacings.firstIndex(of: lineSpacing(stored)) ?? 0) + 1) % spacings.count]
+    }
+    /// A size as a share of the standard one, as Subtitle Style shows its size: 100% is the standard size.
+    public static func sizeTitle(_ fontSize: Double) -> String { percent(fontSize / standardFontSize) }
+    public static func percent(_ value: Double) -> String { value.formatted(.percent.precision(.fractionLength(0))) }
+    /// A speed as the player's menu shows it, like "1.25×".
+    public static func speedTitle(_ speed: Double) -> String {
+        clampedSpeed(speed).formatted(.number.precision(.fractionLength(0...2))) + "×"
+    }
     /// How many times the standard size comments are drawn, within the slider's 16–36 range.
     public static func textScale(_ fontSize: Double) -> Double {
         fontSize.isFinite ? min(36, max(16, fontSize)) / standardFontSize : 1
     }
+    public static func clampedSpeed(_ speed: Double) -> Double {
+        speed.isFinite ? min(2, max(0.5, speed)) : standardSpeed
+    }
+    /// Scrolling duration relative to the usual nine seconds. Fixed comments keep their own duration.
+    public static func scrollDurationMultiplier(_ speed: Double) -> Double { 1 / clampedSpeed(speed) }
     private static func choices(_ standard: [Double], _ current: Double) -> [Double] {
         !current.isFinite || standard.contains(where: { abs($0 - current) < 0.001 }) ? standard : standard + [current]
+    }
+}
+
+/// How many comments get as far as the lanes (弹幕密度, #1218). Standard keeps every one, and only the lanes thin busy
+/// moments. Fewer and Fewest also hide a comment whose words were shown a few seconds before (a wall of the same
+/// 哈哈哈), and let only a few scrolling comments start in any one second. Worked out with `DanmakuFilter` when a
+/// track loads, never per frame. A comment's fate depends only on the ones before it, so a live track still only
+/// grows at the end. Stored under `key`.
+public enum DanmakuDensity: Int, CaseIterable, Sendable {
+    case standard = 0, fewer = 1, fewest = 2
+    public static let key = "danmakuDensity"
+    public var title: String {
+        switch self {
+        case .standard: L10n.text("Standard")
+        case .fewer: L10n.text("Fewer")
+        case .fewest: L10n.text("Fewest")
+        }
+    }
+    /// The choice after this one, for a row that steps through them with each press.
+    public var next: DanmakuDensity { Self.allCases[((Self.allCases.firstIndex(of: self) ?? 0) + 1) % Self.allCases.count] }
+    /// Seconds before the same words may show again.
+    var repeatWindow: Double {
+        switch self {
+        case .standard: 0
+        case .fewer: 5
+        case .fewest: 10
+        }
+    }
+    /// Scrolling comments that may start within any one second. Top and bottom ones are few and often matter.
+    var perSecond: Int {
+        switch self {
+        case .standard: .max
+        case .fewer: 4
+        case .fewest: 2
+        }
+    }
+
+    /// `comments` in time order, without the ones this density hides.
+    public func thin(_ comments: [Danmaku]) -> [Danmaku] {
+        guard self != .standard else { return comments }
+        var shown: [String: Double] = [:]
+        var starts: [Double] = [], oldest = 0
+        var kept: [Danmaku] = []
+        kept.reserveCapacity(comments.count)
+        for comment in comments {
+            // The same words in other case, width or spacing are a repeat too.
+            let words = comment.text.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let last = shown[words], comment.time - last < repeatWindow { continue }
+            if comment.position == .scroll {
+                while oldest < starts.count, comment.time - starts[oldest] >= 1 { oldest += 1 }
+                guard starts.count - oldest < perSecond else { continue }
+                starts.append(comment.time)
+            }
+            // Only a shown comment restarts the wait, so a long run of one phrase still shows now and then.
+            shown[words] = comment.time
+            kept.append(comment)
+        }
+        return kept
+    }
+}
+
+/// Which comments are drawn besides the kinds `DanmakuStyle` turns off (弹幕屏蔽): by colour and by blocked words.
+/// Like the style, it applies to every track; each choice is stored under its own key.
+public struct DanmakuFilter: Hashable, Sendable {
+    public static let colorsKey = "danmakuShowsColors", wordsKey = "danmakuBlockedWords"
+    /// Off draws every comment in white, for colours that vanish into the picture (#592, #638).
+    public var colors: Bool
+    /// Comments containing any of these are hidden. An entry between slashes (`/^哈+$/`) is a regular expression,
+    /// as on Bilibili; an invalid one is matched as plain text.
+    public var words: [String]
+    /// Fewer comments in busy moments (#1218), counted once blocked words are out.
+    public var density: DanmakuDensity
+
+    public init(colors: Bool = true, words: [String] = [], density: DanmakuDensity = .standard) {
+        self.colors = colors; self.words = words; self.density = density
+    }
+
+    /// The stored list: one entry per line.
+    public static func words(_ stored: String) -> [String] {
+        stored.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+    public static func stored(_ words: [String]) -> String { words.joined(separator: "\n") }
+    public static func isPattern(_ word: String) -> Bool { word.count > 2 && word.hasPrefix("/") && word.hasSuffix("/") }
+
+    public func apply(_ comments: [Danmaku]) -> [Danmaku] {
+        guard self != DanmakuFilter() else { return comments }
+        // Plain words ignore case and full- or half-width forms.
+        let blocked: [(String) -> Bool] = words.map { word in
+            if Self.isPattern(word), let pattern = try? NSRegularExpression(pattern: String(word.dropFirst().dropLast())) {
+                return { text in pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil }
+            }
+            return { text in text.range(of: word, options: [.caseInsensitive, .widthInsensitive]) != nil }
+        }
+        let shown: [Danmaku] = colors && blocked.isEmpty ? comments : comments.compactMap { comment -> Danmaku? in
+            guard !blocked.contains(where: { $0(comment.text) }) else { return nil }
+            guard !colors, comment.color != 0xFFFFFF else { return comment }
+            return Danmaku(time: comment.time, position: comment.position, color: 0xFFFFFF, scale: comment.scale, text: comment.text)
+        }
+        return density.thin(shown)
     }
 }
 
@@ -218,30 +417,46 @@ public struct DanmakuLayout {
     public let fixedLanes: Int
     public let scrollDuration: Double
     public let fixedDuration: Double
-    private var scrolling: [Placement?]
+    /// Several comments can share a lane; fixed comments must avoid all of them, including those ahead of the newest.
+    private var scrolling: [[Placement]]
     private var top: [Placement?]
     private var bottom: [Placement?]
+    /// With one row, or a few counted ones (`lines`), there is no foot of the area apart from them, so bottom comments
+    /// take turns in the top rows like top ones, and are drawn there.
+    public let bottomSharesTop: Bool
 
-    public init(width: Double, height: Double, laneHeight: Double, scrollArea: Double = 0.75, scrollDuration: Double = 9, fixedDuration: Double = 4) {
+    /// `lines` keeps comments to that many rows (never more than `height` holds) instead of `scrollArea` of it.
+    public init(width: Double, height: Double, laneHeight: Double, scrollArea: Double = 0.75, lines: Int? = nil,
+                scrollDuration: Double = 9, fixedDuration: Double = 4) {
         self.width = width; self.laneHeight = laneHeight; self.scrollDuration = scrollDuration; self.fixedDuration = fixedDuration
-        scrollLanes = max(1, Int(height * scrollArea / laneHeight))
-        // Top comments stay inside the scrolling area when that is smaller than their usual 30%.
-        fixedLanes = max(1, Int(height * min(0.3, scrollArea) / laneHeight))
-        scrolling = Array(repeating: nil, count: scrollLanes)
+        if let lines {
+            scrollLanes = max(1, min(lines, Int(height / laneHeight)))
+            fixedLanes = scrollLanes
+        } else {
+            scrollLanes = max(1, Int(height * scrollArea / laneHeight))
+            // Top comments stay inside the scrolling area when that is smaller than their usual 30%.
+            fixedLanes = max(1, Int(height * min(0.3, scrollArea) / laneHeight))
+        }
+        scrolling = Array(repeating: [], count: scrollLanes)
         top = Array(repeating: nil, count: fixedLanes)
         bottom = Array(repeating: nil, count: fixedLanes)
+        bottomSharesTop = lines != nil || scrollLanes == 1
     }
 
     /// How long a placement stays on screen.
     public func duration(_ placement: Placement) -> Double { placement.speed > 0 ? (width + placement.width) / placement.speed : fixedDuration }
 
     public mutating func place(_ comment: Danmaku, width textWidth: Double, at time: Double) -> Placement? {
+        let expired = time - scrollDuration
+        for lane in scrolling.indices {
+            scrolling[lane].removeAll { $0.start <= expired }
+        }
         switch comment.position {
         case .scroll:
             let speed = (width + textWidth) / scrollDuration
             let gap = laneHeight
             for lane in scrolling.indices {
-                if let last = scrolling[lane] {
+                if let last = scrolling[lane].last {
                     let elapsed = time - last.start
                     // The previous comment's tail must be on screen with a gap behind it,
                     let tail = width - elapsed * last.speed + last.width
@@ -256,23 +471,26 @@ public struct DanmakuLayout {
                     guard time + (width - right) / speed >= pinned.start + fixedDuration else { continue }
                 }
                 let placement = Placement(comment: comment, start: time, width: textWidth, lane: lane, speed: speed)
-                scrolling[lane] = placement
+                scrolling[lane].append(placement)
                 return placement
             }
             return nil
         case .top, .bottom:
-            let lanes = comment.position == .top ? top : bottom
+            let pinsToTop = comment.position == .top || bottomSharesTop
+            let lanes = pinsToTop ? top : bottom
             guard let lane = lanes.indices.first(where: { lane in
                 guard lanes[lane].map({ time - $0.start >= fixedDuration }) ?? true else { return false }
-                // A top comment also keeps clear of scrolling comments crossing the centre of its row while it shows.
-                guard comment.position == .top, lane < scrolling.count, let moving = scrolling[lane] else { return true }
+                // A top comment also keeps clear of every scrolling comment crossing the centre while it shows.
+                guard pinsToTop, lane < scrolling.count else { return true }
                 let left = (width - textWidth) / 2, right = left + textWidth
-                let passed = width - (time - moving.start) * moving.speed + moving.width <= left
-                let arrives = width - (time + fixedDuration - moving.start) * moving.speed < right
-                return passed || !arrives
+                return scrolling[lane].allSatisfy { moving in
+                    let passed = width - (time - moving.start) * moving.speed + moving.width <= left
+                    let arrives = width - (time + fixedDuration - moving.start) * moving.speed < right
+                    return passed || !arrives
+                }
             }) else { return nil }
             let placement = Placement(comment: comment, start: time, width: textWidth, lane: lane, speed: 0)
-            if comment.position == .top { top[lane] = placement } else { bottom[lane] = placement }
+            if pinsToTop { top[lane] = placement } else { bottom[lane] = placement }
             return placement
         }
     }

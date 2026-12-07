@@ -58,6 +58,8 @@ extension Subscription {
         var sites: [Site] = [], keys = Set<String>(), offered = Set<String>()
         var lives: [LiveSource] = [], liveURLs = Set<URL>()
         var parses: [JSONValue] = [], parseURLs = Set<String>()
+        var hosts: [JSONValue] = [], hostEntries = Set<String>()
+        var doh: [JSONValue]?
         for part in parts {
             let provenance = SourceProvenance(origin: part.origin, spider: part.spiderURL)
             var own = Set<String>()
@@ -79,9 +81,16 @@ extension Subscription {
                 guard let url = parse.object?["url"]?.string, parseURLs.insert(url).inserted else { continue }
                 parses.append(parse)
             }
+            for host in part.raw["hosts"]?.array ?? [] {
+                guard let text = host.string, hostEntries.insert(text).inserted else { continue }
+                hosts.append(host)
+            }
+            if doh == nil, let providers = part.raw["doh"]?.array, !providers.isEmpty { doh = providers }
         }
         var raw = first.raw
         if !parses.isEmpty { raw["parses"] = .array(parses) }
+        if !hosts.isEmpty { raw["hosts"] = .array(hosts) }
+        if raw["doh"] == nil, let doh { raw["doh"] = .array(doh) }
         return Subscription(origin: first.origin, importedAt: parts.map(\.importedAt).max() ?? first.importedAt,
                             sites: sites, lives: lives, raw: raw)
     }
@@ -116,12 +125,14 @@ public struct SubscriptionEntry: Codable, Hashable, Identifiable, Sendable {
         self.address = address; self.name = name; self.enabled = enabled
     }
     /// Its name, else where it lives and its file: many subscriptions share a host such as
-    /// raw.githubusercontent.com, so a GitHub address reads as its repository.
+    /// raw.githubusercontent.com, so a GitHub address reads as its repository. A Telegram channel reads as its @handle.
     public var title: String {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard name.isEmpty else { return name }
         guard let url = URL(string: address), let host = url.host else { return address }
         if ImportedFiles.isImported(address) { return url.lastPathComponent }
+        // A public Telegram channel by its handle, not as "t.me" with the channel under it (#4559).
+        if let channel = TelegramSource.channel(url) { return "@" + channel }
         let parts = url.pathComponents.filter { $0 != "/" }
         let place = host == "raw.githubusercontent.com" && parts.count > 2 ? parts[0] + "/" + parts[1]
             : host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
@@ -140,17 +151,74 @@ public enum SubscriptionImport: Sendable {
     /// A Venera comic source list (`index.json` of venera-configs or a copy), with how many sources it lists:
     /// it feeds the Manga section, not Watch Now.
     case comicSources(Int)
+<<<<<<< HEAD
+=======
+    /// A Legado book source list (one JSON array of `bookSourceUrl` sources), with the data downloaded:
+    /// it feeds the Novels section.
+    case novelSources(Int, Data)
+    /// A page of Legado book source lists, or a Legado subscription source (订阅源) that opens one: the lists it links
+    /// to, for the viewer to choose from in Book Sources.
+    case novelIndex([NovelSourceOffer])
+    /// An LX Music custom source (洛雪音源), the script's text: people add these here too (#1177). It goes to Music's
+    /// LX Music Sources, not Watch Now. Only content that is no subscription reads as one.
+    case lxMusicSource(String)
+}
+
+extension Subscription {
+    /// The request headers written after an added address, as TVBox writes them after a channel's:
+    /// `https://…/iptv.m3u?…|User-Agent=qqlive`. Some playlists answer, and their channels play, only for one user agent,
+    /// and a bare playlist has no `ua` field to name it. The address keeps them (its `|` encoded as `%7C`), so a refresh
+    /// sends them again. Only header names count: a `|` in the address's own query stays part of it.
+    static func headerSuffix(_ url: URL) -> (url: URL, headers: [String: String]) {
+        let text = url.absoluteString
+        guard let bar = text.range(of: "%7C", options: [.caseInsensitive, .backwards]),
+              let base = URL(string: String(text[..<bar.lowerBound])) else { return (url, [:]) }
+        var headers: [String: String] = [:]
+        for pair in text[bar.upperBound...].split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1).map { $0.removingPercentEncoding ?? String($0) }
+            guard kv.count == 2, let name = headerNames[kv[0].lowercased()] else { return (url, [:]) }
+            headers[name] = kv[1]
+        }
+        return headers.isEmpty ? (url, [:]) : (base, headers)
+    }
+    private static let headerNames = ["user-agent": "User-Agent", "ua": "User-Agent", "referer": "Referer", "referrer": "Referer",
+                                      "origin": "Origin", "cookie": "Cookie"]
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 }
 
 extension HTTPClient {
-    public func subscriptionImport(_ url: URL) async throws -> SubscriptionImport {
-        let (data, finalURL) = try await get(url, headers: ["User-Agent": Self.subscriptionUserAgent])
+    /// `fresh`: the viewer added the address by hand, so it reads what the address holds now, and a lone spider's script
+    /// becomes the one its source runs. Adding a script again is how people get its new version (#1431).
+    public func subscriptionImport(_ address: URL, fresh: Bool = false) async throws -> SubscriptionImport {
+        let (url, headers) = Subscription.headerSuffix(address)
+        // A public Telegram channel's address is a subscription of its own; its page is not fetched as one.
+        if let channel = TelegramSource.channel(url) { return .subscription(TelegramSource.subscription(channel, origin: url)) }
+        // Any other Telegram address (an invite link, a private channel, a user) has no public
+        // preview, so refuse it plainly instead of fetching its landing page and failing obscurely.
+        if TelegramSource.isTelegramHost(url) {
+            throw TVError.unsupported(L10n.text("Only public Telegram channels can be added. Invite links and private channels have no public preview."))
+        }
+        let (data, finalURL) = try await get(url, headers: ["User-Agent": Self.subscriptionUserAgent].merging(headers) { $1 },
+                                             fresh: fresh, limit: Self.subscriptionLimit)
         if let bundle = CatPawOpen.bundle(data, at: finalURL) { return .subscription(try await CatPawOpen.subscription(bundle: bundle, origin: finalURL, http: self)) }
         if let count = MangaSources.listedCount(data) { return .comicSources(count) }
+<<<<<<< HEAD
+=======
+        if let sources = NovelSource.list(from: data) { return .novelSources(sources.count, data) }
+        if let pages = NovelSourceIndex.pages(from: data) { return .novelIndex(try await NovelSourceIndex.offers(pages: pages, http: self)) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         if let servers = AListServer.list(from: data) { return .alist(servers) }
         if let entries = Subscription.directory(data, origin: finalURL) { return .directory(entries) }
-        do { return .subscription(try await Subscription.parse(data, origin: finalURL).sniffingScripts(http: self)) }
+        let offers = NovelSourceIndex.offers(inPage: data, origin: finalURL)
+        if !offers.isEmpty { return .novelIndex(offers) }
+        do {
+            let subscription = try await Subscription.parse(data, origin: finalURL, headers: headers).sniffingScripts(http: self)
+            if fresh, subscription.isSingleSpider { await PluginDownloads.shared.store(data, for: finalURL) }
+            return .subscription(subscription)
+        }
         catch {
+            // An LX Music source isn't a subscription, but people add one here to play music (#1177).
+            if let script = LXSourceLibrary.script(in: data) { return .lxMusicSource(script) }
             // An AList server answers its address with its web page.
             if let server = await AList.probe(url, session: session) { return .alist([server]) }
             throw error

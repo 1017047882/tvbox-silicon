@@ -12,7 +12,15 @@ typealias MusicTrack = TVCore.MusicTrack
 /// length. A song no channel can play is skipped, until several in a row fail. Songs that play go
 /// into the history, and where listening is gets saved, to continue later.
 /// A new song, or Stop, cancels everything for the old one, so a late answer never plays.
+<<<<<<< HEAD
 @MainActor @Perceptible final class MusicPlaybackSession {
+=======
+@MainActor @Observable final class MusicPlaybackSession: SkipTimesEditing {
+    #if DEBUG && !os(tvOS)
+    /// `-qaNowPlayingCycles` has run (it runs once).
+    private static var qaCycled = false
+    #endif
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     enum Phase: Equatable {
         case idle
         /// Finding a channel.
@@ -27,23 +35,59 @@ typealias MusicTrack = TVCore.MusicTrack
     private(set) var queue: MusicQueue?
     var track: MusicTrack? { queue?.current }
     private(set) var selection: MusicPlaybackSelection?
-    private(set) var phase: Phase = .idle
+    private(set) var phase: Phase = .idle {
+        // Between songs nothing plays, and iOS suspends an app in the background within seconds of its sound
+        // stopping. Finding the next song often takes longer (channels that fail first), so the queue stopped until
+        // the app was opened again (#1301). Ask for time while a song is found or loads; sound keeps the app running.
+        didSet {
+            if phase == .resolving || phase == .loading { grace.hold() } else { grace.release() }
+            #if os(tvOS)
+            holdScreenSaver()
+            #endif
+        }
+    }
     /// Every channel tried for this song, with how it went.
     private(set) var attempts: [MusicAttempt] = []
     /// Diagnostics for the last failure; never holds addresses.
     private(set) var failureDetail: String?
-    /// A song that was skipped, and why; cleared when the next one plays.
+    /// A short status — a song skipped and why, or songs just added to Up Next; cleared when the next one plays.
     private(set) var notice: String?
     private(set) var position: Double = 0
     private(set) var duration: Double?
     /// Where a seek in flight is going: until it lands, the clock still reports the old time, and
     /// showing that made the slider jump back and forth.
     private(set) var seekingTo: Double?
-    private(set) var lyrics: MusicLyrics?
+    private(set) var lyrics: MusicLyrics? {
+        didSet { lyricsHaveChinese = lyrics?.hasChinese ?? false; refreshLyricBoundaries() }
+    }
     private(set) var lyricsLoading = false
+    /// The lyrics on show have Chinese in them, so the Chinese Script choice applies (#3987).
+    private(set) var lyricsHaveChinese = false
+    /// The script Chinese lyrics show in, chosen by the viewer (#3987); Automatic (`.original`) follows the app's
+    /// language (#3838). The lyrics on show are converted again at once, off the main thread.
+    var lyricsScript = NovelScript(rawValue: UserDefaults.standard.string(forKey: MusicLyrics.scriptPreferenceKey) ?? "") ?? .original {
+        didSet {
+            guard lyricsScript != oldValue else { return }
+            UserDefaults.standard.set(lyricsScript.rawValue, forKey: MusicLyrics.scriptPreferenceKey)
+            rescriptLyrics()
+        }
+    }
+    var onlineLyricsSettings = MusicOnlineTTMLSettings.load() {
+        didSet {
+            guard onlineLyricsSettings != oldValue else { return }
+            onlineLyricsSettings.save()
+            reloadAutomaticLyrics()
+        }
+    }
     /// tvOS shows playback full screen, where the remote reaches every control; set when a song
     /// starts, and by Now Playing.
-    var presentsPlayer = false
+    var presentsPlayer = false {
+        // Each opening in Glass or Studio is one of a free member's tries.
+        didSet {
+            guard presentsPlayer != oldValue else { return }
+            if presentsPlayer { MusicSkinAccess.shared.opened() } else { MusicSkinAccess.shared.closed() }
+        }
+    }
     /// What the Mac's Now Playing shows beside the cover.
     var nowPlayingPanel: MusicNowPlayingPanel = .lyrics
     /// Off, the whole queue again, or the one song again; remembered across launches.
@@ -53,31 +97,73 @@ typealias MusicTrack = TVCore.MusicTrack
     private var unshuffled: [MusicTrack]?
     /// The player's own volume, under the system's; remembered across launches.
     var volume: Double = UserDefaults.standard.object(forKey: "musicVolume") == nil ? 1 : UserDefaults.standard.double(forKey: "musicVolume") {
-        didSet { player.volume = Float(volume); UserDefaults.standard.set(volume, forKey: "musicVolume") }
+        didSet { cancelSleepFade(); player.volume = Float(volume); UserDefaults.standard.set(volume, forKey: "musicVolume") }
+    }
+    /// How fast audiobook chapters play; songs always play at 1× (#2540). Remembered across launches.
+    private(set) var audiobookSpeed: Double = {
+        let saved = UserDefaults.standard.double(forKey: "musicAudiobookSpeed")
+        return saved > 0 ? saved : 1
+    }()
+    /// Whether the track playing is an audiobook's chapter, the only thing with a speed (#2540).
+    var isAudiobook: Bool { track?.source.map { NovelListening.isAudiobook($0.context) } ?? false }
+    /// Repeat is for songs: an audiobook's chapters always go on to the next and stop at the book's end, whatever the
+    /// songs repeat (#3907). A chapter played again, or the book from its first chapter, lost the listener's place.
+    var offersRepeat: Bool { !isAudiobook }
+    /// The repeat that applies to what plays now.
+    var activeRepeat: MusicRepeatMode { offersRepeat ? repeatMode : .off }
+    /// The speed the track playing goes at: the audiobook speed for a chapter, 1x for a song.
+    var playbackRate: Double { isAudiobook ? audiobookSpeed : 1 }
+
+    /// The speed audiobook chapters play at. `play()` takes `defaultRate`, so a new chapter picks it up;
+    /// a chapter already playing switches at once. Songs are never affected: the picker only shows
+    /// for audiobooks, and a new track resets the rate in `loadCurrent`.
+    func setAudiobookSpeed(_ speed: Double) {
+        audiobookSpeed = speed
+        UserDefaults.standard.set(speed, forKey: "musicAudiobookSpeed")
+        guard isAudiobook else { return }
+        player.defaultRate = Float(speed)
+        if player.rate != 0 { player.rate = Float(speed) }
     }
     var preferences = MusicPreferences.load() {
         didSet { if preferences != oldValue { preferences.save() } }
     }
     let library: MusicLibrary
 
-    let player = AVPlayer()
+    /// Made again when the system's media services restart (`replacePlayer`).
+    private(set) var player = AVPlayer()
+    /// When the player was last made again, so a player failing the same way at once is not made again forever.
+    @ObservationIgnored private var playerReplacedAt: Date?
+    @ObservationIgnored private var endWatch: Task<Void, Never>?
+    /// The item playing is a FLAC stream opened without exact timing, whose clock a seek can send past the end.
+    @ObservationIgnored private var clockMayPassEnd = false
+    private let grace = BackgroundGrace(name: "Next song")
     private var generation = UUID()
     private var task: Task<Void, Never>?
     private var startWatch: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
+    private var lyricsScriptTask: Task<Void, Never>?
+    private var artworkTask: Task<Void, Never>?
     private var cache = MusicStreamCache()
     private var recovery = MusicRecovery()
+    private var interruption = MusicInterruption()
+    private var interruptionObserver: NSObjectProtocol?
     private var itemObservation: NSKeyValueObservation?
     private var rateObservation: NSKeyValueObservation?
     private var observers: [NSObjectProtocol] = []
     private var timeObserver: Any?
     private var consecutiveFailures = 0
+    /// The song that waited for channels' request budgets, and how often (#1309).
+    private var budgetWaits: (track: String, count: Int)?
     /// When the song was asked for, and when its current stream was set, for the time-to-sound log.
     private var requestedAt = Date()
     private var streamSetAt: Date?
     private var recordedPlay = false
     private var lyricsFor: String?
     private var lastSavedPosition: Double = -10
+    /// The next song's channel, found while this one ends (#834), and the song it was asked for: once for each song.
+    private var prepared: MusicPreparedSelection?
+    private var preparedFor: String?
+    private var prepareTask: Task<Void, Never>?
     /// AVPlayer gets this long from a stream being set to sound playing before the stream counts as failed.
     static let startWindow: TVDelay = .seconds(10)
 
@@ -87,7 +173,19 @@ typealias MusicTrack = TVCore.MusicTrack
     @PerceptionIgnored var resolveSource: ((MusicSourceEpisode) async throws -> Channel)?
     /// Opens a TVBox episode in the video player at a second: its stream has a picture (`true`), or this player
     /// can't play it and the video player, with more ways to play, might. The last is whether Now Playing was open.
+<<<<<<< HEAD
     @PerceptionIgnored var handOffSource: ((Channel, Double, Bool, Bool) -> Void)?
+=======
+    @ObservationIgnored var handOffSource: ((Channel, Double, Bool, Bool) -> Void)?
+    /// An audiobook's chapter that didn't play, at a second: true when the store asks its source for the chapters again
+    /// and plays on from them (#1840).
+    @ObservationIgnored var renewAudiobook: ((MusicSourceEpisode, Double) -> Bool)?
+    /// Told of a song made fuller while it played (#3865): the cover and other catalogs' IDs it lacked. The store keeps
+    /// them for a liked song.
+    @ObservationIgnored var trackWidened: ((MusicTrack) -> Void)?
+    /// Songs without a cover already looked up in the other catalogs, so a replay doesn't search again.
+    @ObservationIgnored private var coverLookups: Set<String> = []
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// Saves where a TVBox episode is under its book, as the video player saves a series.
     @PerceptionIgnored var recordSource: ((MusicSourceEpisode, Double, Double) -> Void)?
     /// The stream of the TVBox episode playing.
@@ -95,21 +193,86 @@ typealias MusicTrack = TVCore.MusicTrack
     /// The first episode's stream, which the page that started the queue already resolved.
     private var givenStream: (track: String, channel: Channel)?
     private var pictureObservation: NSKeyValueObservation?
+    /// The Sleep Timer stopped playback at the end of a song: the next one is cued, and loads when Play is pressed.
+    private var cued = false
+
+    // MARK: Intro and outro (#1486)
+
+    /// Where intro and outro times are kept: the profile's, set by the store.
+    @ObservationIgnored var skipDefaults: @MainActor () -> UserDefaults = { .standard }
+    /// The intro and outro of the book playing (an audiobook's, or a TVBox listening source's, which the video player
+    /// shares for the same title); none for a song.
+    private(set) var skipSettings = EpisodeSkipSettings()
+    private var skipPass = EpisodeSkipPass()
+    private var editingSkip = false
+    private var resumeAfterEditing = false
+    private let sleepFade = PlaybackSleepFade()
+    private var sleepFadeRevision: UUID?
+    private var sleepChangedObserver: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
+    #if os(tvOS)
+    /// Whether the music holds off the TV's screen saver (`holdScreenSaver`), and whether the app is in the background.
+    @ObservationIgnored private var holdsScreenSaver = false
+    @ObservationIgnored private var inBackground = false
+    @ObservationIgnored private var appStateObservers: [NSObjectProtocol] = []
+    #endif
 
     init(library: MusicLibrary = .shared) {
         self.library = library
+        configurePlayer()
+        #if DEBUG
+        SleepTimer.shared.qaStart()
+        #endif
+        sleepObserver = NotificationCenter.default.addObserver(forName: SleepTimer.fired, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sleepTimerFired() }
+        }
+        sleepChangedObserver = NotificationCenter.default.addObserver(forName: SleepTimer.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.sleepFadeRevision != SleepTimer.shared.revision else { return }
+                self.cancelSleepFade()
+            }
+        }
+        #if os(tvOS)
+        for (name, background) in [(UIApplication.didEnterBackgroundNotification, true), (UIApplication.willEnterForegroundNotification, false)] {
+            appStateObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.inBackground = background; self?.holdScreenSaver() }
+            })
+        }
+        #endif
+        #if !os(macOS)
+        // An alarm, a call or Siri pauses the player; it plays again when the system says it may (#803).
+        interruptionObserver = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] note in
+            let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
+            let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            MainActor.assumeIsolated { self?.interrupted(began: began, mayResume: options.contains(.shouldResume)) }
+        }
+        #endif
+    }
+
+    /// The player's settings and observers, again for each new player.
+    private func configurePlayer() {
         player.volume = Float(volume)
+        player.defaultRate = isAudiobook ? Float(audiobookSpeed) : 1
         // AirPlay gets the sound this player makes, not the stream's address. Allowed to, AVPlayer hands the address
         // to a receiver that can play video, and an Android TV box's AirPlay app then plays the FLAC itself: with
         // static on some songs, or not at all (-11870, "external playback not supported for asset") (#376).
         player.allowsExternalPlayback = false
+        #if DEBUG
+        // `-qaMute 1`: QA runs on a shared Mac play silently, as the video player does.
+        if UserDefaults.standard.bool(forKey: "qaMute") { player.isMuted = true }
+        #endif
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { self?.tick(time) }
         }
         rateObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
             let status = player.timeControlStatus
-            Task { @MainActor [weak self] in self?.statusChanged(status) }
+            Task { @MainActor [weak self, weak player] in
+                // A status from a player made obsolete by `replacePlayer` says nothing about the new one.
+                guard let self, let player, player === self.player else { return }
+                self.statusChanged(status)
+            }
         }
+        refreshLyricBoundaries()
     }
 
     var busy: Bool { phase == .resolving || phase == .loading }
@@ -119,12 +282,59 @@ typealias MusicTrack = TVCore.MusicTrack
     var failure: String? { if case .failed(let message) = phase { message } else { nil } }
     /// Seconds the lyrics run ahead of the audio for this song, set by the viewer: positive shows
     /// lines earlier. Covers lyrics timed a little off and slow outputs such as Bluetooth.
-    private(set) var lyricsOffset: Double = 0
-    var currentLyric: Int? { lyrics?.index(at: (seekingTo ?? position) + lyricsOffset) }
-    private static let offsetsKey = "musicLyricsOffsets"
+    private(set) var lyricsOffset: Double = 0 {
+        didSet { refreshLyricBoundaries() }
+    }
+    private var lyricBoundaryRevision = 0
+    @ObservationIgnored private var lyricBoundaryObserver: Any?
+    @ObservationIgnored private var lyricBoundaryPlayer: AVPlayer?
+    var currentLyric: Int? {
+        // The usual progress observation handles seeks; exact line boundaries wake the lyric views
+        // between its quarter-second ticks, without redrawing every lyric row at display frequency.
+        _ = position
+        _ = lyricBoundaryRevision
+        return lyrics?.index(at: lyricsTime)
+    }
+    /// Read by the active lyric's display frames, independently of the quarter-second progress observer.
+    var lyricsTime: Double { (seekingTo ?? (player.currentItem == nil ? position : currentSeconds)) + lyricsOffset }
+    /// The lyrics the listener picked for this song instead of the ones found by themselves (#3995).
+    private(set) var lyricsChoice: MusicLyricsCandidate?
+    @ObservationIgnored private let lyricsPreferences = MusicLyricsPreferences()
+    @ObservationIgnored private var lyricsChoiceRevision = 0
+    var usesImportedLyrics: Bool {
+        track.map { lyricsPreferences.hasImportedLyrics(for: $0.id) } ?? false
+    }
+
+    /// Loads the song's lyrics again after a choice or import fell through, without forgetting a listener's choice.
+    private func reloadAutomaticLyrics() {
+        guard let track else { return }
+        // A saved choice may have failed, leaving an automatic request in flight. Invalidate it too;
+        // the fresh load still tries the listener's choice first and keeps current lyrics on screen.
+        lyricsChoiceRevision += 1
+        lyricsTask?.cancel()
+        lyricsScriptTask?.cancel()
+        lyricsFor = nil
+        if let selection { loadLyrics(for: selection) }
+        else if sourceStream != nil, let duration { loadSourceLyrics(for: track, duration: duration) }
+    }
+
+    private func refreshLyricBoundaries() {
+        if let lyricBoundaryObserver { lyricBoundaryPlayer?.removeTimeObserver(lyricBoundaryObserver) }
+        lyricBoundaryObserver = nil; lyricBoundaryPlayer = nil
+        guard let lyrics, lyrics.synced else { return }
+        let seconds = Set(lyrics.lines.flatMap { [$0.time, $0.endTime].compactMap { $0 } }
+            .map { $0 - lyricsOffset }.filter { $0.isFinite && $0 > 0 }).sorted()
+        guard !seconds.isEmpty else { return }
+        lyricBoundaryPlayer = player
+        lyricBoundaryObserver = player.addBoundaryTimeObserver(forTimes: seconds.map {
+            NSValue(time: CMTime(seconds: $0, preferredTimescale: 60000))
+        }, queue: .main) { [weak self] in
+            MainActor.assumeIsolated { self?.lyricBoundaryRevision &+= 1 }
+        }
+    }
 
     func adjustLyrics(by seconds: Double) {
-        setLyricsOffset(((lyricsOffset + seconds) * 10).rounded() / 10)
+        setLyricsOffset(lyricsOffset + seconds)
     }
 
     func resetLyricsOffset() { setLyricsOffset(0) }
@@ -133,15 +343,76 @@ typealias MusicTrack = TVCore.MusicTrack
     func seek(toLyric line: MusicLyricLine) { seek(to: max(0, line.time - lyricsOffset)) }
 
     private func setLyricsOffset(_ value: Double) {
-        lyricsOffset = max(-10, min(10, value))
-        guard let id = track?.id else { return }
-        var offsets = UserDefaults.standard.dictionary(forKey: Self.offsetsKey) as? [String: Double] ?? [:]
-        offsets[id] = lyricsOffset == 0 ? nil : lyricsOffset
-        UserDefaults.standard.set(offsets, forKey: Self.offsetsKey)
+        guard let id = track?.id else { lyricsOffset = MusicLyricsPreferences.clamped(value); return }
+        lyricsOffset = lyricsPreferences.setOffset(value, for: id)
     }
 
-    private func savedLyricsOffset(for id: String) -> Double {
-        (UserDefaults.standard.dictionary(forKey: Self.offsetsKey) as? [String: Double])?[id] ?? 0
+    /// Shows `candidate`'s lyrics for this song from now on (#3995). False, and nothing changes, when that entry has no
+    /// lyrics or its catalog doesn't answer.
+    func useLyrics(_ candidate: MusicLyricsCandidate) async -> Bool {
+        guard let songID = track?.id else { return false }
+        lyricsChoiceRevision += 1
+        let revision = lyricsChoiceRevision
+        guard let found = await MusicLyricsSearch().lyrics(for: candidate) else {
+            if lyricsChoiceRevision == revision, track?.id == songID { reloadAutomaticLyrics() }
+            return false
+        }
+        guard lyricsChoiceRevision == revision, track?.id == songID else { return false }
+        let shown = await inAppScript(found, songID: songID)
+        guard lyricsChoiceRevision == revision, track?.id == songID else { return false }
+        lyricsPreferences.setChoice(candidate, for: songID)
+        lyricsChoice = candidate
+        lyricsTask?.cancel()
+        lyricsScriptTask?.cancel()
+        lyricsFor = songID
+        applyLyrics(shown, songID: songID)
+        return true
+    }
+
+    /// Back to the lyrics found by themselves.
+    func useFoundLyrics() {
+        guard let track else { return }
+        lyricsChoiceRevision += 1
+        lyricsScriptTask?.cancel()
+        lyricsPreferences.setChoice(nil, for: track.id)
+        lyricsChoice = nil
+        lyricsFor = nil
+        if let selection { loadLyrics(for: selection) }
+        else if sourceStream != nil, let duration { loadSourceLyrics(for: track, duration: duration) }
+    }
+
+    /// The picked lyrics, when the listener picked some for this song and they still load.
+    private func chosenLyrics(for songID: String) async -> MusicLyrics? {
+        if let imported = lyricsPreferences.importedLyrics(for: songID) { return imported }
+        guard let choice = lyricsPreferences.choice(for: songID) else { return nil }
+        return await MusicLyricsSearch().lyrics(for: choice)
+    }
+
+    /// Associates an imported file with the song that was playing when the file picker opened.
+    func importLyrics(_ text: String, name: String, for songID: String) async -> Bool {
+        guard track?.id == songID else { return false }
+        lyricsChoiceRevision += 1
+        let revision = lyricsChoiceRevision
+        guard var found = await Task.detached(priority: .userInitiated, operation: {
+            MusicLyrics.parseTTML(text, platform: .ext)
+        }).value else {
+            if lyricsChoiceRevision == revision, track?.id == songID { reloadAutomaticLyrics() }
+            return false
+        }
+        guard lyricsChoiceRevision == revision, track?.id == songID else { return false }
+        found.sourceName = name
+        let shown = await inAppScript(found, songID: songID)
+        guard lyricsChoiceRevision == revision, track?.id == songID else { return false }
+        guard lyricsPreferences.setImportedLyrics(found, for: songID) else {
+            if lyricsChoiceRevision == revision, track?.id == songID { reloadAutomaticLyrics() }
+            return false
+        }
+        lyricsChoice = nil
+        lyricsTask?.cancel()
+        lyricsScriptTask?.cancel()
+        lyricsFor = songID
+        applyLyrics(shown, songID: songID)
+        return true
     }
 
     /// The channels the viewer can switch to: those that played or were not tried.
@@ -176,6 +447,26 @@ typealias MusicTrack = TVCore.MusicTrack
         // `-qaMusicStayOnPage 1` keeps the list in view, for screenshots of the Now Playing card.
         if UserDefaults.standard.bool(forKey: "qaMusicStayOnPage") { presentsPlayer = false }
         #endif
+        #elseif DEBUG
+        // `-qaMusicPresent 1` opens Now Playing as the song starts, for screenshots of the player styles.
+        if UserDefaults.standard.bool(forKey: "qaMusicPresent") { presentsPlayer = true }
+        // `-qaNowPlayingCycles <n>` then closes and opens it again n times (6 s open, 7 s closed) and leaves it closed, to see
+        // that a style lets its memory go when the player closes. Once per launch.
+        let cycles = UserDefaults.standard.integer(forKey: "qaNowPlayingCycles")
+        if cycles > 0, !Self.qaCycled {
+            Self.qaCycled = true
+            Task { @MainActor in
+                for round in 1...cycles {
+                    try? await Task.sleep(for: .seconds(6))
+                    presentsPlayer = false
+                    try? await Task.sleep(for: .seconds(4))
+                    print("[perf] closed \(round)")
+                    // Time to read the memory while it's closed.
+                    try? await Task.sleep(for: .seconds(3))
+                    if round < cycles { presentsPlayer = true }
+                }
+            }
+        }
         #endif
     }
 
@@ -183,24 +474,32 @@ typealias MusicTrack = TVCore.MusicTrack
     func resume() {
         guard let point = library.resumePoint else { return }
         play(point.queue, at: point.position)
+        // `play` clears the shuffle flag, so put back what the point saved (#1728):
+        // without this the queue stays shuffled but the App and CarPlay show it off.
+        shuffled = point.shuffled; unshuffled = point.unshuffled
     }
 
     /// The next song, or the first again when the whole queue repeats.
-    func next() {
-        guard var queue else { return }
-        if queue.advance() == nil {
-            guard repeatMode == .all, queue.tracks.count > 1, queue.jump(to: 0) != nil else { return }
-        }
+    func next() { advance(resettingFailures: true) }
+
+    private func advance(resettingFailures: Bool) {
+        guard var queue, let next = queue.nextIndex(repeat: activeRepeat), queue.jump(to: next) != nil else { return }
         self.queue = queue
+        if resettingFailures { consecutiveFailures = 0 }
         loadCurrent(at: nil)
     }
 
-    var canAdvance: Bool { queue?.hasNext == true || repeatMode == .all && (queue?.tracks.count ?? 0) > 1 }
+    var canAdvance: Bool { queue?.nextIndex(repeat: activeRepeat) != nil }
 
-    func cycleRepeat() {
-        repeatMode = repeatMode.next
-        UserDefaults.standard.set(repeatMode.rawValue, forKey: "musicRepeat")
+    func cycleRepeat() { setRepeat(repeatMode.next) }
+
+    func setRepeat(_ mode: MusicRepeatMode) {
+        repeatMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: "musicRepeat")
     }
+
+    /// For the Lock Screen and the car, which say which they want rather than toggling.
+    func setShuffle(_ on: Bool) { if on != shuffled { toggleShuffle() } }
 
     /// Shuffles the songs after this one, or puts them back in their order.
     func toggleShuffle() {
@@ -229,16 +528,40 @@ typealias MusicTrack = TVCore.MusicTrack
     func addToUpNext(_ tracks: [MusicTrack]) {
         guard !tracks.isEmpty else { return }
         guard var queue else { play(MusicQueue(tracks: tracks)); return }
+        // The list that plays, or the one just added, again: nothing to add (#1896). Say so, so the
+        // button doesn't look dead (#2136).
+        if MusicQueue.ends(unshuffled ?? queue.tracks, with: tracks) {
+            flash(L10n.text("Already in Up Next"))
+            return
+        }
         queue.append(tracks)
         self.queue = queue
         unshuffled?.append(contentsOf: tracks)
+        flash(tracks.count == 1 ? L10n.text("Added 1 song to Up Next") : L10n.text("Added %lld songs to Up Next", tracks.count))
     }
 
-    /// Back to the start of the song once a few seconds played, otherwise to the song before.
+    /// A notice that only confirms a tap: shown for a few seconds, not until the next song (#2136).
+    private func flash(_ text: String) {
+        notice = text
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            if let self, self.notice == text { self.notice = nil }
+        }
+    }
+
+    /// Whether `tracks` are already the tail of the queue, so adding them again would change nothing (#1896, #2136).
+    func isUpNextTail(_ tracks: [MusicTrack]) -> Bool {
+        guard !tracks.isEmpty, let queue else { return false }
+        return MusicQueue.ends(unshuffled ?? queue.tracks, with: tracks)
+    }
+
+    /// Back to the start of the song once a few seconds played, otherwise to the song before; a book's chapter goes to
+    /// the chapter before (`MusicQueue.restartsOnPrevious`).
     func previous() {
-        if currentSeconds > MusicQueue.restartThreshold || queue?.hasPrevious != true { seek(to: 0); return }
-        guard var queue, queue.back() != nil else { return }
+        if queue?.restartsOnPrevious(at: currentSeconds, repeat: activeRepeat) != false { seek(to: 0); return }
+        guard var queue, let back = queue.previousIndex(repeat: activeRepeat), queue.jump(to: back) != nil else { return }
         self.queue = queue
+        consecutiveFailures = 0
         loadCurrent(at: nil)
     }
 
@@ -247,6 +570,19 @@ typealias MusicTrack = TVCore.MusicTrack
         self.queue = queue
         consecutiveFailures = 0
         loadCurrent(at: nil)
+    }
+
+    /// Takes a song that still plays later out of the queue (#3329), as Up Next's long-press menu offers. The
+    /// order to shuffle back to (`unshuffled`) loses the same song, so it doesn't return when shuffle goes off.
+    @discardableResult
+    func removeFromUpNext(at position: Int) -> Bool {
+        guard var next = queue, next.tracks.indices.contains(position) else { return false }
+        let track = next.tracks[position]
+        guard next.removeUpcoming(at: position) else { return false }
+        // One copy: a song queued twice keeps its other place.
+        if let copy = unshuffled?.firstIndex(where: { $0.id == track.id }) { unshuffled?.remove(at: copy) }
+        queue = next
+        return true
     }
 
     /// Plays a channel the viewer picked, at the same second when it is the same recording.
@@ -279,16 +615,21 @@ typealias MusicTrack = TVCore.MusicTrack
     }
 
     func toggle() {
+        cancelSleepFade()
         switch phase {
         case .playing, .loading: pause()
-        case .paused: activateAudioSession(); player.play(); phase = .loading
+        case .paused:
+            if cued { cued = false; loadCurrent(at: nil); return }
+            activateAudioSession(); player.play(); phase = .loading
         case .failed: retry()
         case .idle, .resolving: break
         }
     }
 
     func pause() {
+        cancelSleepFade()
         guard phase == .playing || phase == .loading else { return }
+        interruption.viewerPaused()
         player.pause(); phase = .paused
         saveResumePoint(force: true)
     }
@@ -316,12 +657,49 @@ typealias MusicTrack = TVCore.MusicTrack
     func stop() {
         saveResumePoint(force: true)
         generation = UUID()
-        task?.cancel(); startWatch?.cancel(); lyricsTask?.cancel()
+        task?.cancel(); startWatch?.cancel(); lyricsTask?.cancel(); lyricsScriptTask?.cancel()
         tearDownItem()
-        queue = nil; selection = nil; attempts = []; phase = .idle; failureDetail = nil; notice = nil; presentsPlayer = false
+        queue = nil; selection = nil; attempts = []; phase = .idle; failureDetail = nil; notice = nil; presentsPlayer = false; cued = false
         sourceStream = nil; givenStream = nil
         position = 0; duration = nil; seekingTo = nil; lyrics = nil; lyricsFor = nil
+        dropPrepared()
         library.flush()
+    }
+
+    // MARK: - The next song, ready early (#834)
+
+    /// Finds the next song's channel during the last seconds of this one, so it plays as soon as this one ends: the search
+    /// of the channels took seconds of silence between songs. Once for each next song; not when this song repeats, and
+    /// not for a downloaded song (its file), a TVBox episode (its source) or when the Sleep Timer stops at this song's end.
+    private func prepareNextIfDue() {
+        guard phase == .playing, selection != nil, activeRepeat != .one,
+              MusicPreparedSelection.isDue(position: position, duration: duration),
+              let next = upcoming, preparedFor != next.id else { return }
+        prepareTask?.cancel(); prepareTask = nil; prepared = nil
+        preparedFor = next.id
+        guard next.source == nil, !SleepTimer.shared.endsWithItem, MusicDownloadLibrary.shared.localSelection(for: next) == nil else { return }
+        let resolver = MusicResolver(preferences: preferences), preference = preferences.quality, cache = MusicStreamCache()
+        prepareTask = Task { [weak self] in
+            let started = Date()
+            let selection = try? await resolver.select(next, preference: preference, cache: cache)
+            guard let self, !Task.isCancelled, self.preparedFor == next.id else { return }
+            self.prepareTask = nil
+            // Nothing found now: the song is searched for again when it starts, and fails or is skipped then as before.
+            guard let selection else { Diagnostics.shared.record(.info, "music", "next song not ready"); return }
+            self.prepared = MusicPreparedSelection(trackID: next.id, selection: selection, cache: cache)
+            Diagnostics.shared.record(.info, "music", String(format: "next song ready after %.1fs", Date().timeIntervalSince(started)))
+        }
+    }
+
+    /// The song `next()` plays after this one.
+    private var upcoming: MusicTrack? {
+        guard let queue, let next = queue.nextIndex(repeat: activeRepeat) else { return nil }
+        return queue.tracks[next]
+    }
+
+    private func dropPrepared() {
+        prepareTask?.cancel(); prepareTask = nil
+        prepared = nil; preparedFor = nil
     }
 
     // MARK: - Playback
@@ -333,24 +711,50 @@ typealias MusicTrack = TVCore.MusicTrack
 
     /// Finds a channel for the queue's current song and plays it.
     private func loadCurrent(at resumeAt: Double?) {
+        cancelSleepFade()
         guard let track else { return }
+        lyricsChoiceRevision += 1
+        // An audiobook's chapters play at the chosen speed, songs at 1× (#2540): play() takes
+        // defaultRate, so set it before the new item is set.
+        player.defaultRate = isAudiobook ? Float(audiobookSpeed) : 1
         let run = UUID(); generation = run
-        task?.cancel(); startWatch?.cancel(); lyricsTask?.cancel()
+        cued = false
+        task?.cancel(); startWatch?.cancel(); lyricsTask?.cancel(); lyricsScriptTask?.cancel()
+        // The channel found for this song while the last one ended, if it still holds (#834).
+        let ready = prepared.flatMap { $0.usable(for: track.id) ? $0 : nil }
+        dropPrepared()
         tearDownItem()
         selection = nil; attempts = []; failureDetail = nil; sourceStream = nil
         position = resumeAt ?? 0; duration = track.duration; seekingTo = nil
+        // A newly loaded song must save its own place from the first tick, not the previous one's.
+        lastSavedPosition = -10
         lyrics = nil; lyricsLoading = false; lyricsFor = nil; recordedPlay = false
-        lyricsOffset = savedLyricsOffset(for: track.id)
+        lyricsOffset = lyricsPreferences.offset(for: track.id)
+        lyricsChoice = lyricsPreferences.choice(for: track.id)
         cache = MusicStreamCache(); recovery = MusicRecovery()
         requestedAt = Date()
         phase = .resolving
+        skipSettings = track.source.map { EpisodeSkipSettings.load(scope: $0.context.id, defaults: skipDefaults()) } ?? EpisodeSkipSettings()
+        skipPass = EpisodeSkipPass()
         if let source = track.source { loadSource(source, track: track, at: resumeAt, run: run); return }
         let resolver = MusicResolver(preferences: preferences), preference = preferences.quality, cache = cache
+        #if DEBUG
+        // `-qaMusicDemo <n>`'s made-up songs play their silence (App/MusicQADemo.swift).
+        if let demo = MusicQADemo.selection(for: track) { start(demo, at: nil, run: run); return }
+        #endif
         // A downloaded song plays from its file, with no channel to find.
         if let saved = MusicDownloadLibrary.shared.localSelection(for: track) {
             Diagnostics.shared.record(.info, "music", "play downloaded \(saved.probe.format.label)")
             let length = saved.probe.duration ?? track.duration
             start(saved, at: resumeAt.flatMap { seconds in length.map { seconds < $0 - 5 } == true ? seconds : nil }, run: run)
+            return
+        }
+        if let ready {
+            Diagnostics.shared.record(.info, "music", "play prepared \(ready.selection.candidate.provider.rawValue) \(ready.selection.probe.format.label)")
+            self.cache = ready.cache
+            attempts = ready.selection.attempts
+            let length = ready.selection.probe.duration ?? track.duration
+            start(ready.selection, at: resumeAt.flatMap { seconds in length.map { seconds < $0 - 5 } == true ? seconds : nil }, run: run)
             return
         }
         Diagnostics.shared.record(.info, "music", "play \(track.ids.keys.map(\.rawValue).sorted().joined(separator: "+")) preference=\(preference.rawValue)")
@@ -365,7 +769,7 @@ typealias MusicTrack = TVCore.MusicTrack
                 self.start(selection, at: at, run: run)
             } catch {
                 guard self.generation == run else { return }
-                self.songFailed(MusicProviderError(error), run: run)
+                self.songFailed(MusicProviderError(error), run: run, channelsAsked: resolver.hasChannels)
             }
         }
     }
@@ -375,24 +779,82 @@ typealias MusicTrack = TVCore.MusicTrack
         self.selection = selection
         duration = selection.probe.duration ?? track?.duration
         let stream = selection.stream
-        setItem(url: stream.url, headers: stream.headers, metadata: track ?? selection.track, at: seconds, run: run)
+        setItem(url: stream.url, headers: stream.headers, precise: selection.probe.format.codec.needsPreciseTiming,
+                metadata: track ?? selection.track, at: seconds, run: run)
         loadLyrics(for: selection)
+<<<<<<< HEAD
         Diagnostics.shared.record(.info, "music", "start \(selection.candidate.provider.rawValue) host=\(stream.url.host ?? "-") \(selection.probe.format.label)\(selection.degraded ? " degraded" : "")")
+=======
+        widen(after: selection)
+        Diagnostics.shared.record(.info, "music", "start \(selection.candidate.provider.rawValue) host=\(stream.url.host() ?? "-") \(selection.probe.format.label)\(selection.degraded ? " degraded" : "")")
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
+    }
+
+    /// A song saved without a cover (#3865: a liked one, opened from Favorites) kept none, nor any catalog but its own,
+    /// while the same song found by search had both. The resolver's own lookup in the other catalogs may already have
+    /// joined it to them; otherwise, once it plays, they are searched for it here, and what they add goes to the queue,
+    /// the Channels list and, through `trackWidened`, the liked copy.
+    private func widen(after selection: MusicPlaybackSelection) {
+        guard let current = track, current.id == selection.track.id, current.source == nil else { return }
+        if selection.track.ids.count > current.ids.count { adopt(selection.track) }
+        guard let bare = track, bare.artwork == nil, bare.ids[.ext] == nil, coverLookups.insert(bare.id).inserted else { return }
+        let finder = MusicCompanionFinder(catalogs: MusicSearchModel.defaultCatalogs())
+        Task { [weak self] in
+            // Into the queue even when another song plays by then: the copy queued gets the cover too.
+            guard let wider = await finder.find(bare), let self else { return }
+            Diagnostics.shared.record(.info, "music", "song widened: cover=\(wider.artwork != nil) catalogs=\(wider.ids.count)")
+            self.adopt(wider)
+        }
+    }
+
+    /// Takes a fuller copy of a song into the queue, and its new catalogs' channels into the Channels list while it plays.
+    private func adopt(_ wider: MusicTrack) {
+        if var queue, queue.widen(wider) {
+            self.queue = queue
+            unshuffled = unshuffled?.map { $0.id == wider.id ? wider : $0 }
+        }
+        if var selection, selection.track.id == wider.id {
+            let known = Set([selection.candidate.id] + selection.attempts.map(\.candidate.id) + selection.untried.map(\.id))
+            selection.untried += MusicResolver(preferences: preferences).candidates(for: wider).filter { !known.contains($0.id) }
+            selection.track = wider
+            self.selection = selection
+        }
+        trackWidened?(wider)
     }
 
     /// Plays a stream, watching for its failure and its end, and for no sound within the start window.
-    @discardableResult private func setItem(url: URL, headers: [String: String], metadata track: MusicTrack, at seconds: Double?, run: UUID) -> AVPlayerItem {
+    /// `precise` for a stream AVFoundation would otherwise seek by guesswork (`MusicCodec.needsPreciseTiming`).
+    @discardableResult private func setItem(url: URL, headers: [String: String], precise: Bool, metadata track: MusicTrack,
+                                            at seconds: Double?, run: UUID) -> AVPlayerItem {
         activateAudioSession()
-        let asset = AVURLAsset(url: url, options: headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        var options: [String: Any] = [:]
+        if !headers.isEmpty { options["AVURLAssetHTTPHeaderFieldsKey"] = headers }
+        // Exact timing only for a file here. Asked of a stream, it kept most FLAC streams silent past the start window
+        // on iPhone from the build that brought it (#4753, #4760, #4912): every FLAC stream had sounded within 5 s
+        // before it, in each of those logs, while MP3 streams and downloaded FLACs went on as before. Without it a
+        // stream's clock can run past the song's length after a seek, and `tick` ends the song then (#2346).
+        let exact = precise && url.isFileURL
+        clockMayPassEnd = precise && !exact
+        if exact { options[AVURLAssetPreferPreciseDurationAndTimingKey] = true }
+        let asset = AVURLAsset(url: url, options: options.isEmpty ? nil : options)
         let item = AVPlayerItem(asset: asset)
+        // The Studio skin's wave reads the sound from it while it shows.
+        MusicAudioLevels.shared.playing(item)
         #if os(tvOS)
         // AVKit's transport bar and info panel show the song from these.
         item.externalMetadata = Self.metadata(for: track)
+        loadArtwork(for: track, item: item, run: run)
         #endif
         itemObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             let failed = item.status == .failed, detail = item.error.map { String(describing: type(of: $0)) + " " + (($0 as NSError).code.description) }
+            let reset = (item.error as NSError?)?.code == Self.mediaServicesWereReset
             Task { @MainActor [weak self] in
                 guard let self, self.generation == run, failed else { return }
+                if reset {
+                    if self.replacePlayer(run: run) { return }
+                    self.mediaServicesStillDown(run: run)
+                    return
+                }
                 self.playbackFailed("item failed \(detail ?? "-")", run: run)
             }
         }
@@ -416,6 +878,44 @@ typealias MusicTrack = TVCore.MusicTrack
             self.playbackFailed("no sound within 10 s", run: run)
         }
         return item
+    }
+
+    /// AVError.mediaServicesWereReset, which the macOS SDK doesn't name.
+    private static let mediaServicesWereReset = -11819
+
+    /// The system's media services restarted (-11819, as after a crash of its media server): the player is dead, and
+    /// every song set on it fails at once, on every channel and even from a download, until the app is quit (#3537,
+    /// #3581). Makes a new player and sets the song again where it was, paused if it was. Not again within a minute,
+    /// so a player that fails the same way at once takes the usual way of a failure.
+    private func replacePlayer(run: UUID) -> Bool {
+        guard playerReplacedAt.map({ Date().timeIntervalSince($0) > 60 }) ?? true else { return false }
+        playerReplacedAt = Date()
+        let at = currentSeconds > 1 ? currentSeconds : position, paused = phase == .paused
+        Diagnostics.shared.record(.warning, "music", String(format: "media services were reset: new player at %.1fs", at))
+        startWatch?.cancel()
+        tearDownItem()
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil; rateObservation = nil
+        player = AVPlayer()
+        configurePlayer()
+        if let selection { start(selection, at: at >= 1 ? at : nil, run: run) }
+        else if let stream = sourceStream, let track { startSource(stream, track: track, at: at >= 1 ? at : nil, run: run) }
+        else { return true }
+        if paused { player.pause(); phase = .paused }
+        return true
+    }
+
+    /// The media services failed again within a minute of the new player: every channel and every song fails the same
+    /// way at once while they are down, so trying the other channels and then the next songs only skipped through the
+    /// queue every few seconds, for 18 minutes in #4760's log, and kept asking the system's media server for more
+    /// (#4912). Stop on this song instead; playing it again tries again, with a new player once the minute is up.
+    private func mediaServicesStillDown(run: UUID) {
+        guard generation == run else { return }
+        Diagnostics.shared.record(.warning, "music", "media services still reset: stopped on the song")
+        startWatch?.cancel()
+        failureDetail = "media services were reset"
+        tearDownItem()
+        fail(MusicProviderError.invalidResponse("item failed -11819"), message: L10n.text("Playback stopped, and no other channel could continue it."))
     }
 
     /// A TVBox episode: its source gives the stream, unless the page that started the queue already has it.
@@ -446,8 +946,14 @@ typealias MusicTrack = TVCore.MusicTrack
             handOff(stream, reason: "scheme \(stream.url.scheme ?? "-")", picture: false)
             return
         }
+<<<<<<< HEAD
         let item = setItem(url: stream.url, headers: stream.headers, metadata: track, at: seconds, run: run)
         Diagnostics.shared.record(.info, "music", "start source host=\(stream.url.host ?? "-")")
+=======
+        let item = setItem(url: stream.url, headers: stream.headers, precise: stream.url.pathExtension.lowercased() == "flac",
+                           metadata: track, at: seconds, run: run)
+        Diagnostics.shared.record(.info, "music", "start source host=\(stream.url.host() ?? "-")")
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         // A stream with a picture belongs in the video player. AVPlayer gives the picture's size once it has one:
         // at once for a file, and for HLS when a variant with video loads; a song's cover art has none.
         pictureObservation = item.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
@@ -481,42 +987,228 @@ typealias MusicTrack = TVCore.MusicTrack
         guard lyricsFor != songID else { return }
         lyricsFor = songID
         lyricsTask?.cancel()
-        if let saved = MusicDownloadLibrary.shared.lyrics(for: selection.track) {
-            lyrics = saved; lyricsLoading = false
-            return
-        }
         lyricsLoading = true
-        let loader = MusicLyricsLoader(), track = selection.track, platform = selection.candidate.platform
+        let saved = MusicDownloadLibrary.shared.lyrics(for: selection.track)
+        let loader = MusicLyricsLoader(onlineSettings: onlineLyricsSettings)
+        let track = selection.track, platform = selection.candidate.platform, revision = lyricsChoiceRevision
         lyricsTask = Task {
-            let found = await loader.lyrics(for: track, playing: platform)
-            guard !Task.isCancelled, self.track?.id == songID || self.selection?.track.id == songID else { return }
-            self.lyrics = found; self.lyricsLoading = false
+            // Lyrics the listener picked come first, even before a saved song's own (#3995).
+            if let chosen = await self.chosenLyrics(for: songID) {
+                _ = await self.showLoadedLyrics(chosen, songID: songID, revision: revision)
+                return
+            }
+            guard !Task.isCancelled, self.lyricsChoiceRevision == revision else { return }
+            // Show saved/catalog lyrics as soon as they arrive. A slow TTML server never holds them up.
+            await withTaskGroup(of: (online: Bool, lyrics: MusicLyrics?).self) { group in
+                group.addTask { (true, await loader.onlineLyrics(for: track, playing: platform)) }
+                group.addTask {
+                    if let saved { return (false, saved) }
+                    return (false, await loader.catalogLyrics(for: track, playing: platform))
+                }
+                var showedLyrics = false
+                for await result in group {
+                    guard !Task.isCancelled, self.lyricsChoiceRevision == revision, self.lyricsFor == songID else {
+                        group.cancelAll()
+                        return
+                    }
+                    guard let found = result.lyrics else { continue }
+                    guard await self.showLoadedLyrics(found, songID: songID, revision: revision) else {
+                        group.cancelAll()
+                        return
+                    }
+                    showedLyrics = true
+                    if result.online { group.cancelAll(); break }
+                }
+                if !showedLyrics { _ = await self.showLoadedLyrics(nil, songID: songID, revision: revision) }
+            }
+        }
+    }
+
+    /// Both the lookup and script conversion can finish after a song, choice or source changes.
+    private func showLoadedLyrics(_ found: MusicLyrics?, songID: String, revision: Int) async -> Bool {
+        guard !Task.isCancelled, lyricsChoiceRevision == revision, lyricsFor == songID else { return false }
+        lyricsScriptTask?.cancel()
+        let shown = await inAppScript(found, songID: songID)
+        guard !Task.isCancelled, lyricsChoiceRevision == revision, lyricsFor == songID,
+              track?.id == songID || selection?.track.id == songID else { return false }
+        lyricsScriptTask?.cancel()
+        applyLyrics(shown, songID: songID)
+        return true
+    }
+
+    /// Lyrics as last shown, by song, with the script they were shown in: replaying a song converts nothing again,
+    /// and a new choice of script starts from the lyrics as the catalog sent them.
+    @ObservationIgnored private var scriptedLyrics: [String: (original: MusicLyrics, script: NovelScript, shown: MusicLyrics)] = [:]
+
+    /// The script lyrics show in now: the viewer's choice, or the app's language's.
+    private var shownScript: NovelScript {
+        MusicLyrics.script(preference: lyricsScript, appLanguage: L10n.resolvedLanguage())
+    }
+
+    /// `found` with its Chinese in the chosen script, by default the app's (#3838): Traditional in a zh-Hant app,
+    /// Simplified in a zh-Hans one, untouched otherwise. Converted off the main thread, once per song and script.
+    private func inAppScript(_ found: MusicLyrics?, songID: String) async -> MusicLyrics? {
+        guard let found else { return nil }
+        let revision = lyricsChoiceRevision
+        let script = shownScript
+        if let cached = scriptedLyrics[songID], cached.original == found, cached.script == script { return cached.shown }
+        let shown = script == .original ? found : await Task.detached(priority: .userInitiated) { found.written(in: script) }.value
+        guard !Task.isCancelled, lyricsChoiceRevision == revision else { return shown }
+        if scriptedLyrics.count >= 64 { scriptedLyrics.removeAll() }
+        scriptedLyrics[songID] = (found, script, shown)
+        return shown
+    }
+
+    /// The lyrics on show in the script just chosen, converted from the catalog's own. Lyrics still loading take it
+    /// up when they land (`applyLyrics`).
+    private func rescriptLyrics() {
+        guard let songID = lyricsFor, lyrics != nil, let original = scriptedLyrics[songID]?.original else { return }
+        lyricsScriptTask?.cancel()
+        let revision = lyricsChoiceRevision, script = shownScript
+        lyricsScriptTask = Task {
+            let shown = script == .original ? original : await Task.detached(priority: .userInitiated) {
+                original.written(in: script)
+            }.value
+            guard !Task.isCancelled, self.lyricsChoiceRevision == revision, self.lyricsFor == songID,
+                  self.lyrics != nil, self.scriptedLyrics[songID]?.original == original else { return }
+            self.scriptedLyrics[songID] = (original, script, shown)
+            self.lyrics = shown
+        }
+    }
+
+    /// Shows lyrics a load found; when the script was changed while they were converted, converts them again.
+    private func applyLyrics(_ shown: MusicLyrics?, songID: String) {
+        lyrics = shown; lyricsLoading = false
+        if shown != nil, scriptedLyrics[songID]?.script != shownScript { rescriptLyrics() }
+        #if DEBUG
+        qaImportLyrics(songID: songID)
+        #endif
+    }
+
+    #if DEBUG
+    /// `-qaLyricsTTML <path of a .ttml file>` imports that file for each song once its lyrics load, as Choose Lyrics ›
+    /// Import TTML… does, so word-timed lyrics can be checked on a simulator.
+    @ObservationIgnored private var qaImportedLyrics: Set<String> = []
+    private func qaImportLyrics(songID: String) {
+        guard let path = UserDefaults.standard.string(forKey: "qaLyricsTTML"), !path.isEmpty,
+              qaImportedLyrics.insert(songID).inserted,
+              let text = try? String(contentsOfFile: path, encoding: .utf8) else { return }
+        Task { _ = await self.importLyrics(text, name: (path as NSString).lastPathComponent, for: songID) }
+    }
+    #endif
+
+    /// A source's song has no catalog entry: its lyrics are found from its name and length once the stream says how
+    /// long it is (#491). Once per song; nothing for a book's chapter.
+    private func loadSourceLyrics(for track: MusicTrack, duration: Double) {
+        lyricsFor = track.id
+        lyricsTask?.cancel()
+        lyricsLoading = true
+        let songID = track.id, revision = lyricsChoiceRevision
+        let loader = MusicLyricsLoader(onlineSettings: onlineLyricsSettings)
+        lyricsTask = Task {
+            var lyrics = await self.chosenLyrics(for: songID)
+            if lyrics == nil, !MusicSourceSong.guesses(for: track).isEmpty {
+                lyrics = await MusicSourceSong.lyrics(for: track, duration: duration, loader: loader,
+                    onCatalogLyrics: { [weak self] baseline in
+                        _ = await self?.showLoadedLyrics(baseline, songID: songID, revision: revision)
+                    })
+            }
+            _ = await self.showLoadedLyrics(lyrics, songID: songID, revision: revision)
         }
     }
 
     private func songEnded(run: UUID) {
         guard generation == run else { return }
-        if repeatMode == .one || repeatMode == .all && queue?.tracks.count == 1 {
-            seek(to: 0); activateAudioSession(); player.play(); phase = .loading
+        #if DEBUG
+        qaNearEndDone = false
+        #endif
+        Diagnostics.shared.record(.info, "music", String(format: "song ended at %.1fs of %.1fs repeat=%@", currentSeconds, duration ?? 0, repeatMode.rawValue))
+        // Sleep Timer, End of Song: stop here, with the next song ready to play in the morning.
+        if SleepTimer.shared.endsWithItem {
+            cueNext()
+            _ = SleepTimer.shared.itemEnded()
             return
         }
-        if canAdvance { next(); return }
+        if sleepFadeRevision != nil { cueNext(); return }
+        switch queue?.afterSongEnds(repeat: activeRepeat) ?? .stop {
+        case .replay:
+            skipPass = EpisodeSkipPass()
+            seek(to: 0); activateAudioSession(); player.play(); phase = .loading
+            return
+        case .play: next(); return
+        case .stop: break
+        }
         phase = .paused
         seek(to: 0)
         saveResumePoint(force: true)
     }
 
+    /// Moves to the next song without playing it, or back to the start of the last one.
+    private func cueNext() {
+        guard canAdvance, var queue else {
+            phase = .paused; seek(to: 0); saveResumePoint(force: true)
+            return
+        }
+        if let next = queue.nextIndex(repeat: activeRepeat) { _ = queue.jump(to: next) }
+        generation = UUID()
+        task?.cancel(); startWatch?.cancel(); lyricsTask?.cancel(); lyricsScriptTask?.cancel()
+        tearDownItem()
+        self.queue = queue
+        selection = nil; attempts = []; failureDetail = nil; sourceStream = nil
+        position = 0; duration = queue.current?.duration; seekingTo = nil
+        lyrics = nil; lyricsLoading = false; lyricsFor = nil
+        lastSavedPosition = 0
+        library.saveResumePoint(MusicResumePoint(queue: queue, position: 0, shuffled: shuffled, unshuffled: unshuffled))
+        phase = .paused
+        cued = true
+    }
+
+    /// The Sleep Timer ran out: the song fades away and pauses.
+    private func sleepTimerFired() {
+        guard phase == .playing || phase == .loading else { return }
+        guard sleepFadeRevision != SleepTimer.shared.revision else { return }
+        sleepFadeRevision = SleepTimer.shared.revision
+        sleepFade.start(player) { [weak self] in self?.pause() }
+    }
+
+    private func cancelSleepFade() {
+        sleepFade.cancel(); sleepFadeRevision = nil
+    }
+
+    /// What the Sleep Timer's "end" is here: a song, or a source's episode.
+    var sleepItem: SleepTimerItem { track?.source == nil ? .song : .episode }
+
     /// No channel could play the song: skip it while a queue goes on, otherwise stop and say why.
-    private func songFailed(_ error: MusicProviderError, run: UUID, message: String? = nil) {
+    private func songFailed(_ error: MusicProviderError, run: UUID, message: String? = nil, channelsAsked: Bool = true) {
+        // Channels out of requests answer again within a minute or so: ask again for this song then, rather than
+        // skipping songs that would fail the same way until the queue stops (#1309). Not a failure of the song.
+        if let id = track?.id {
+            let waited = budgetWaits?.track == id ? budgetWaits?.count ?? 0 : 0
+            if let wait = MusicQueue.budgetWait(after: error, retries: waited) {
+                budgetWaits = (id, waited + 1)
+                notice = L10n.text("Music channels are busy. Trying again in %@ seconds.", String(Int(wait.rounded(.up))))
+                Diagnostics.shared.record(.info, "music", "waiting \(Int(wait.rounded(.up)))s for request budgets")
+                phase = .resolving
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard let self, self.generation == run else { return }
+                    self.loadCurrent(at: nil)
+                }
+                return
+            }
+        }
         consecutiveFailures += 1
-        if let queue, queue.skipsAfterFailure(consecutive: consecutiveFailures), let title = track?.title {
-            notice = L10n.text("Skipped “%@”: %@", title, message ?? error.localizedDescription)
+        // With no channel at all, the next song fails the same way: stop and say so. LX Music sources that had nothing
+        // for this song may have the next one (#1206).
+        if let queue, queue.skipsAfterFailure(error, consecutive: consecutiveFailures, channelsAsked: channelsAsked, wraps: activeRepeat == .all), let title = track?.title {
+            let reason = error == .noChannels ? L10n.text("No LX Music source could play it.") : message ?? error.localizedDescription
+            notice = L10n.text("Skipped “%@”: %@", title, reason)
             Diagnostics.shared.record(.warning, "music", "skipped after: \(error.detail)")
             phase = .resolving
             Task { [weak self] in
                 try? await tvSleep(for: .seconds(1.5))
                 guard let self, self.generation == run else { return }
-                self.next()
+                self.advance(resettingFailures: false)
             }
             return
         }
@@ -526,7 +1218,16 @@ typealias MusicTrack = TVCore.MusicTrack
     /// A stream that stopped working: refresh it, then try another channel, then give up.
     private func playbackFailed(_ reason: String, run: UUID) {
         // The video player has more ways to play a source's stream (its own demuxer, proxies).
-        if generation == run, let stream = sourceStream { handOff(stream, reason: reason, picture: false); return }
+        if generation == run, let stream = sourceStream {
+            // An audiobook's saved chapter address may have expired; the video player has no more ways for it (#1840).
+            if let source = queue?.current?.source, let renew = renewAudiobook, renew(source, currentSeconds > 1 ? currentSeconds : position) {
+                Diagnostics.shared.record(.info, "music", "audiobook chapter failed: \(reason); asking its source again")
+                startWatch?.cancel(); tearDownItem(); sourceStream = nil
+                phase = .resolving
+                return
+            }
+            handOff(stream, reason: reason, picture: false); return
+        }
         guard generation == run, let selection, let track else { return }
         Diagnostics.shared.record(.warning, "music", "playback failed \(selection.candidate.provider.rawValue): \(reason)")
         let at = currentSeconds, previous = selection.probe
@@ -547,10 +1248,11 @@ typealias MusicTrack = TVCore.MusicTrack
                     guard self.generation == next else { return }
                     chosen.untried = self.alternatives.filter { $0 != candidate }
                     self.record(chosen.attempts)
-                    if candidate == selection.candidate || MusicRecovery.canResume(from: previous, to: chosen.probe) {
-                        self.start(chosen, at: at, run: next)
+                    if candidate == selection.candidate || MusicRecovery.canContinue(at: at, from: previous, to: chosen.probe) {
+                        self.start(chosen, at: at >= 1 ? at : nil, run: next)
                     } else {
                         // Another version must not take over at the same second: the viewer decides.
+                        self.tearDownItem()
                         self.selection = chosen
                         self.fail(MusicProviderError.differentRecording(chosen.probe.duration ?? 0),
                                   message: L10n.text("The other channel has a different version. Choose a channel to continue."))
@@ -577,7 +1279,8 @@ typealias MusicTrack = TVCore.MusicTrack
         phase = .failed(message ?? error.localizedDescription)
         // Another version of the song waiting for the listener's choice is not a failure.
         let expected: Bool
-        switch error { case .differentRecording, .cancelled: expected = true; default: expected = false }
+        // Nor is having no music channel at all: the listener's subscriptions list none, and the message says so.
+        switch error { case .differentRecording, .cancelled, .noChannels: expected = true; default: expected = false }
         Diagnostics.shared.record(expected ? .warning : .error, "music", "failed provider=\(selection?.candidate.provider.rawValue ?? "-"): \(error.detail)")
     }
 
@@ -591,7 +1294,80 @@ typealias MusicTrack = TVCore.MusicTrack
         guard time.seconds.isFinite, track != nil, seekingTo == nil else { return }
         position = time.seconds
         if let itemDuration = player.currentItem?.duration.seconds, itemDuration.isFinite, itemDuration > 0 { duration = itemDuration }
+        // A FLAC stream seeked without exact timing runs its clock ahead of the sound, past the song's length, and
+        // never posts its end (#2346, #2605): once the clock is further past it than it can lead, the song is over.
+        if clockMayPassEnd, phase == .playing, MusicQueue.isPastEnd(position: position, duration: duration) {
+            Diagnostics.shared.record(.warning, "music", String(format: "clock at %.1fs, past the end at %.1fs: the song ends here", position, duration ?? 0))
+            songEnded(run: generation)
+            return
+        }
+        if sourceStream != nil, let track, lyricsFor != track.id, let duration { loadSourceLyrics(for: track, duration: duration) }
         saveResumePoint(force: false)
+        skipIfDue(time.seconds)
+        prepareNextIfDue()
+        #if DEBUG
+        qaSeekNearEnd()
+        #endif
+    }
+
+    #if DEBUG
+    /// `-qaMusicNearEnd <s>` jumps to `s` seconds before the end once in each play of a song, so a QA run reaches song
+    /// ends, Repeat and the next song in seconds.
+    @ObservationIgnored private var qaNearEndDone = false
+    private func qaSeekNearEnd() {
+        let before = UserDefaults.standard.double(forKey: "qaMusicNearEnd")
+        guard before > 0, !qaNearEndDone, phase == .playing, let duration, duration > before + 2, position < duration - before - 1 else { return }
+        qaNearEndDone = true
+        Diagnostics.shared.record(.info, "music", String(format: "qa seek to %.0fs of %.0fs", duration - before, duration))
+        seek(to: duration - before)
+    }
+    #endif
+
+    /// The book's intro skipped as a chapter starts, and its outro as the end: the next chapter, as when one ends.
+    /// Once each per chapter, so going back into either plays it (`EpisodeSkipPass`). Only while sound plays: not
+    /// before a saved place is reached, nor during a seek.
+    private func skipIfDue(_ time: Double) {
+        guard skipSettings.enabled, skipSettings.hasTimes, sourceStream != nil, phase == .playing, !editingSkip,
+              let length = player.currentItem?.duration.seconds else { return }
+        guard let target = skipPass.target(time: time, duration: length, playing: player.rate > 0, settings: skipSettings) else { return }
+        if target < length - 1 {
+            Diagnostics.shared.record(.info, "music", "skip intro from=\(Int(time)) to=\(Int(target))")
+            seek(to: target)
+        } else {
+            Diagnostics.shared.record(.info, "music", "skip outro at=\(Int(time))")
+            songEnded(run: generation)
+        }
+    }
+
+    /// Whether the book playing keeps intro and outro times: a source's, not a song.
+    var canSkip: Bool { track?.source != nil && sourceStream != nil }
+    var skipPosition: Double { position }
+    var skipDuration: Double { duration ?? 0 }
+
+    func beginEditingSkip() {
+        editingSkip = true
+        resumeAfterEditing = isPlaying
+        if resumeAfterEditing { pause() }
+    }
+
+    func endEditingSkip() {
+        editingSkip = false
+        if resumeAfterEditing { toggle() }
+        resumeAfterEditing = false
+    }
+
+    /// Saves the book's times, for all its chapters.
+    func applySkipSettings(_ settings: EpisodeSkipSettings) {
+        guard let source = track?.source else { return }
+        settings.save(scope: source.context.id, defaults: skipDefaults())
+        skipSettings = settings
+        skipPass = EpisodeSkipPass()
+    }
+
+    /// The intro ends, or the outro starts, where the sound is now (Apple TV, which has no keyboard for a time).
+    func markSkip(intro: Bool) {
+        guard let settings = skipSettings.marking(intro: intro, at: currentSeconds, duration: skipDuration) else { return }
+        applySkipSettings(settings)
     }
 
     /// Saves where listening is every few seconds of playback, and at once on pause and stop.
@@ -599,7 +1375,7 @@ typealias MusicTrack = TVCore.MusicTrack
         guard let queue, selection != nil || sourceStream != nil else { return }
         guard force || abs(position - lastSavedPosition) >= 5 else { return }
         lastSavedPosition = position
-        library.saveResumePoint(MusicResumePoint(queue: queue, position: position))
+        library.saveResumePoint(MusicResumePoint(queue: queue, position: position, shuffled: shuffled, unshuffled: unshuffled))
         if let source = queue.current?.source { recordSource?(source, position, duration ?? 0) }
     }
 
@@ -607,25 +1383,85 @@ typealias MusicTrack = TVCore.MusicTrack
         guard track != nil else { return }
         switch status {
         case .playing:
+            if !sleepFade.isActive, sleepFadeRevision != nil { cancelSleepFade() }
             if phase == .loading || phase == .paused { phase = .playing; startWatch?.cancel() }
             if let set = streamSetAt {
                 streamSetAt = nil
                 Diagnostics.shared.record(.info, "music", String(format: "sound after %.1fs (stream %.1fs) at %.0fs", Date().timeIntervalSince(requestedAt), Date().timeIntervalSince(set), position))
             }
             if !recordedPlay, let track {
-                recordedPlay = true; consecutiveFailures = 0; notice = nil
+                recordedPlay = true; consecutiveFailures = 0; budgetWaits = nil; notice = nil
                 // A source's episodes are kept under their book in the playback history instead.
                 if let collection = queue?.collection { library.recordPlay(collection) } else if track.source == nil { library.recordPlay(track) }
             }
         case .waitingToPlayAtSpecifiedRate:
             if phase == .playing { phase = .loading }
+            watchForStallAtEnd()
         case .paused:
-            if phase == .playing { phase = .paused }
+            // Only when it still is: the status comes through a task, and the one from a song's end lands after
+            // Repeat has started it again, which read as the system pausing it (#2605).
+            if phase == .playing, player.timeControlStatus == .paused {
+                Diagnostics.shared.record(.info, "music", String(format: "paused without the viewer at %.1fs", currentSeconds))
+                phase = .paused; interruption.systemPaused()
+            }
         @unknown default: break
         }
     }
 
+    /// Ends the song when the player waits at its very end and no sound comes (`MusicQueue.isAtEnd`, #3677, #3678).
+    private func watchForStallAtEnd() {
+        endWatch?.cancel()
+        let run = generation
+        endWatch = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(MusicQueue.endStallWait))
+            guard let self, !Task.isCancelled, self.generation == run, self.phase == .loading, self.seekingTo == nil,
+                  self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                  MusicQueue.isAtEnd(position: self.currentSeconds, duration: self.duration) else { return }
+            Diagnostics.shared.record(.warning, "music", String(format: "stuck at %.1fs of %.1fs: the song ends here", self.currentSeconds, self.duration ?? 0))
+            self.songEnded(run: run)
+        }
+    }
+
+    #if os(tvOS)
+    /// The TV's screen saver starting broke the music off for a moment (#2397), and an Apple TV left alone dims to it
+    /// mid-song. The video player's AVPlayer holds it off for a film by itself, but not for sound alone, so hold it
+    /// while a song plays or the next one is found, and let it go when the music pauses, stops or fails, and in the
+    /// background. Nothing else on Apple TV sets the idle timer, so this doesn't undo another hold.
+    private func holdScreenSaver() {
+        let hold = !inBackground && (phase == .playing || phase == .loading || phase == .resolving)
+        guard hold != holdsScreenSaver else { return }
+        holdsScreenSaver = hold
+        var disabled = hold
+        #if DEBUG
+        // `-qaKeepAwake 1` keeps a QA Apple TV awake whatever plays (QALaunch).
+        disabled = disabled || UserDefaults.standard.bool(forKey: "qaKeepAwake")
+        #endif
+        UIApplication.shared.isIdleTimerDisabled = disabled
+        Diagnostics.shared.record(.info, "music", hold ? "holds the screen saver off" : "lets the screen saver come")
+    }
+    #endif
+
+    #if !os(macOS)
+    private func interrupted(began: Bool, mayResume: Bool) {
+        if began {
+            interruption.began(playing: phase == .playing || phase == .loading)
+            return
+        }
+        let paused = phase == .paused || phase == .loading && player.timeControlStatus == .paused
+        guard interruption.ended(shouldResume: mayResume, paused: paused), track != nil, hasStream else { return }
+        Diagnostics.shared.record(.info, "music", "plays again after an interruption")
+        activateAudioSession(); player.play(); phase = .loading
+    }
+    #endif
+
     private func tearDownItem() {
+        artworkTask?.cancel()
+        endWatch?.cancel(); endWatch = nil
+        cancelSleepFade()
+        // A seek lands through the item it was made on. Replacing that item while the seek is out leaves its
+        // completion to be dropped, since the generation has moved on, so clear it here or the clock stays
+        // stopped for the rest of the session (#2349).
+        seekingTo = nil
         itemObservation = nil; pictureObservation = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers = []
@@ -634,6 +1470,26 @@ typealias MusicTrack = TVCore.MusicTrack
     }
 
     #if os(tvOS)
+    /// The media box on Apple TV shows the cover from the item's artwork metadata, which `metadata(for:)` cannot
+    /// fill: the cover loads over the network. Fetch it and add it to the item once it arrives, so the box shows
+    /// the album cover instead of a blank area (#2640). The small app icon in the corner is the system's own
+    /// badge and may remain.
+    private func loadArtwork(for track: MusicTrack, item: AVPlayerItem, run: UUID) {
+        artworkTask?.cancel()
+        guard let url = track.artwork else { return }
+        artworkTask = Task { [weak self, weak item] in
+            guard let bitmap = await PosterPalette.image(url), !Task.isCancelled,
+                  // JPEG: a cover encodes several times faster than as PNG, and this runs on the main actor.
+                  let data = UIImage(cgImage: bitmap).jpegData(compressionQuality: 0.85),
+                  let self, self.generation == run, let item, player.currentItem === item else { return }
+            let artwork = AVMutableMetadataItem()
+            artwork.identifier = .commonIdentifierArtwork
+            artwork.value = data as NSData
+            artwork.extendedLanguageTag = "und"
+            item.externalMetadata = (item.externalMetadata ?? []) + [artwork.copy() as! AVMetadataItem]
+        }
+    }
+
     private static func metadata(for track: MusicTrack) -> [AVMetadataItem] {
         func entry(_ identifier: AVMetadataIdentifier, _ value: String?) -> AVMetadataItem? {
             guard let value, !value.isEmpty else { return nil }
@@ -658,21 +1514,28 @@ typealias MusicTrack = TVCore.MusicTrack
 
 enum MusicNowPlayingPanel: Hashable { case lyrics, queue }
 
-enum MusicRepeatMode: String {
-    case off, all, one
-    var next: MusicRepeatMode {
-        switch self {
-        case .off: .all
-        case .all: .one
-        case .one: .off
+
+/// Background time for work that must finish while the app is off screen and silent. Held until `release`, or until
+/// the system ends it (about 30 seconds).
+@MainActor final class BackgroundGrace {
+    #if !os(macOS)
+    private let name: String
+    private var task: UIBackgroundTaskIdentifier = .invalid
+    init(name: String) { self.name = name }
+    func hold() {
+        guard task == .invalid else { return }
+        task = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.release() }
         }
     }
-    var symbol: String { self == .one ? "repeat.1" : "repeat" }
-    var label: String {
-        switch self {
-        case .off: L10n.text("Repeat Off")
-        case .all: L10n.text("Repeat All")
-        case .one: L10n.text("Repeat One")
-        }
+    func release() {
+        guard task != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(task)
+        task = .invalid
     }
+    #else
+    init(name: String) {}
+    func hold() {}
+    func release() {}
+    #endif
 }

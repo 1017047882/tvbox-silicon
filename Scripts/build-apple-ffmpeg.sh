@@ -1,8 +1,8 @@
 #!/bin/bash
 # Builds the small FFmpeg that Sources/TVMedia uses to repackage MKV, AVI, FLV, WMV and RMVB for AVPlayer
 # (Docs/mkv-playback-plan.md): demuxers, the MP4 muxer, the decoders and AudioToolbox/VideoToolbox encoders
-# of the conversion path, VideoToolbox decoding for HDR to SDR, dav1d for AV1 without AV1 hardware, and nothing
-# else (no network, no programs, no external libraries but zlib and dav1d). LGPL only (dav1d is BSD).
+# of the conversion path, VideoToolbox decoding for HDR to SDR, dav1d for AV1 without AV1 hardware, FFmpeg's VVC
+# decoder for ByteVC2 (#957), and nothing else (no network, no programs, no external libraries but zlib and dav1d). LGPL only (dav1d is BSD).
 # Output: build/FFmpeg/FFmpeg.xcframework (Vendor/FFmpeg links to it), one static library per platform.
 # Builds are kept in a cache shared by every checkout and worktree, one per complete script hash,
 # so a checkout usually just links the one already built (about 5 minutes otherwise; dav1d's
@@ -16,8 +16,14 @@ case "$SCOPE" in
   *) echo "Usage: $0 [ios|all]" >&2; exit 2 ;;
 esac
 CACHE="${TVBOX_FFMPEG_CACHE:-$HOME/Library/Caches/tvbox-ffmpeg}"
+<<<<<<< HEAD
 SIGNATURE="$(shasum -a 256 "$0" | cut -c1-16)"
 OUTPUT="$CACHE/$SIGNATURE-$SCOPE/FFmpeg.xcframework"
+=======
+SIGNATURE="$(sed -n '/^# RECIPE$/,/^# END$/p' "$0" | shasum -a 256 | cut -c1-16)"
+if [ "${TVBOX_APPLE_PLATFORM:-all}" = ios-simulator ]; then SIGNATURE="$SIGNATURE-ios-simulator"; fi
+OUTPUT="$CACHE/$SIGNATURE/FFmpeg.xcframework"
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 LINK="$PWD/build/FFmpeg/FFmpeg.xcframework"
 link() {
   mkdir -p "$(dirname "$LINK")"
@@ -69,9 +75,12 @@ if [ ! -x "$TOOLS/bin/ninja" ]; then
 fi
 
 DEMUXERS=matroska,avi,flv,asf,rm,mpegts,mpegps,mov,ogg
-VIDEO_DECODERS=h264,hevc,mpeg1video,mpeg2video,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,h263,flv,vc1,wmv1,wmv2,wmv3,rv10,rv20,rv30,rv40,vp6,vp6a,vp6f,vp8,vp9,theora,mjpeg,libdav1d
+# vvc decodes ByteVC2, the VVC (H.266) that Hongguo sends some episodes in (#957); TVMedia names it, see name_bytevc2.
+VIDEO_DECODERS=h264,hevc,mpeg1video,mpeg2video,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,h263,flv,vc1,wmv1,wmv2,wmv3,rv10,rv20,rv30,rv40,vp6,vp6a,vp6f,vp8,vp9,theora,mjpeg,vvc,libdav1d
 AUDIO_DECODERS=aac,aac_latm,ac3,eac3,dca,truehd,mlp,mp1,mp2,mp3,vorbis,opus,flac,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_u8,pcm_bluray,pcm_dvd,wmav1,wmav2,wmapro,wmalossless,cook,sipr,atrac3,ra_144,ra_288,amrnb,amrwb,adpcm_ima_wav,adpcm_ms
-PARSERS=h264,hevc,aac,aac_latm,ac3,mpegaudio,dca,mlp,flac,vorbis,opus,mpeg4video,mpegvideo,vc1,vp8,vp9,av1,h263,rv34,cook
+# Bitmap subtitles (Blu-ray PGS, DVD VobSub), which the app draws over the picture itself (#576 M3).
+SUBTITLE_DECODERS=pgssub,dvdsub
+PARSERS=h264,hevc,aac,aac_latm,ac3,mpegaudio,dca,mlp,flac,vorbis,opus,mpeg4video,mpegvideo,vc1,vp8,vp9,av1,h263,rv34,cook,dvdsub
 BSFS=aac_adtstoasc,extract_extradata,vp9_superframe
 ENCODERS=aac_at,h264_videotoolbox,hevc_videotoolbox
 # VideoToolbox decoding, for the picture that is converted (HDR to SDR) on the media engine, not the CPU.
@@ -121,7 +130,7 @@ CROSS
       --enable-libdav1d --pkg-config-flags=--static \
       --disable-everything --disable-network --disable-avdevice --disable-avfilter \
       --enable-demuxer="$DEMUXERS" --enable-muxer=mp4 \
-      --enable-decoder="$VIDEO_DECODERS,$AUDIO_DECODERS" --enable-encoder="$ENCODERS" \
+      --enable-decoder="$VIDEO_DECODERS,$AUDIO_DECODERS,$SUBTITLE_DECODERS" --enable-encoder="$ENCODERS" \
       --enable-parser="$PARSERS" --enable-bsf="$BSFS" --enable-hwaccel="$HWACCELS" \
       ${extra[@]+"${extra[@]}"} > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
     make -j "${JOBS:-$(sysctl -n hw.ncpu)}" > make.log 2>&1 || { tail -40 make.log; exit 1; }
@@ -134,6 +143,7 @@ CROSS
   echo "FFmpeg $name built"
 }
 
+<<<<<<< HEAD
 build_slice ios iphoneos aarch64 arm64-apple-ios15.0
 if [ "$SCOPE" = all ]; then
   build_slice macos-arm64 macosx aarch64 arm64-apple-macos14.0
@@ -142,6 +152,29 @@ if [ "$SCOPE" = all ]; then
   build_slice tvos appletvos aarch64 arm64-apple-tvos17.0
   build_slice tvos-simulator appletvsimulator aarch64 arm64-apple-tvos17.0-simulator
 fi
+=======
+# Reuse the production recipe for the isolated iOS Simulator QA build only.
+if [ "${TVBOX_APPLE_PLATFORM:-all}" = ios-simulator ]; then
+  build_slice ios-simulator iphonesimulator aarch64 arm64-apple-ios17.0-simulator
+  PARTIAL="$CACHE/$SIGNATURE.partial"
+  mkdir -p "$PARTIAL"
+  xcodebuild -create-xcframework -library "$WORK/install-ios-simulator/libFFmpeg.a" \
+    -headers "$WORK/install-ios-simulator/include" -output "$PARTIAL/FFmpeg.xcframework" > /dev/null
+  mkdir -p "$(dirname "$OUTPUT")"
+  mv "$PARTIAL/FFmpeg.xcframework" "$OUTPUT"
+  rmdir "$PARTIAL"
+  link
+  echo "FFmpeg: iOS Simulator slice ready"
+  exit 0
+fi
+
+build_slice macos-arm64 macosx aarch64 arm64-apple-macos14.0
+build_slice macos-x86_64 macosx x86_64 x86_64-apple-macos14.0
+build_slice ios iphoneos aarch64 arm64-apple-ios17.0
+build_slice ios-simulator iphonesimulator aarch64 arm64-apple-ios17.0-simulator
+build_slice tvos appletvos aarch64 arm64-apple-tvos17.0
+build_slice tvos-simulator appletvsimulator aarch64 arm64-apple-tvos17.0-simulator
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 # END
 
 if [ "$SCOPE" = all ]; then

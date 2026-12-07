@@ -30,12 +30,25 @@ public struct CloudSyncLedger<Value: Codable & Equatable & Sendable>: Codable, E
     public var records: [String: CloudSyncRecord<Value>] = [:]
     public init() {}
 
-    /// Stamps what changed on this device since the ledger last saw it. A change is always stamped
-    /// after the one it replaces, so a device whose clock runs behind still wins with its newer edit.
-    @discardableResult public mutating func note(_ current: [String: Value], now: Date) -> Bool {
+    /// Stamps changes when they are noticed, unless the value already records when it changed (playback history).
+    /// That date must survive delayed uploads; otherwise an idle/offline device's old position can win on reconnect.
+    /// `movedAt`, for a reading place, is when the place last moved: a value that moved since its last stamp takes that
+    /// date, so the place read last wins even when it is noticed late; any other edit (a bookmark) is stamped when noticed.
+    @discardableResult public mutating func note(_ current: [String: Value], now: Date, modifiedAt: ((Value) -> Date)? = nil,
+                                                 movedAt: ((Value) -> Date)? = nil) -> Bool {
         var changed = false
         for (id, value) in current where records[id]?.value != value {
-            records[id] = CloudSyncRecord(value: value, stamp: Self.after(records[id]?.stamp, now))
+            let previous = records[id]?.stamp
+            let stamp: Date
+            if let modifiedAt {
+                stamp = modifiedAt(value)
+            } else if let movedAt {
+                let moved = movedAt(value)
+                stamp = previous.map { moved > $0 ? moved : Self.after($0, now) } ?? moved
+            } else {
+                stamp = Self.after(previous, now)
+            }
+            records[id] = CloudSyncRecord(value: value, stamp: stamp)
             changed = true
         }
         for (id, record) in records where record.value != nil && current[id] == nil {
@@ -45,15 +58,52 @@ public struct CloudSyncLedger<Value: Codable & Equatable & Sendable>: Codable, E
         return changed
     }
 
+    /// Drops live items absent from `current` without stamping them as removals, so items removed while
+    /// iCloud sync was off do not wipe the cloud copy when sync is turned back on.
+    @discardableResult mutating func forgetMissing(_ current: [String: Value]) -> Bool {
+        var changed = false
+        for (id, record) in records where record.value != nil && current[id] == nil {
+            records.removeValue(forKey: id)
+            changed = true
+        }
+        return changed
+    }
+
+    /// Older app versions stamped history at upload time. Read their values' own dates before comparing them;
+    /// deletion dates have no value to recover and keep their original meaning.
+    @discardableResult mutating func useModificationDates(_ modifiedAt: ((Value) -> Date)?) -> Bool {
+        guard let modifiedAt else { return false }
+        var changed = false
+        for (id, record) in records {
+            guard let value = record.value else { continue }
+            let stamp = modifiedAt(value)
+            if stamp != record.stamp { records[id]?.stamp = stamp; changed = true }
+        }
+        return changed
+    }
+
     /// Takes each item's newer change from another device's ledger. True when a value changed here.
     @discardableResult public mutating func merge(_ other: Self) -> Bool {
         var changed = false
         for (id, theirs) in other.records {
-            if let mine = records[id], mine.stamp >= theirs.stamp { continue }
+            if let mine = records[id] {
+                if mine.stamp > theirs.stamp { continue }
+                // Two devices that stamped different values alike would each keep their own and send it back forever;
+                // both pick the same one instead.
+                if mine.stamp == theirs.stamp, mine.value == theirs.value || !Self.precedes(mine.value, theirs.value) { continue }
+            }
             if records[id]?.value != theirs.value { changed = true }
             records[id] = theirs
         }
         return changed
+    }
+
+    /// An order every device agrees on, for values stamped alike: by their JSON.
+    private static func precedes(_ a: Value?, _ b: Value?) -> Bool {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let x = try? encoder.encode(a), let y = try? encoder.encode(b) else { return false }
+        return x.lexicographicallyPrecedes(y)
     }
 
     /// Forgets removals older than `date`; every device has long since seen them.
@@ -79,6 +129,11 @@ public struct CloudSyncLedger<Value: Codable & Equatable & Sendable>: Codable, E
     /// iCloud's account changed: what this device holds is the other account's, so the next flush takes the
     /// cloud's copy as this account's whole truth instead of merging the two.
     func adoptAccount()
+<<<<<<< HEAD
+=======
+    /// Sync was turned back on: local items missing since it was turned off must not become cloud deletions.
+    func rejoin()
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 }
 
 /// One kind of data (favorites, history, …): what it holds on this device, how to take what other
@@ -87,48 +142,91 @@ public struct CloudSyncLedger<Value: Codable & Equatable & Sendable>: Codable, E
 @MainActor private final class SyncChannel<Value: Codable & Equatable & Sendable>: CloudSyncChannel {
     let key: String
     let file: URL
+<<<<<<< HEAD
     let delay: TVDelay
+=======
+    let delay: Duration
+    let modifiedAt: ((Value) -> Date)?
+    let movedAt: ((Value) -> Date)?
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     let current: @MainActor () -> [String: Value]
     let apply: @MainActor ([CloudSyncItem<Value>]) -> Void
     var ledger: CloudSyncLedger<Value>
     /// Set by `adoptAccount()`: the ledger now describes another account's past, so the next flush starts from
     /// the new account's copy.
     var adoptingAccount = false
+<<<<<<< HEAD
 
     init(key: String, file: URL, delay: TVDelay, current: @escaping @MainActor () -> [String: Value],
+=======
+    /// Set by `rejoin()`: the next flush restores cloud items absent locally instead of stamping them removed.
+    var rejoining = false
+
+    init(key: String, file: URL, delay: Duration, modifiedAt: ((Value) -> Date)?, movedAt: ((Value) -> Date)?, current: @escaping @MainActor () -> [String: Value],
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
          apply: @escaping @MainActor ([CloudSyncItem<Value>]) -> Void) {
         self.key = key; self.file = file; self.delay = delay; self.current = current; self.apply = apply
+        self.modifiedAt = modifiedAt; self.movedAt = movedAt
         ledger = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(CloudSyncLedger<Value>.self, from: $0) } ?? CloudSyncLedger()
     }
 
     func flush(_ cloud: any CloudValueStore, now: Date) {
         let cutoff = now.addingTimeInterval(-CloudSync.removalLifetime)
         if adoptingAccount {
+<<<<<<< HEAD
             adoptingAccount = false
             adopt(cloud, cutoff: cutoff, now: now)
             return
         }
         let noted = ledger.note(current(), now: now)
         var remote = cloud.data(forKey: key).flatMap { CloudSync.decode(CloudSyncLedger<Value>.self, from: $0) } ?? CloudSyncLedger()
+=======
+            // Nothing goes up until the new account's own copy has been read: one this build cannot read is
+            // left alone and tried again, never replaced with what the old account left here (#2347).
+            if adopt(cloud, cutoff: cutoff, now: now) { adoptingAccount = false; rejoining = false }
+            return
+        }
+        var remote = CloudSyncLedger<Value>()
+        if let data = cloud.data(forKey: key) {
+            // A copy this build cannot read is left alone rather than treated as empty and overwritten.
+            guard let decoded = CloudSync.decode(CloudSyncLedger<Value>.self, from: data) else { return }
+            remote = decoded
+        }
+        let local = current()
+        let forgot = rejoining && ledger.forgetMissing(local)
+        rejoining = false
+        let restamped = ledger.useModificationDates(modifiedAt)
+        let noted = ledger.note(local, now: now, modifiedAt: modifiedAt, movedAt: movedAt)
+        remote.useModificationDates(modifiedAt)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         remote.prune(before: cutoff)
         let incoming = ledger.merge(remote)
         ledger.prune(before: cutoff)
-        if noted || incoming { save() }
+        if forgot || restamped || noted || incoming { save() }
         if incoming { apply(ledger.live) }
         guard ledger != remote else { return }
         push(cloud)
     }
 
     func adoptAccount() { adoptingAccount = true }
+<<<<<<< HEAD
 
     /// Another iCloud account: its items are the ones to show, and this device's items for the old account must
     /// not travel into it.
     private func adopt(_ cloud: any CloudValueStore, cutoff: Date, now: Date) {
+=======
+    func rejoin() { rejoining = true }
+
+    /// Another iCloud account: its items are the ones to show, and this device's items for the old account must
+    /// not travel into it. False while its copy cannot be read, so the next flush tries again instead of pushing.
+    private func adopt(_ cloud: any CloudValueStore, cutoff: Date, now: Date) -> Bool {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         // A copy this build cannot read is left alone rather than overwritten with the old account's items.
         guard let data = cloud.data(forKey: key) else {
             // A key the new account has never had starts from what the device holds, so switching to an
             // account that has never synced keeps the subscriptions, favorites and history instead of
             // emptying them.
+<<<<<<< HEAD
             ledger = CloudSyncLedger()
             guard ledger.note(current(), now: now) else { return }
             save()
@@ -136,10 +234,25 @@ public struct CloudSyncLedger<Value: Codable & Equatable & Sendable>: Codable, E
             return
         }
         guard var remote = CloudSync.decode(CloudSyncLedger<Value>.self, from: data) else { return }
+=======
+            let hadRecords = !ledger.records.isEmpty
+            ledger = CloudSyncLedger()
+            let noted = ledger.note(current(), now: now, modifiedAt: modifiedAt, movedAt: movedAt)
+            if hadRecords || noted { save() }
+            if noted { push(cloud) }
+            return true
+        }
+        guard var remote = CloudSync.decode(CloudSyncLedger<Value>.self, from: data) else { return false }
+        remote.useModificationDates(modifiedAt)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         remote.prune(before: cutoff)
         ledger = remote
         save()
         apply(ledger.live)
+<<<<<<< HEAD
+=======
+        return true
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     private func push(_ cloud: any CloudValueStore) {
@@ -161,9 +274,11 @@ public struct CloudSyncLedger<Value: Codable & Equatable & Sendable>: Codable, E
     }
 }
 
-/// Keeps favorites, Continue Watching, subscriptions and source choices the same on every device signed
-/// in to the same iCloud account, through iCloud key-value storage (1 MB in all, which works on Apple TV
-/// too). Stores report changes with `changed(_:)`; a pause gathers a burst of them into one write.
+/// Keeps favorites, Continue Watching, subscriptions and source choices — and the music, comic, book and live sources
+/// people add, with the comic and book shelves (SourceSync.swift) — the same on every device signed in to the same
+/// iCloud account, Yingxia Beta and Pro included (one key-value store for every app), through iCloud key-value storage
+/// (1 MB in all, which works on Apple TV too). Stores report changes with `changed(_:)`; a pause gathers a burst of them
+/// into one write.
 @MainActor public final class CloudSync {
     nonisolated public static let enabledKey = "iCloudSync.enabled"
     /// iCloud allows 1 MB per app; every kind together has to fit.
@@ -193,14 +308,37 @@ public struct CloudSyncLedger<Value: Codable & Equatable & Sendable>: Codable, E
     /// On unless the viewer turned it off in Settings.
     public var isEnabled: Bool { defaults.object(forKey: Self.enabledKey) as? Bool ?? true }
 
+    /// Set while a profile other than the main one is open (#1456): only the main profile's library syncs, so nothing
+    /// goes up or comes down meanwhile. Cleared, whatever changed on either side merges, as when sync is turned back on.
+    public var isSuspended = false {
+        didSet {
+            guard isSuspended != oldValue else { return }
+            if isSuspended { cancelPending() } else if started, isEnabled { cloud.synchronize(); flush() }
+        }
+    }
+
     /// `current` is what this device holds now, by id; `apply` replaces it with the merged result.
+<<<<<<< HEAD
     /// `delay` is how long a change waits for the next one before it goes up.
     public func register<Value: Codable & Equatable & Sendable>(_ key: String, delay: TVDelay = .seconds(3),
+=======
+    /// `delay` batches changes before upload. `modifiedAt`, when supplied, orders values by their actual change
+    /// date instead of upload time; it also reads that date from older versions' ledger records. `movedAt` orders a
+    /// reading place by when it moved and its other edits by when they were noticed (see `CloudSyncLedger.note`).
+    public func register<Value: Codable & Equatable & Sendable>(_ key: String, delay: Duration = .seconds(3),
+                                                                modifiedAt: ((Value) -> Date)? = nil,
+                                                                movedAt: ((Value) -> Date)? = nil,
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                                                                 current: @escaping @MainActor () -> [String: Value],
                                                                 apply: @escaping @MainActor ([CloudSyncItem<Value>]) -> Void) {
         let cloudKey = "sync." + key
         if channels[cloudKey] == nil { order.append(cloudKey) }
+<<<<<<< HEAD
         channels[cloudKey] = SyncChannel(key: cloudKey, file: directory.appendingPathComponent(key + ".json"), delay: delay, current: current, apply: apply)
+=======
+        channels[cloudKey] = SyncChannel(key: cloudKey, file: directory.appending(path: key + ".json"), delay: delay, modifiedAt: modifiedAt,
+                                         movedAt: movedAt, current: current, apply: apply)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     /// Listens for other devices' changes and merges everything once.
@@ -214,7 +352,11 @@ public struct CloudSyncLedger<Value: Codable & Equatable & Sendable>: Codable, E
             }
         }
         started = true
+<<<<<<< HEAD
         guard isEnabled else { return }
+=======
+        guard isEnabled, !isSuspended else { return }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         cloud.synchronize()
         flush()
     }
@@ -225,14 +367,18 @@ public struct CloudSyncLedger<Value: Codable & Equatable & Sendable>: Codable, E
     /// merge of every kind on the main thread. Before `start()` it does nothing: the first merge waits for the
     /// saved subscriptions to load.
     public func refresh() {
+<<<<<<< HEAD
         guard started, isEnabled else { return }
+=======
+        guard started, isEnabled, !isSuspended else { return }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         cloud.synchronize()
     }
 
     /// Something changed on this device; it goes up after its kind's pause.
     public func changed(_ key: String) {
         let key = "sync." + key
-        guard isEnabled, pending[key] == nil, let delay = channels[key]?.delay else { return }
+        guard isEnabled, !isSuspended, pending[key] == nil, let delay = channels[key]?.delay else { return }
         pending[key] = Task { [weak self] in
             try? await tvSleep(for: delay)
             guard let self, !Task.isCancelled else { return }
@@ -255,14 +401,20 @@ public struct CloudSyncLedger<Value: Codable & Equatable & Sendable>: Codable, E
 
     /// Merges the given cloud keys (every kind when nil) both ways.
     func flush(_ keys: Set<String>? = nil, now: Date = Date()) {
-        guard isEnabled else { return }
+        guard isEnabled, !isSuspended else { return }
         for key in order where keys?.contains(key) ?? true { channels[key]?.flush(cloud, now: now) }
     }
 
-    /// Turned back on: whatever changed meanwhile on either side merges. Turned off: nothing more is sent.
+    /// Turned back on: additions and edits from either side merge, and items removed locally while sync
+    /// was off are restored from iCloud instead of deleting the cloud copy. Turned off: nothing more is sent.
     public func setEnabled(_ enabled: Bool) {
         defaults.set(enabled, forKey: Self.enabledKey)
-        if enabled { start() } else { cancelPending() }
+        if enabled {
+            for channel in channels.values { channel.rejoin() }
+            start()
+        } else {
+            cancelPending()
+        }
     }
 
     func receive(reason: Int?, keys: [String]?) {

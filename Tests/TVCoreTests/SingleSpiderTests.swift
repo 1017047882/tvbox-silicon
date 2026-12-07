@@ -20,6 +20,10 @@ import Testing
     #expect(site.key == "蝴蝶" && site.name == "蝴蝶影视" && site.type == 3)
     #expect(site.api == origin.absoluteString && site.runtime == .python && site.detectedRuntime == nil)
     #expect(try site.scriptURL(origin: config.origin) == origin)
+    #expect(config.isSingleSpider)
+    let listing = try Subscription.parse(Data(#"{"sites":[{"key":"a","name":"A","type":3,"api":"https://example.com/py/a.py"}]}"#.utf8),
+                                         origin: URL(string: "https://example.com/config.json")!)
+    #expect(!listing.isSingleSpider)
     // Saved and loaded again, it is the same source.
     let saved = try JSONDecoder().decode(Subscription.self, from: JSONEncoder().encode(config))
     #expect(saved.sites.first?.runtime == .python && saved.raw["sites"]?.array?.count == 1)
@@ -58,10 +62,61 @@ import Testing
     guard case .subscription(let config) = try await HTTPClient().subscriptionImport(address) else { Issue.record("not a subscription"); return }
     #expect(config.sites.first?.runtime == .python)
     #expect(try await PluginDownloads(lifetime: 0).data(at: address, http: HTTPClient()) == Data("from base.spider import Spider\n".utf8))
+    #expect(!ImportedFiles.isMissing(address.absoluteString))
     ImportedFiles.remove(address.absoluteString)
     await #expect(throws: (any Error).self) { try await HTTPClient().get(address) }
+    // A file's address without its copy, as on another device the subscription list synced to (#842): known as
+    // missing without a fetch. Other addresses never are.
+    #expect(ImportedFiles.isMissing(address.absoluteString))
+    #expect(!ImportedFiles.isMissing("https://example.com/a.py"))
     // Nothing outside the folder is reachable through the reserved host.
     #expect(throws: (any Error).self) { try ImportedFiles.data(at: URL(string: "https://files.yingxia.invalid/../Preferences/x.plist")!) }
     #expect(throws: (any Error).self) { try ImportedFiles.data(at: URL(string: "https://files.yingxia.invalid/a/b.py")!) }
+    // A file a config added as a file names beside itself was never added: it says so, not "another device".
+    let configFile = ImportedFiles.address("tv.json")
+    let beside = try #require(URL(string: "./js/ss/a.py", relativeTo: configFile)?.absoluteURL)
+    do { _ = try ImportedFiles.data(at: beside); Issue.record("read a file that was never added") } catch {
+        #expect(error.localizedDescription.contains("./js/ss/a.py"))
+        #expect(error.localizedDescription != ImportedFiles.missingMessage)
+    }
+    // Right beside it too: a merged config's `./x.js` modules have one-part addresses, like a file added on its own (#4153).
+    let sibling = try #require(URL(string: "./合并.js", relativeTo: configFile)?.absoluteURL)
+    do { _ = try ImportedFiles.data(at: sibling); Issue.record("read a file that was never added") } catch {
+        #expect(error.localizedDescription.contains("./合并.js"))
+        #expect(error.localizedDescription != ImportedFiles.missingMessage)
+    }
     #expect(try ImportedFiles.data(at: URL(string: "https://example.com/a.py")!) == nil)
+}
+
+/// #725: an M3U or TXT live playlist picked from Files imports as one live playlist, and its channels
+/// load from the app's copy.
+@Test func importedLivePlaylistFilesLoadTheirChannels() async throws {
+    let playlists = [
+        "m3u": "#EXTM3U\n#EXTINF:-1 group-title=\"央视\",CCTV-1\nhttps://example.com/cctv1.m3u8\n",
+        "txt": "央视,#genre#\nCCTV-1,https://example.com/cctv1.m3u8\n",
+    ]
+    for (ext, text) in playlists {
+        let picked = FileManager.default.temporaryDirectory.appending(path: "live-\(UUID().uuidString).\(ext)")
+        try Data(text.utf8).write(to: picked)
+        defer { try? FileManager.default.removeItem(at: picked) }
+        let address = try ImportedFiles.add(picked)
+        defer { ImportedFiles.remove(address.absoluteString) }
+        guard case .subscription(let config) = try await HTTPClient().subscriptionImport(address) else { Issue.record("not a subscription"); continue }
+        #expect(config.sites.isEmpty && config.lives.count == 1)
+        let live = try #require(config.lives.first)
+        let channels = try await HTTPClient().channels(live)
+        #expect(channels.map(\.name) == ["CCTV-1"] && channels.first?.group == "央视", "\(ext)")
+    }
+}
+
+// #4408: several scripts picked at once are each added as a spider; a JSON picked with its scripts is still the one
+// subscription, and the scripts sit beside it (#2902).
+@Test func pickedScriptsEachBecomeASubscription() {
+    let file = { (name: String) in URL(fileURLWithPath: "/picked/" + name) }
+    let scripts = [file("a.py"), file("b.PY"), file("c.js")]
+    #expect(ImportedFiles.subscriptions(among: scripts) == scripts)
+    #expect(ImportedFiles.subscriptions(among: [file("a.py"), file("sub.json"), file("c.js"), file("live.m3u")]) == [file("sub.json")])
+    #expect(ImportedFiles.subscriptions(among: [file("only.py")]) == [file("only.py")])
+    #expect(ImportedFiles.subscriptions(among: [file("list.txt")]) == [file("list.txt")])
+    #expect(ImportedFiles.subscriptions(among: []).isEmpty)
 }

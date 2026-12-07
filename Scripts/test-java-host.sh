@@ -3,7 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 JDK="${JAVA_HOME:-$(/usr/libexec/java_home -v 19)}"
 mkdir -p build/host-tests
+<<<<<<< HEAD
 "$JDK/bin/javac" -cp 'build/JavaHost/host.jar:build/JavaHost/lib/*' -d build/host-tests Tests/Java/HostCompatibilityTest.java Tests/Java/PluginLoadingTest.java Tests/Java/CloudDriveBridgeTest.java Tests/Java/NativeLibrariesTest.java Tests/Java/PhiMemoryTest.java Tests/Java/LazyDexTest.java Tests/Java/HandlerLifetimeTest.java Tests/Java/PluginWindowsTest.java Tests/Java/PreparationProgressTest.java Tests/Java/ConversionResumeTest.java Tests/Java/ConvertAheadTest.java Tests/Java/RequestCancellationTest.java Tests/Java/RequestStopTest.java Tests/Java/FillArrayDataTest.java Tests/Java/LongStringTest.java Tests/Java/FieldConstantTest.java Tests/Java/SuperSelfCallTest.java Tests/Java/InterfaceDefaultMethodTest.java Tests/Java/PluginClassLookupTest.java Tests/Java/GuestLoadClass.java
+=======
+"$JDK/bin/javac" -cp 'build/JavaHost/host.jar:build/JavaHost/lib/*' -d build/host-tests Tests/Java/HostCompatibilityTest.java Tests/Java/PluginLoadingTest.java Tests/Java/CloudDriveBridgeTest.java Tests/Java/NativeLibrariesTest.java Tests/Java/PhiMemoryTest.java Tests/Java/LazyDexTest.java Tests/Java/HandlerLifetimeTest.java Tests/Java/PluginWindowsTest.java Tests/Java/PreparationProgressTest.java Tests/Java/ConversionResumeTest.java Tests/Java/ConvertAheadTest.java Tests/Java/RequestCancellationTest.java Tests/Java/RequestStopTest.java Tests/Java/FillArrayDataTest.java Tests/Java/LongStringTest.java Tests/Java/FieldConstantTest.java Tests/Java/SuperSelfCallTest.java Tests/Java/InterfaceDefaultMethodTest.java Tests/Java/PluginClassLookupTest.java Tests/Java/GuestLoadClass.java Tests/Java/SuperclassMergeTest.java Tests/Java/FongMiSdkTest.java
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 "$JDK/bin/java" --add-opens java.base/java.lang=ALL-UNNAMED -Djava.io.tmpdir=/private/tmp -cp 'build/host-tests:build/JavaHost/host.jar:build/JavaHost/lib/*' HostCompatibilityTest
 
 "$JDK/bin/java" --add-opens java.base/java.lang=ALL-UNNAMED -Djava.io.tmpdir=/private/tmp -cp 'build/host-tests:build/JavaHost/host.jar:build/JavaHost/lib/*' PluginLoadingTest
@@ -28,6 +32,12 @@ mkdir -p build/host-tests
 
 "$JDK/bin/java" -cp 'build/host-tests:build/JavaHost/host.jar:build/JavaHost/lib/*' PluginClassLookupTest
 
+<<<<<<< HEAD
+=======
+"$JDK/bin/java" -cp 'build/host-tests:build/JavaHost/host.jar:build/JavaHost/lib/*' SuperclassMergeTest
+"$JDK/bin/java" -cp 'build/host-tests:build/JavaHost/host.jar:build/JavaHost/lib/*' FongMiSdkTest
+
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 "$JDK/bin/java" -cp 'build/host-tests:build/JavaHost/host.jar:build/JavaHost/lib/*' HandlerLifetimeTest
 "$JDK/bin/java" -cp 'build/host-tests:build/JavaHost/host.jar:build/JavaHost/lib/*' PluginWindowsTest
 

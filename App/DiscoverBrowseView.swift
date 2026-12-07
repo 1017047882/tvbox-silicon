@@ -18,6 +18,10 @@ struct DiscoverBrowseView: View {
     @State private var sort = "popularity.desc"
     @State private var layout = "grid"
     @State private var generation = UUID()
+    /// The request the results on screen are for. `.task` runs again each time the page comes back on screen (a title
+    /// pushed over it popped, the search closed): reloading from the first page then emptied the grid and sent it back
+    /// to the top (#1649).
+    @State private var shownRequest: TMDBCatalog.Filter?
     init(title: String, filter: TMDBCatalog.Filter, logo: URL? = nil) {
         self.title = title; self.logo = logo; openingGenres = filter.genres; _filter = State(initialValue: filter)
     }
@@ -34,7 +38,7 @@ struct DiscoverBrowseView: View {
     var body: some View {
         WithPerceptionTracking {
         #if os(tvOS)
-        DiscoverTVGrid(title: title, items: items, identifier: "discover.browse.item", reachedEnd: { await load(reset: false) }) {
+        DiscoverTVGrid(title: title, items: items, identifier: "discover.browse.item", showsRating: true, reachedEnd: { await load(reset: false) }) {
             if filter.company.isEmpty {
                 chip(L10n.text("Content Type"), value: filter.kind == .tv ? "tv" : "movie", active: false,
                      options: [("movie", L10n.text("Movies")), ("tv", L10n.text("Series"))]) { filter.kind = $0 == "tv" ? .tv : .movie }
@@ -56,8 +60,13 @@ struct DiscoverBrowseView: View {
             }
         }
         .foregroundStyle(.white).preferredColorScheme(.dark)
+<<<<<<< HEAD
         .tvOnChange(of: filter.kind) { _, kind in filter.genres.formIntersection(DiscoverGenres.ids(for: kind)) }
         .task(id: request) { await load(reset: true) }
+=======
+        .onChange(of: filter.kind) { _, kind in filter.genres.formIntersection(DiscoverGenres.ids(for: kind)) }
+        .task(id: request) { await reload() }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         #else
         GeometryReader { geometry in
             WithPerceptionTracking {
@@ -120,11 +129,19 @@ struct DiscoverBrowseView: View {
         }
         .navigationTitle(title)
         #if !os(macOS)
+<<<<<<< HEAD
         .tvToolbar(.visible, for: .navigationBar)
         .tvToolbarBackground(.hidden, for: .navigationBar)
+=======
+        .toolbar(.visible, for: .navigationBar)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         #endif
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        // The page paints itself dark whatever the system setting: the bar takes the dark scheme's ink in both modes,
+        // and keeps its background, so the results don't run under the clock once scrolled (as DiscoverListView,
+        // #3972).
+        .toolbarColorScheme(.dark, for: .navigationBar)
         #endif
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -157,8 +174,13 @@ struct DiscoverBrowseView: View {
                     .accessibilityIdentifier("discover.browse.layout")
             }
         }
+<<<<<<< HEAD
         .tvOnChange(of: filter.kind) { _, kind in filter.genres.formIntersection(DiscoverGenres.ids(for: kind)) }
         .task(id: request) { await load(reset: true) }
+=======
+        .onChange(of: filter.kind) { _, kind in filter.genres.formIntersection(DiscoverGenres.ids(for: kind)) }
+        .task(id: request) { await reload() }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         #endif
 
         }
@@ -197,6 +219,12 @@ struct DiscoverBrowseView: View {
         } label: {
             Image(systemName: "line.3.horizontal.decrease").font(.system(size: 20)).frame(width: 48, height: 48).glassSurface(.regular, in: Circle())
         }.accessibilityLabel(L10n.text("Sort By")).accessibilityIdentifier("discover.browse.sort")
+    }
+    /// A new filter or sort starts over; the same one, shown again, keeps its results and scroll position.
+    @MainActor private func reload() async {
+        guard shownRequest != request || items.isEmpty else { return }
+        shownRequest = request
+        await load(reset: true)
     }
     @MainActor private func load(reset: Bool) async {
         if reset { generation = UUID(); page = 0; totalPages = 1; items = [] }

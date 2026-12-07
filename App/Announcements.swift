@@ -153,8 +153,13 @@ struct MessagesView: View {
         let messages = announcements.all
         Group {
             if messages.isEmpty {
+<<<<<<< HEAD
                 TVEmptyState(L10n.text("No Messages"), systemImage: "megaphone",
                                        description: Text(L10n.text("News and notices from Yingxia appear here.")))
+=======
+                EmptyResults(symbol: "megaphone", title: L10n.text("No Messages"),
+                             message: L10n.text("News and notices from Yingxia appear here."), fills: true)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             } else {
                 ScrollView {
                     VStack(spacing: 12) {

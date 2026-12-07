@@ -138,6 +138,10 @@ final class SubtitleHost: ScriptHostExtension, @unchecked Sendable {
     private let pending = PendingRequests()
     var allowsRemoteModules: Bool { false }
     deinit { pending.cancelAll() }
+<<<<<<< HEAD
+=======
+    func cancelPending() { pending.cancelAllAndWait() }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 
     func allow(_ manifest: SubtitleProviderManifest) { lock.withLock { self.manifest = manifest } }
     func cancelAll() { pending.cancelAll() }
@@ -151,13 +155,24 @@ final class SubtitleHost: ScriptHostExtension, @unchecked Sendable {
             let url = URL(string: address)
             // Before the manifest is read (the script's first run), nothing is reachable.
             guard let url, let manifest = lock.withLock({ manifest }), manifest.allows(url) else {
+<<<<<<< HEAD
                 throw ScriptHostError("blocked:" + (url?.host ?? "?"))
+=======
+                throw ScriptHostError("blocked:" + (url?.host() ?? "?"))
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             }
             options["redirect"] = false
             let json = String(decoding: try JSONSerialization.data(withJSONObject: options), as: UTF8.self)
             let id = pending.add()
+<<<<<<< HEAD
             let cancel = try ScriptHTTP.start(json) { [pending] answer in pending.finish(id, answer) }
             pending.setCancel(id, cancel)
+=======
+            do {
+                let cancel = try ScriptHTTP.start(json) { [pending] answer in pending.finish(id, answer) }
+                pending.setCancel(id, cancel)
+            } catch { pending.finish(id, ""); throw error }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             return .some(String(id))
         case "httpPoll": return .some(pending.take(Int(argument) ?? -1))
         case "httpCancel": pending.cancel(Int(argument) ?? -1); return .some(nil)

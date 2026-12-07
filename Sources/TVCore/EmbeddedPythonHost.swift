@@ -7,7 +7,9 @@ private func pythonRequest(_ resources: UnsafePointer<CChar>, _ request: UnsafeP
 /// Python sources on iOS and tvOS. One CPython embedded in the app (`ApplePython.c`) runs the same
 /// `host.py` and `base/` as the Mac's sandboxed Python process. Each source keeps its own spider,
 /// profile and media proxy; a spider answers one request at a time, and sources run side by side.
-/// Running Python can't be interrupted: a request past its deadline is abandoned, as the JVM's are.
+/// A cancelled or overdue request stops where the source waits on the host: an HTTP call through requests or
+/// its own `time.sleep` (Runtime/PythonHost/cancellation.py). Other code runs to its end; the worker keeps the
+/// execution slot until Python returns.
 public actor EmbeddedPythonHost {
     public static let shared = EmbeddedPythonHost()
     /// Only builds that embedded `Scripts/build-apple-python.sh`'s output have Python.
@@ -16,7 +18,14 @@ public actor EmbeddedPythonHost {
               Bundle.main.url(forResource: "host", withExtension: "py", subdirectory: "PythonHost") != nil else { return false }
         return FileManager.default.fileExists(atPath: frameworks.appendingPathComponent("Python.framework/Python").path)
     }()
-    private let worker = SerializedPluginWorker(timeout: 150, width: EmbeddedJarHost.searchWidth) { resources, json in
+    private let worker = SerializedPluginWorker(timeout: 150, width: EmbeddedJarHost.searchWidth, abandon: { resources, id in
+        let json = "{\"command\":\"cancel\",\"request\":\"\(id)\"}"
+        resources.withCString { resources in
+            json.withCString { json in
+                if let output = pythonRequest(resources, json) { free(output) }
+            }
+        }
+    }) { resources, json in
         resources.withCString { resources in
             json.withCString { json in
                 guard let output = pythonRequest(resources, json) else {
@@ -33,6 +42,7 @@ public actor EmbeddedPythonHost {
             throw TVError.unsupported(L10n.text("This source requires a Python runtime, which is not available on this platform."))
         }
         let data = try await PluginDownloads.shared.data(at: scriptURL, http: http)
+        try PluginDownloads.refuseWebPageScript(data)
         try Task.checkCancellation()
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let identity = Data((scriptURL.absoluteString + "\n" + site.key + "\n" + site.api + "\n" + origin.absoluteString).utf8) + (try encoder.encode(site.raw))
@@ -50,17 +60,21 @@ public actor EmbeddedPythonHost {
         if let value = try site.pluginExtension(origin: origin) { ext = try value.string ?? String(decoding: encoder.encode(value), as: UTF8.self) }
         // A legacy `py_` source's ext is the script itself; the host then reads `?extend=` from it.
         if site.api.hasPrefix("py_") { ext = "" }
+        // Cloudflare's check: the app fetches for the spider once a site shows it (CloudflareRelay).
+        let cloudflare = await CloudflareRelay.shared.settings()
         let input: [String: JSONValue] = [
             "session": .string(session), "script": .string(script.path), "cache": .string(job.path),
             "profile": .string(root.appendingPathComponent("Profiles/" + profileKey).path),
             "api": .string(scriptURL.absoluteString), "key": .string(site.sourceKey), "ext": .string(ext),
-            "params": .object(params.mapValues(JSONValue.string)),
+            "params": .object(params.mapValues(JSONValue.string)), "proxy": EmbeddedNodeHost.systemProxy(),
+            "timeoutSeconds": .number(140), "cloudflare": cloudflare,
         ]
         let json = String(decoding: try encoder.encode(input), as: UTF8.self)
         let kind = EmbeddedJarHost.kind(params)
         let started = TVInstant.now
         Diagnostics.shared.record(.info, "jar.request", "source=\(site.key) python \(kind) begin")
         let response = try await worker.request(resources: resources, json: json, search: params["wd"] != nil)
+        try Task.checkCancellation()
         let envelope = try JSONDecoder().decode([String: JSONValue].self, from: Data(response.utf8))
         if let message = PluginFailure.message(envelope) {
             Diagnostics.shared.record(.error, "jar.request", "source=\(site.key) python \(kind) failed duration=\(started.duration(to: .now)) error=\(message)")

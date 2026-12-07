@@ -10,7 +10,33 @@ public actor ScriptRuntime {
     public static var available: Bool { ScriptAssets.root != nil }
     private var sessions: [String: ScriptSession] = [:]
     private var recent: [String] = []
+    /// The script each session runs, by session key, so `forget` finds them.
+    private var scripts: [String: String] = [:]
+    /// A local script's modification date and size when its sessions started, by address (#3118).
+    private var fingerprints: [String: String] = [:]
     private static let maximumSessions = 10
+
+    /// Closes the sessions that run the script at `scriptURL`, so its next request loads the script again. Sessions
+    /// are kept by address, not content, except that a local file's session key also folds in its modification date
+    /// and size (#3118): the viewer's own file, edited in place (the assistant's `script_write`), kept
+    /// running its old code until the app restarted.
+    public func forget(scriptURL: URL) {
+        let address = scriptURL.absoluteString
+        for (key, script) in scripts where script == address {
+            sessions.removeValue(forKey: key)?.close()
+            recent.removeAll { $0 == key }
+            scripts[key] = nil
+        }
+    }
+
+    /// Closes every session whose script comes from `root` (`http://host:port`): a development server's files changed.
+    public func forget(under root: String) {
+        for (key, script) in scripts where script.hasPrefix(root + "/") {
+            sessions.removeValue(forKey: key)?.close()
+            recent.removeAll { $0 == key }
+            scripts[key] = nil
+        }
+    }
 
     public func request(site: Site, scriptURL: URL, params: [String: String], http: HTTPClient, origin: URL) async throws -> [String: JSONValue] {
         let started = TVInstant.now
@@ -27,26 +53,56 @@ public actor ScriptRuntime {
         return try JSONDecoder().decode([String: JSONValue].self, from: Data(text.utf8))
     }
 
+    /// The source's ext as the script receives it. The text is also part of the session key, so the same ext must
+    /// always give the same text: keys sorted, because a dictionary's order changes from one copy to the next.
+    /// A built-in source's ext is built afresh on every request (lang, decodes, cookie), and unsorted it often came
+    /// out in another order, so the request started a new session and the script lost what it kept between calls:
+    /// Bilibili's following feed lost its next page's cursor and stopped after 20 videos (#3512).
+    static func extensionText(site: Site, origin: URL) throws -> String {
+        guard let value = try site.pluginExtension(origin: origin) else { return "" }
+        if let text = value.string { return text }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return String(decoding: try encoder.encode(value), as: UTF8.self)
+    }
+
     private func session(site: Site, scriptURL: URL, origin: URL, http: HTTPClient) async throws -> ScriptSession {
-        var ext: String
-        if let value = try site.pluginExtension(origin: origin) {
-            ext = try value.string ?? String(decoding: JSONEncoder().encode(value), as: UTF8.self)
-        } else { ext = "" }
+        var ext = try Self.extensionText(site: site, origin: origin)
         // JavaScript ext names a rule script, resolved like the source's own address. A lite port's ext is
         // its JAR spider's configuration (possibly encrypted text), so it reaches the port unchanged.
         if !ext.isEmpty, !ext.hasPrefix("{"), site.liteScript == nil { ext = (try? WebAddress.resolve(ext, relativeTo: origin).absoluteString) ?? ext }
-        let key = PluginChecksum.sha256(Data((scriptURL.absoluteString + "\n" + site.key + "\n" + ext).utf8))
+        // A local file edited in place keeps its address, so its session key would never change
+        // (#3118): fold the file's modification date and size into the key, so an edit starts a
+        // fresh session instead of running the old code until the app restarts. Remote scripts
+        // keep the old key (their address already changes with a new version).
+        var fingerprint = ""
+        if scriptURL.isFileURL,
+           let values = try? scriptURL.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+           let modified = values.contentModificationDate {
+            fingerprint = "\n\(modified.timeIntervalSinceReferenceDate)\n\(values.fileSize ?? 0)"
+        }
+        let key = PluginChecksum.sha256(Data((scriptURL.absoluteString + "\n" + site.key + "\n" + ext + fingerprint).utf8))
         if let existing = sessions[key] {
             recent.removeAll { $0 == key }; recent.append(key)
             return existing
         }
+        // A local file whose fingerprint changed: every site's session for it runs the old code, so close them like
+        // `forget` does. A miss for another site of the same script (one file shared by many sites, each with its
+        // own ext) is not an edit, and keeps theirs running.
+        if !fingerprint.isEmpty {
+            let address = scriptURL.absoluteString
+            if let last = fingerprints[address], last != fingerprint { forget(scriptURL: scriptURL) }
+            fingerprints[address] = fingerprint
+        }
         let profile = ScriptAssets.profiles.appendingPathComponent(PluginChecksum.sha256(Data((site.key + "\n" + origin.absoluteString).utf8)), isDirectory: true)
         let session = try await ScriptSession.start(api: scriptURL.absoluteString, key: site.sourceKey, ext: ext, profile: profile, label: site.key)
         sessions[key] = session
+        scripts[key] = scriptURL.absoluteString
         recent.append(key)
         while recent.count > Self.maximumSessions {
             let evicted = recent.removeFirst()
             sessions.removeValue(forKey: evicted)?.close()
+            scripts[evicted] = nil
         }
         return session
     }
@@ -85,77 +141,184 @@ enum ScriptAssets {
     }
 }
 
-/// One QuickJS runtime pinned to one thread.
+/// Script modules downloaded from the network (`ScriptBridge.module`), one file per address. A copy is used for five
+/// minutes, then downloaded again. When that fails the copy stands in, however old: module hosts can be out of reach
+/// for months on some networks, and the copy keeps the source working. A copy's date is its last download or last use
+/// as a stand-in, and the least recent beyond the file and size limits are deleted (#3456).
+enum ScriptModuleCache {
+    static let fresh: TimeInterval = 300
+    static let fileLimit = 300
+    static let byteLimit = 64 << 20
+    static let folder = ScriptAssets.cache.appendingPathComponent("Modules", isDirectory: true)
+    /// The first module a launch loads trims what earlier launches left.
+    static let trimmedAtLaunch: Void = trim(folder)
+
+    static func file(for address: String, in folder: URL = folder) -> URL {
+        folder.appendingPathComponent(PluginChecksum.sha256(Data(address.utf8)) + ".js")
+    }
+    /// The stored copy, when it was downloaded less than `age` ago.
+    static func source(_ file: URL, within age: TimeInterval, now: Date = Date()) -> String? {
+        guard let saved = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+              now.timeIntervalSince(saved) < age else { return nil }
+        return try? String(contentsOf: file, encoding: .utf8)
+    }
+    /// The stored copy, of any age, standing in for a download that failed. Using it dates it now, so that a module
+    /// still in use isn't the first to go when the cache is trimmed; it then also counts as fresh for five minutes,
+    /// which spares each load the wait for a host that is out of reach.
+    static func fallback(_ file: URL, now: Date = Date()) -> String? {
+        guard let source = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+        try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
+        return source
+    }
+    static func save(_ source: String, to file: URL) {
+        let folder = file.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? Data(source.utf8).write(to: file, options: .atomic)
+        trim(folder)
+    }
+    /// Deletes the least recently downloaded or used copies beyond `fileLimit` files or `byteLimit` bytes.
+    static func trim(_ folder: URL, fileLimit: Int = fileLimit, byteLimit: Int = byteLimit) {
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys) else { return }
+        let entries = files.map { file -> (file: URL, saved: Date, size: Int) in
+            let values = try? file.resourceValues(forKeys: Set(keys))
+            return (file, values?.contentModificationDate ?? .distantPast, values?.fileSize ?? 0)
+        }.sorted { $0.saved > $1.saved }
+        var count = 0, bytes = 0
+        for entry in entries {
+            if count + 1 > fileLimit || bytes + entry.size > byteLimit {
+                try? FileManager.default.removeItem(at: entry.file)
+            } else {
+                count += 1; bytes += entry.size
+            }
+        }
+    }
+}
+
+/// One QuickJS runtime pinned to one thread. Cancellation retains the native execution fence.
 final class ScriptSession: @unchecked Sendable {
     private let thread: ScriptThread
     private let bridge: ScriptBridge
     private var script: OpaquePointer?
+    private let stateLock = NSLock()
+    private var closed = false
+    private var operations: [UUID: (ScriptCancellation, ScriptRequestScope)] = [:]
 
-    private init(thread: ScriptThread, bridge: ScriptBridge) { self.thread = thread; self.bridge = bridge }
+    private let memoryLimit: Int
 
-    /// `source`, when given, is served for `api` instead of downloading it.
-    static func start(api: String, key: String, ext: String, profile: URL, label: String, source: String? = nil) async throws -> ScriptSession {
-        let session = ScriptSession(thread: ScriptThread(label: label), bridge: ScriptBridge(profile: profile, label: label, supplied: source.map { [api: $0] } ?? [:]))
+    private init(thread: ScriptThread, bridge: ScriptBridge, memoryLimit: Int = ScriptSession.heapLimit) {
+        self.thread = thread; self.bridge = bridge; self.memoryLimit = memoryLimit
+    }
+
+    static func start(api: String, key: String, ext: String, profile: URL, label: String, source: String? = nil,
+                      memoryLimit: Int = ScriptSession.heapLimit) async throws -> ScriptSession {
+        try Task.checkCancellation()
+        let session = ScriptSession(thread: ScriptThread(label: label), bridge: ScriptBridge(profile: profile, label: label, supplied: source.map { [api: $0] } ?? [:]),
+                                    memoryLimit: memoryLimit)
         session.thread.start()
-        let failure: String? = await session.thread.run {
-            if let failure = session.boot() { return failure }
+        let failure: String? = await session.perform(seconds: 60, stopped: "The script runtime stopped") { token in
+            if let failure = session.boot(token) { return failure }
             let input = (try? String(decoding: JSONSerialization.data(withJSONObject: ["api": api, "key": key, "ext": ext]), as: UTF8.self)) ?? "{}"
-            guard let envelope = session.evaluate("__tvbox.init(\(input))", seconds: 60) else { return "The script runtime stopped" }
+            guard let envelope = session.evaluate("__tvbox.init(\(input))", seconds: 60, token: token) else { return "The script runtime stopped" }
             if envelope["value"]?.object?["ready"] != nil { return nil }
             return envelope["value"]?.object?["error"]?.string ?? envelope["error"]?.string ?? "The script did not start"
         }
-        if let failure {
-            session.close()
-            throw TVError.unsupported(L10n.text("Plugin error: %@", String(failure.prefix(300))))
-        }
+        if Task.isCancelled { session.close(); throw CancellationError() }
+        if let failure { session.close(); throw TVError.unsupported(L10n.text("Plugin error: %@", String(failure.prefix(300)))) }
         return session
     }
 
+<<<<<<< HEAD
     /// A runtime for a script that is not a TVBox spider: the prelude, then the bundled `module`, which
     /// reads the script and anything else it needs from `supplied` (`__host('module', key)`).
     static func start(module: String, supplied: [String: String], profile: URL, label: String, extension handler: ScriptHostExtension? = nil) async throws -> ScriptSession {
+=======
+    static func start(module: String, supplied: [String: String], profile: URL, label: String, extension handler: ScriptHostExtension? = nil) async throws -> ScriptSession {
+        try Task.checkCancellation()
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         let session = ScriptSession(thread: ScriptThread(label: label), bridge: ScriptBridge(profile: profile, label: label, supplied: supplied, extension: handler))
         session.thread.start()
-        let failure: String? = await session.thread.run {
-            if let failure = session.boot() { return failure }
+        let failure: String? = await session.perform(seconds: 60, stopped: "The script runtime stopped") { token in
+            if let failure = session.boot(token) { return failure }
             guard let source = ScriptAssets.bundled(module), let script = session.script else { return "The script module is missing from this build" }
-            if let error = tv_script_module(script, module, source, 30) { defer { free(error) }; return String(cString: error) }
+            if let error = tv_script_module_cancellable(script, module, source, 30, token.pointer) { defer { free(error) }; return String(cString: error) }
             return nil
         }
-        if let failure {
-            session.close()
-            throw TVError.unsupported(L10n.text("Plugin error: %@", String(failure.prefix(300))))
-        }
+        if Task.isCancelled { session.close(); throw CancellationError() }
+        if let failure { session.close(); throw TVError.unsupported(L10n.text("Plugin error: %@", String(failure.prefix(300)))) }
         return session
     }
 
-    /// Evaluates a global expression, waiting up to `seconds` for a promise: {"value": ...} or {"error": ...}.
     func evaluate(_ expression: String, within seconds: Double) async -> [String: JSONValue] {
-        await thread.run { self.evaluate(expression, seconds: seconds) } ?? ["error": .string("The script runtime stopped")]
+        let stopped: [String: JSONValue] = ["error": .string("The script operation stopped")]
+        return await perform(seconds: seconds, stopped: stopped) { token in
+            self.evaluate(expression, seconds: seconds, token: token) ?? stopped
+        }
     }
 
-    /// Runs on the session thread: QuickJS with the TVBox prelude loaded.
-    private func boot() -> String? {
+    private func perform<T: Sendable>(seconds: Double, stopped: T, _ body: @escaping (ScriptCancellation) -> T) async -> T {
+        let token = ScriptCancellation(), scope = ScriptRequestScope()
+        let id = UUID()
+        guard token.pointer != nil, stateLock.withLock({
+            guard !closed else { return false }
+            operations[id] = (token, scope); return true
+        }) else { return stopped }
+        defer { _ = stateLock.withLock { operations.removeValue(forKey: id) } }
+        return await withTaskCancellationHandler {
+            if Task.isCancelled, token.cancel() { scope.cancel() }
+            return await thread.run(stopped: stopped) {
+                guard token.isActive else { return stopped }
+                // The time allowed starts when the VM takes the call, not while it waits behind the session's
+                // other calls (as `tv_script_call` counts it).
+                scope.arm(seconds)
+                let expiry = DispatchWorkItem { if token.cancel() { scope.cancel() } }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + max(0, seconds), execute: expiry)
+                defer { expiry.cancel() }
+                self.bridge.beginRequest(scope)
+                let result = body(token)
+                if scope.deadline.timeIntervalSinceNow <= 0 { token.cancel() }
+                let completed = token.finish()
+                if !completed { scope.cancel() }
+                if let script = self.script {
+                    tv_script_operation_finish(script, token.pointer)
+                }
+                self.bridge.endRequest(scope)
+                return completed ? result : stopped
+            }
+        } onCancel: { if token.cancel() { scope.cancel() } }
+    }
+
+    /// The most JavaScript heap one runtime may hold (#3781). Past it an allocation fails and the script gets an
+    /// "out of memory" error, as for any other failure; the app goes on. It is a ceiling, not an allocation, and freed
+    /// memory goes back as a call ends, but up to 16 runtimes can be alive at once (`ScriptRuntime.maximumSessions`
+    /// sources, plus music extensions): the cap follows the device's memory, 1/16 of it between 128 MB (a 2 GB Apple TV
+    /// HD) and 256 MB (4 GB and up). Parsing a page with cheerio takes about 100 times the page's size: 128 MB parses a
+    /// 1 MB page.
+    static let heapLimit = heapLimit(physicalMemory: ProcessInfo.processInfo.physicalMemory)
+    static func heapLimit(physicalMemory: UInt64) -> Int {
+        Int(min(max(physicalMemory / 16, 128 << 20), 256 << 20))
+    }
+
+    private func boot(_ token: ScriptCancellation) -> String? {
         let opaque = Unmanaged.passUnretained(bridge).toOpaque()
-        guard let script = tv_script_create(opaque, scriptHost, 256 << 20, 12 << 20) else { return "QuickJS could not start" }
+        guard let script = tv_script_create(opaque, scriptHost, memoryLimit, 12 << 20) else { return "QuickJS could not start" }
         self.script = script
         guard let prelude = ScriptAssets.bundled("assets://tvbox/prelude.js") else { return "The script prelude is missing from this build" }
-        if let error = tv_script_module(script, "assets://tvbox/prelude.js", prelude, 60) { defer { free(error) }; return String(cString: error) }
+        if let error = tv_script_module_cancellable(script, "assets://tvbox/prelude.js", prelude, 60, token.pointer) { defer { free(error) }; return String(cString: error) }
         return nil
     }
 
-    /// The spider's answer envelope: {"result": ...} or a PluginFailure envelope.
     func call(_ params: [String: String]) async throws -> [String: JSONValue] {
+        try Task.checkCancellation()
         let json = (try? String(decoding: JSONSerialization.data(withJSONObject: params), as: UTF8.self)) ?? "{}"
-        let envelope = await thread.run { self.evaluate("__tvbox.call(\(json))", seconds: 60) }
-        guard let envelope else { return ["error": .string("The script runtime stopped"), "errorCode": .string("script_error")] }
+        let envelope = await evaluate("__tvbox.call(\(json))", within: 60)
+        try Task.checkCancellation()
         if let value = envelope["value"]?.object { return value }
         return ["error": .string(envelope["error"]?.string ?? "The script failed"), "errorCode": .string("script_error")]
     }
 
-    /// Runs on the session thread.
-    private func evaluate(_ expression: String, seconds: Double) -> [String: JSONValue]? {
-        guard let script, let output = tv_script_call(script, expression, seconds) else { return nil }
+    private func evaluate(_ expression: String, seconds: Double, token: ScriptCancellation) -> [String: JSONValue]? {
+        guard let script, let output = tv_script_call_cancellable(script, expression, seconds, token.pointer) else { return nil }
         defer { free(output) }
         let text = String(cString: output)
         if let envelope = try? JSONDecoder().decode([String: JSONValue].self, from: Data(text.utf8)) { return envelope }
@@ -163,10 +326,42 @@ final class ScriptSession: @unchecked Sendable {
     }
 
     func close() {
+        let active: [(ScriptCancellation, ScriptRequestScope)]? = stateLock.withLock {
+            guard !closed else { return nil }
+            closed = true
+            return Array(operations.values)
+        }
+        guard let active else { return }
+        for (token, scope) in active where token.cancel() { scope.cancel() }
         thread.run {
+            self.bridge.cancelPending()
             if let script = self.script { tv_script_free(script); self.script = nil }
         } then: { self.thread.cancel() }
     }
+}
+
+private final class ScriptCancellation: @unchecked Sendable {
+    let pointer: OpaquePointer?
+    private let lock = NSLock()
+    private enum State { case active, cancelled, finished }
+    private var state = State.active
+    init() { pointer = tv_script_cancellation_create() }
+    var isActive: Bool { lock.withLock { state == .active } }
+    @discardableResult func cancel() -> Bool {
+        lock.withLock {
+            guard state == .active else { return false }
+            state = .cancelled
+            tv_script_cancellation_cancel(pointer)
+            return true
+        }
+    }
+    func finish() -> Bool {
+        lock.withLock {
+            defer { state = .finished }
+            return state == .active && !tv_script_cancellation_is_cancelled(pointer)
+        }
+    }
+    deinit { tv_script_cancellation_free(pointer) }
 }
 
 /// QuickJS keeps deep native recursion (cheerio, large regular expressions), so each runtime
@@ -191,20 +386,34 @@ final class ScriptThread: Thread, @unchecked Sendable {
         }
     }
 
-    private func enqueue(_ job: @escaping () -> Void) {
-        condition.lock(); work.append(job); condition.signal(); condition.unlock()
-    }
-
-    func run<T: Sendable>(_ body: @escaping () -> T) async -> T {
-        await withCheckedContinuation { continuation in enqueue { continuation.resume(returning: body()) } }
+    /// A session operation with an explicit stopped result. Close can race an actor's last
+    /// session lookup; queued callers must resume when the worker exits, even after close.
+    func run<T: Sendable>(stopped: T, _ body: @escaping () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            condition.lock()
+            if isCancelled {
+                condition.unlock(); continuation.resume(returning: stopped)
+            } else {
+                work.append { continuation.resume(returning: self.isCancelled ? stopped : body()) }
+                condition.signal(); condition.unlock()
+            }
+        }
     }
 
     func run(_ body: @escaping () -> Void, then finish: @escaping () -> Void) {
-        enqueue { body(); finish() }
+        condition.lock()
+        if isCancelled { condition.unlock(); return }
+        work.append { if !self.isCancelled { body(); finish() } }
+        condition.signal(); condition.unlock()
     }
 
     override func cancel() {
-        condition.lock(); super.cancel(); condition.signal(); condition.unlock()
+        condition.lock(); super.cancel()
+        let queued = work; work.removeAll()
+        condition.signal(); condition.unlock()
+        // Stop is requested by the final close job on this worker, after freeing the VM.
+        // Operations using the stopped overload only resume their continuation here.
+        queued.forEach { $0() }
     }
 }
 
@@ -218,7 +427,14 @@ final class ScriptBridge: @unchecked Sendable {
     private let pending = PendingRequests()
     private let handler: ScriptHostExtension?
 
+    private var request: ScriptRequestScope?
     deinit { pending.cancelAll() }
+    func beginRequest(_ request: ScriptRequestScope) { self.request = request }
+    func endRequest(_ request: ScriptRequestScope) {
+        if request.cancelled { request.cancelAndWait(); pending.cancelAllAndWait(); handler?.cancelPending() }
+        self.request = nil
+    }
+    func cancelPending() { request?.cancelAndWait(); pending.cancelAllAndWait(); handler?.cancelPending() }
 
     init(profile: URL, label: String, supplied: [String: String] = [:], extension handler: ScriptHostExtension? = nil) {
         self.handler = handler
@@ -233,18 +449,21 @@ final class ScriptBridge: @unchecked Sendable {
         switch operation {
         case "log":
             Diagnostics.shared.record(.info, "script.log", "source=\(label) \(argument.prefix(500))")
+            DeveloperServer.shared.log(source: label, argument)
             return nil
         case "resolve":
             let parts = argument.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
             guard parts.count == 2, let resolved = ScriptAssets.resolve(parts[1], from: parts[0]) else { throw ScriptHostError("invalid module specifier") }
             return resolved
         case "module": return try module(argument)
-        case "http": return try ScriptHTTP.perform(argument)
+        case "http": return try ScriptHTTP.perform(argument, scope: request)
         // Requests that don't block the script: start one, then poll for its answer from a timer.
         case "httpStart":
             let id = pending.add()
-            let cancel = try ScriptHTTP.start(argument) { [pending] answer in pending.finish(id, answer) }
-            pending.setCancel(id, cancel)
+            do {
+                let cancel = try ScriptHTTP.start(argument, scope: request) { [pending] answer in pending.finish(id, answer) }
+                pending.setCancel(id, cancel)
+            } catch { pending.finish(id, ""); throw error }
             return String(id)
         case "httpPoll": return pending.take(Int(argument) ?? -1)
         case "httpCancel": pending.cancel(Int(argument) ?? -1); return nil
@@ -273,7 +492,7 @@ final class ScriptBridge: @unchecked Sendable {
         }
     }
 
-    /// Module sources: bundled assets, or downloads kept for five minutes and reused when offline.
+    /// Module sources: bundled assets, or downloads kept for five minutes and reused when offline (`ScriptModuleCache`).
     private func module(_ address: String) throws -> String {
         if let source = supplied[address] { return source }
         // A sandboxed script (a subtitle source) runs the app's modules and its own, nothing fetched or read.
@@ -283,17 +502,20 @@ final class ScriptBridge: @unchecked Sendable {
             guard let source = ScriptAssets.bundled(address) else { throw ScriptHostError("no bundled module \(address)") }
             return source
         }
-        let folder = ScriptAssets.cache.appendingPathComponent("Modules", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent(PluginChecksum.sha256(Data(address.utf8)) + ".js")
-        let age = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate).map { Date().timeIntervalSince($0) }
-        if let age, age < 300, let cached = try? String(contentsOf: file, encoding: .utf8) { return cached }
-        let answer = try JSONDecoder().decode([String: JSONValue].self, from: Data(try ScriptHTTP.perform(String(decoding: JSONSerialization.data(withJSONObject: ["url": address, "timeout": 20000]), as: UTF8.self)).utf8))
+        _ = ScriptModuleCache.trimmedAtLaunch
+        let file = ScriptModuleCache.file(for: address)
+        // A development server's modules (`yingxia serve`) are always loaded afresh.
+        let developing = URL(string: address).map { DeveloperServer.shared.reports($0) } ?? false
+        if !developing, let cached = ScriptModuleCache.source(file, within: ScriptModuleCache.fresh) { return cached }
+        let answer = try JSONDecoder().decode([String: JSONValue].self, from: Data(try ScriptHTTP.perform(String(decoding: JSONSerialization.data(withJSONObject: ["url": address, "timeout": 20000]), as: UTF8.self), scope: request).utf8))
         if let code = answer["code"]?.int, (200..<300).contains(code), let source = answer["content"]?.string, !source.isEmpty {
-            try? Data(source.utf8).write(to: file, options: .atomic)
+            ScriptModuleCache.save(source, to: file)
             return source
         }
-        if let cached = try? String(contentsOf: file, encoding: .utf8) { return cached }
+        if let cached = ScriptModuleCache.fallback(file) {
+            Diagnostics.shared.record(.warning, "script.module", "source=\(label) could not refresh a module (HTTP \(answer["code"]?.int ?? 0)); using the stored copy")
+            return cached
+        }
         throw ScriptHostError("cannot download module \(address) (HTTP \(answer["code"]?.int ?? 0))")
     }
 }
@@ -302,38 +524,116 @@ final class ScriptBridge: @unchecked Sendable {
 /// the operation isn't one of its own.
 protocol ScriptHostExtension: AnyObject, Sendable {
     func answer(_ operation: String, _ argument: String) throws -> String??
+<<<<<<< HEAD
+=======
+    /// Called on the VM thread before a cancelled operation or VM close releases its fence.
+    func cancelPending()
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// Whether the script may load modules from the network or the device's files.
     var allowsRemoteModules: Bool { get }
 }
 
 extension ScriptHostExtension {
+<<<<<<< HEAD
+=======
+    func cancelPending() {}
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     var allowsRemoteModules: Bool { true }
 }
 
 /// Requests started with `httpStart`, until their answers are taken.
 final class PendingRequests: @unchecked Sendable {
-    private let lock = NSLock()
+    private let lock = NSCondition()
     private var next = 1
     private var answers: [Int: String] = [:]
     private var cancels: [Int: () -> Void] = [:]
+    private var active = Set<Int>()
+    private var discarded = Set<Int>()
 
-    func add() -> Int { lock.withLock { defer { next += 1 }; return next } }
+    func add() -> Int { lock.withLock { defer { next += 1 }; active.insert(next); return next } }
     func setCancel(_ id: Int, _ cancel: @escaping () -> Void) {
-        lock.withLock { if answers[id] == nil { cancels[id] = cancel } }
+        let stop = lock.withLock {
+            guard active.contains(id) else { return false }
+            if discarded.contains(id) { return true }
+            cancels[id] = cancel
+            return false
+        }
+        if stop { cancel() }
     }
-    func finish(_ id: Int, _ answer: String) { lock.withLock { cancels[id] = nil; answers[id] = answer } }
+    func finish(_ id: Int, _ answer: String) {
+        lock.withLock {
+            cancels[id] = nil; active.remove(id)
+            if discarded.remove(id) == nil { answers[id] = answer }
+            lock.broadcast()
+        }
+    }
     func take(_ id: Int) -> String? { lock.withLock { answers.removeValue(forKey: id) } }
     func cancel(_ id: Int) {
-        let cancel = lock.withLock { answers[id] = nil; return cancels.removeValue(forKey: id) }
+        let cancel = lock.withLock {
+            answers[id] = nil
+            if active.contains(id) { discarded.insert(id) }
+            return cancels.removeValue(forKey: id)
+        }
         cancel?()
     }
     func cancelAll() {
-        let all = lock.withLock { defer { cancels = [:]; answers = [:] }; return Array(cancels.values) }
+        let all = lock.withLock {
+            defer { cancels = [:]; answers = [:] }
+            discarded.formUnion(active)
+            return Array(cancels.values)
+        }
         all.forEach { $0() }
+    }
+    func cancelAllAndWait() {
+        cancelAll()
+        lock.lock()
+        while !active.isEmpty { lock.wait() }
+        lock.unlock()
     }
 }
 
 struct ScriptHostError: Error { let message: String; init(_ message: String) { self.message = message } }
+
+/// A VM call may synchronously enter HTTP, where the bytecode interrupt cannot run.
+/// Keep that transport cancellable and retain the execution fence through its callback.
+final class ScriptRequestScope: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var stopped = false
+    private var next = 0
+    private var active: [Int: (() -> Void)?] = [:]
+    private var end = Date.distantFuture
+    var deadline: Date { condition.withLock { end } }
+    /// Starts the operation's time, when it begins on the VM thread.
+    func arm(_ seconds: Double) { condition.withLock { end = Date().addingTimeInterval(seconds) } }
+    var cancelled: Bool { condition.withLock { stopped } }
+    func begin() throws -> Int {
+        try condition.withLock {
+            guard !stopped, end.timeIntervalSinceNow > 0 else { throw CancellationError() }
+            defer { next += 1 }
+            active[next] = .some(nil)
+            return next
+        }
+    }
+    func attach(_ id: Int, cancel: @escaping () -> Void) {
+        let stop = condition.withLock {
+            guard active.keys.contains(id) else { return false }
+            active[id] = cancel
+            return stopped
+        }
+        if stop { cancel() }
+    }
+    func finish(_ id: Int) { condition.withLock { active.removeValue(forKey: id); condition.broadcast() } }
+    func cancel() {
+        let cancels = condition.withLock { stopped = true; return active.values.compactMap { $0 } }
+        cancels.forEach { $0() }
+    }
+    func cancelAndWait() {
+        cancel()
+        condition.lock()
+        while !active.isEmpty { condition.wait() }
+        condition.unlock()
+    }
+}
 
 /// The C callback behind `__host`; errors become JavaScript exceptions.
 private let scriptHost: TVScriptHost = { opaque, operation, argument in
@@ -356,6 +656,35 @@ enum ScriptHTTP {
     }
     private static let following = URLSession(configuration: .ephemeral)
     private static let stopping = URLSession(configuration: .ephemeral, delegate: Redirects(), delegateQueue: nil)
+
+    /// Cookie jars a script names (`jar`): requests naming the same jar share its cookies and no others, so a
+    /// sign-in's cookies neither leak into a source's other requests nor pick theirs up. In memory only.
+    final class Jars: @unchecked Sendable {
+        struct Jar { let following: URLSession; let stopping: URLSession; let storage: HTTPCookieStorage? }
+        static let shared = Jars()
+        static let limit = 8
+        private let lock = NSLock()
+        private var jars: [String: Jar] = [:]
+        private var order: [String] = []
+
+        func jar(_ name: String) -> Jar {
+            lock.withLock {
+                if let jar = jars[name] { return jar }
+                // An ephemeral configuration has a cookie store of its own, which both sessions share.
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.httpCookieAcceptPolicy = .always
+                let jar = Jar(following: URLSession(configuration: configuration),
+                              stopping: URLSession(configuration: configuration, delegate: Redirects(), delegateQueue: nil),
+                              storage: configuration.httpCookieStorage)
+                jars[name] = jar; order.append(name)
+                while order.count > Self.limit {
+                    let old = jars.removeValue(forKey: order.removeFirst())
+                    old?.following.invalidateAndCancel(); old?.stopping.invalidateAndCancel()
+                }
+                return jar
+            }
+        }
+    }
     typealias Reply = (Data?, URLResponse?, Error?)
 
     /// Starts one try, and another each time `hedge` seconds pass without an answer or a try fails, up to
@@ -388,37 +717,66 @@ enum ScriptHTTP {
         return state.lock.withLock { state.winner ?? state.last ?? (nil, nil, URLError(.unknown)) }
     }
 
-    static func perform(_ json: String) throws -> String {
+    static func perform(_ json: String, scope: ScriptRequestScope? = nil) throws -> String {
         let options = try JSONDecoder().decode([String: JSONValue].self, from: Data(json.utf8))
-        let (request, stopsRedirects) = try prepare(options)
-        let racers = min(4, max(1, options["racers"]?.int ?? 1))
+        let (prepared, stopsRedirects) = try prepare(options)
+        let request: URLRequest = {
+            var value = prepared
+            if let scope { value.timeoutInterval = min(value.timeoutInterval, max(0.05, scope.deadline.timeIntervalSinceNow)) }
+            return value
+        }()
+        let jar = options["jar"]?.string.flatMap { $0.isEmpty || $0.count > 80 ? nil : Jars.shared.jar($0) }
+        let racers = jar == nil ? min(4, max(1, options["racers"]?.int ?? 1)) : 1
         let result: Reply
         if racers > 1 {
             let hedge = Double(options["hedge"]?.int ?? 0) / 1000
             result = race(racers: racers, hedge: hedge > 0 ? hedge : 2.5) { finish in
                 // Each try gets its own connection: a stalled HTTP/2 connection must not carry the next one.
                 let session = URLSession(configuration: .ephemeral, delegate: stopsRedirects ? Redirects() : nil, delegateQueue: nil)
-                session.dataTask(with: request) { data, response, error in finish((data, response, error)) }.resume()
-                return { session.invalidateAndCancel() }
+                do {
+                    let id = try scope?.begin()
+                    let task = session.dataTask(with: request) { data, response, error in
+                        defer { if let id { scope?.finish(id) }; session.finishTasksAndInvalidate() }
+                        finish((data, response, error))
+                    }
+                    if let id { scope?.attach(id, cancel: { task.cancel() }) }
+                    task.resume()
+                    return { session.invalidateAndCancel() }
+                } catch { session.invalidateAndCancel(); finish((nil, nil, error)); return {} }
             }
         } else {
             let semaphore = DispatchSemaphore(value: 0)
             nonisolated(unsafe) var reply: Reply = (nil, nil, nil)
-            (stopsRedirects ? stopping : following).dataTask(with: request) { data, response, error in reply = (data, response, error); semaphore.signal() }.resume()
+            let session = stopsRedirects ? jar?.stopping ?? stopping : jar?.following ?? following
+            let id = try scope?.begin()
+            let task = session.dataTask(with: request) { data, response, error in
+                defer { if let id { scope?.finish(id) } }
+                reply = (data, response, error); semaphore.signal()
+            }
+            if let id { scope?.attach(id, cancel: { task.cancel() }) }
+            task.resume()
             semaphore.wait()
             result = reply
         }
-        return try answer(result, request: request, options: options)
+        return try answer(result, request: request, options: options, cookies: jar?.storage)
     }
 
     /// Starts a request without waiting for it (`httpStart`): `finish` gets the same answer `perform` returns.
     /// Returns how to cancel it.
-    static func start(_ json: String, finish: @escaping @Sendable (String) -> Void) throws -> () -> Void {
+    static func start(_ json: String, scope: ScriptRequestScope? = nil, finish: @escaping @Sendable (String) -> Void) throws -> () -> Void {
         let options = try JSONDecoder().decode([String: JSONValue].self, from: Data(json.utf8))
-        let (request, stopsRedirects) = try prepare(options)
+        let (prepared, stopsRedirects) = try prepare(options)
+        let request: URLRequest = {
+            var value = prepared
+            if let scope { value.timeoutInterval = min(value.timeoutInterval, max(0.05, scope.deadline.timeIntervalSinceNow)) }
+            return value
+        }()
+        let id = try scope?.begin()
         let task = (stopsRedirects ? stopping : following).dataTask(with: request) { data, response, error in
+            defer { if let id { scope?.finish(id) } }
             finish((try? answer((data, response, error), request: request, options: options)) ?? #"{"code":0,"content":"","failed":"Network request failed"}"#)
         }
+        if let id { scope?.attach(id, cancel: { task.cancel() }) }
         task.resume()
         return { task.cancel() }
     }
@@ -436,14 +794,23 @@ enum ScriptHTTP {
             if let encoded = options["bodyBase64"]?.string { request.httpBody = Data(base64Encoded: encoded) ?? Data() }
             else if let body = options["body"]?.string { request.httpBody = Data(body.utf8) }
         }
+        // `cookies: false`: only the request's own Cookie header goes, and nothing the answer sets is kept.
+        if case .bool(false)? = options["cookies"] { request.httpShouldHandleCookies = false }
         let stopsRedirects = options["redirect"].map { if case .bool(false) = $0 { return true } else { return false } } == true
         return (request, stopsRedirects)
     }
 
-    private static func answer(_ result: Reply, request: URLRequest, options: [String: JSONValue]) throws -> String {
+    private static func answer(_ result: Reply, request: URLRequest, options: [String: JSONValue], cookies: HTTPCookieStorage? = nil) throws -> String {
         let url = request.url!
         let host = url.host ?? ""
         var answer: [String: Any] = ["url": (result.1?.url ?? url).absoluteString, "host": host]
+        if let cookies {
+            // The jar's live cookies for the answered address, or for the one the script asks about.
+            let about = options["cookiesFor"]?.string.flatMap { try? WebAddress.resolve($0) } ?? result.1?.url ?? url
+            var fields: [String: String] = [:]
+            for cookie in cookies.cookies(for: about) ?? [] where !cookie.value.isEmpty && (cookie.expiresDate.map { $0 > Date() } ?? true) { fields[cookie.name] = cookie.value }
+            answer["cookies"] = fields
+        }
         if let error = result.2 {
             answer["code"] = 0; answer["content"] = ""; answer["failed"] = "Network request to \(host) failed: \(error.localizedDescription)"
         } else {

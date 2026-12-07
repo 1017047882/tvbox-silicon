@@ -116,8 +116,24 @@ public final class CloudDriveBridge implements AutoCloseable {
             } catch (Exception error) {
                 // Never print request URLs, credentials, or upstream exception messages.
                 System.err.println("CLOUD_PROXY_ERROR " + error.getClass().getSimpleName());
-                try { exchange.sendResponseHeaders(502, -1); } catch (IOException ignored) { }
+                try { exchange.sendResponseHeaders(failureStatus(error), -1); } catch (IOException ignored) { }
             } finally { exchange.close(); }
+<<<<<<< HEAD
+=======
+    }
+
+    /**
+     * What a failed proxy request answers the player: the source's own 4xx (an expired or refused link, which asking
+     * again won't change), 504 when it took too long, otherwise 502 (the player asks a 502, 503 or 504 once more).
+     */
+    static int failureStatus(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof HttpDiagnostics.SourceHTTPException source && source.status >= 400 && source.status < 500) return source.status;
+            if (cause instanceof HttpDiagnostics.RequestStopped || cause instanceof java.net.SocketTimeoutException) return 504;
+            if (cause.getCause() == cause) break;
+        }
+        return 502;
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     /** Apple can invalidate sockets while the app is suspended without destroying its JVM. */
@@ -200,12 +216,7 @@ public final class CloudDriveBridge implements AutoCloseable {
     /** Hands a media or drive request to the plugin's proxy and streams its answer back. */
     private void relay(com.sun.net.httpserver.HttpExchange exchange, String resource, String method) throws Exception {
         if ((!resource.equals("media") || proxy == null) && (!resource.startsWith("drive/") || driveProxy == null)) { exchange.sendResponseHeaders(404, -1); return; }
-        Map<String,String> params = new HashMap<>();
-        String query = exchange.getRequestURI().getRawQuery();
-        if (query != null) for (String pair : query.split("&")) {
-            String[] parts = pair.split("=", 2);
-            params.put(URLDecoder.decode(parts[0], StandardCharsets.UTF_8), parts.length == 2 ? URLDecoder.decode(parts[1], StandardCharsets.UTF_8) : "");
-        }
+        Map<String,String> params = queryParameters(exchange.getRequestURI().getRawQuery());
         Map<String,String> headers = new HashMap<>();
         exchange.getRequestHeaders().forEach((key, values) -> headers.put(key.toLowerCase(Locale.ROOT), String.join(",", values)));
         touch();
@@ -308,6 +319,19 @@ public final class CloudDriveBridge implements AutoCloseable {
 
     private static HttpServer standard;
 
+    /** The port of the TVBox-style {@code /proxy} server (9978 unless taken), or -1 when none could be opened. */
+    public static synchronized int standardPort() { return standard == null ? -1 : standard.getAddress().getPort(); }
+
+    /** Whether something already answers on a loopback port: a connect that succeeds means taken. */
+    private static boolean occupied(int port) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 100);
+            return true;
+        } catch (IOException refused) {
+            return false;
+        }
+    }
+
     /**
      * TVBox serves plugin proxies at 127.0.0.1:9978 (or the next free port up to 9999), and plugins
      * find it by asking /proxy?do=ck for "ok". Without it they build addresses with port -1 inside
@@ -316,6 +340,10 @@ public final class CloudDriveBridge implements AutoCloseable {
     private static synchronized void startStandardPort() {
         if (standard != null) return;
         for (int port = 9978; port <= 9999; port++) {
+            // Another app may already serve this port, and the JDK server sets SO_REUSEADDR, so
+            // the bind below would succeed anyway and shadow its loopback traffic (#4491: JSTV
+            // on :9988 answered 404 from this server). Skip any port something already answers on.
+            if (occupied(port)) continue;
             HttpServer candidate;
             try { candidate = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 16); }
             catch (IOException busy) { continue; }
@@ -338,7 +366,7 @@ public final class CloudDriveBridge implements AutoCloseable {
                     bridge.relay(exchange, "media", method);
                 } catch (Exception error) {
                     System.err.println("CLOUD_PROXY_ERROR " + error.getClass().getSimpleName());
-                    try { exchange.sendResponseHeaders(502, -1); } catch (IOException ignored) { }
+                    try { exchange.sendResponseHeaders(failureStatus(error), -1); } catch (IOException ignored) { }
                 } finally { exchange.close(); }
             });
             // The dispatcher thread inherits daemon status from its starter; this server lives for
@@ -396,6 +424,47 @@ public final class CloudDriveBridge implements AutoCloseable {
     /** The digest of the app's sign-in in this field, or "" without one. */
     String appAccountDigest(String field) { return appAccounts.getOrDefault(field, ""); }
     android.content.Context context() { return context; }
+
+    /** A /proxy query's parameters, decoded as Android TVBox's server (NanoHTTPD) decodes them. */
+    public static Map<String,String> queryParameters(String query) {
+        Map<String,String> params = new HashMap<>();
+        if (query != null) for (String pair : query.split("&")) {
+            if (pair.isEmpty()) continue;
+            String[] parts = pair.split("=", 2);
+            try {
+                params.put(URLDecoder.decode(parts[0], StandardCharsets.UTF_8), parts.length == 2 ? URLDecoder.decode(parts[1], StandardCharsets.UTF_8) : "");
+            } catch (IllegalArgumentException malformed) {
+                // A bare % in an address the configuration didn't encode: keep it as written.
+                params.put(parts[0], parts.length == 2 ? parts[1] : "");
+            }
+        }
+        return params;
+    }
+
+    /** Most of a proxy answer read into memory: a playlist, not a stream. */
+    static final int PROXY_ANSWER_LIMIT = 20_000_000;
+
+    /**
+     * The plugin's /proxy answer to these parameters, for the app to read itself: {@code status}, {@code type},
+     * {@code body} in Base64 (the app decodes its text), and {@code location} when the answer redirects.
+     */
+    public JSONObject proxyAnswer(Map<String,String> params) throws Exception {
+        Proxy handler = proxy;
+        if (handler == null) throw new IllegalStateException("This plugin has no local proxy");
+        touch();
+        Object[] answer = handler.invoke(new HashMap<>(params));
+        if (answer == null || answer.length < 3 || !(answer[0] instanceof Number status)) throw new PluginSession.EmptyContentException();
+        var result = new JSONObject().put("status", status.intValue()).put("type", String.valueOf(answer[1]));
+        if (answer.length > 3 && answer[3] instanceof Map<?,?> headers) {
+            for (var entry : headers.entrySet())
+                if (String.valueOf(entry.getKey()).equalsIgnoreCase("location")) result.put("location", String.valueOf(entry.getValue()));
+        }
+        byte[] body = new byte[0];
+        if (answer[2] instanceof InputStream stream) { try (stream) { body = stream.readNBytes(PROXY_ANSWER_LIMIT); } }
+        else if (answer[2] instanceof String text) body = text.getBytes(StandardCharsets.UTF_8);
+        else if (answer[2] instanceof byte[] bytes) body = bytes;
+        return result.put("body", java.util.Base64.getEncoder().encodeToString(body));
+    }
 
     /** The plugin's own /proxy answer to these parameters as text, or null when it has no proxy or no body. */
     String proxyText(Map<String,String> params) throws Exception {
@@ -515,6 +584,36 @@ public final class CloudDriveBridge implements AutoCloseable {
             changed = true;
         }
         if (changed && !editor.commit()) System.err.println("CLOUD_ACCOUNT_SEED_FAILED " + WEX_PREFERENCES);
+    }
+
+    /**
+     * FongMi's new-SDK pan spiders (the 前瞻版 subscription, #500) keep drive sign-ins in the Local store
+     * {@code com.github.catvod.pan.accounts.v1}: SharedPreferences {@code spider_local_<sha256 of that name>}, with
+     * {@code {"cookie": …}} under {@code quark}, {@code baidu} and {@code 115}. Without one they refuse to play
+     * and point at their own QR sign-in, which needs FongMi's dialogs. Each app sign-in goes there once (a digest
+     * in the host's own preferences marks what was given), so the plugin's own cookie refreshes stay.
+     */
+    static final String FONGMI_PAN_ACCOUNTS = "com.github.catvod.pan.accounts.v1";
+    static final Map<String, String> FONGMI_PAN_KEYS = Map.of("quark", "quarkCookie", "baidu", "baiduCookie", "115", "pan115Cookie");
+
+    public static void seedFongMiPanCookies(JSONObject accounts, android.content.Context context) {
+        if (accounts == null) return;
+        var preferences = context.getSharedPreferences("spider_local_" + digest(FONGMI_PAN_ACCOUNTS), 0);
+        var given = context.getSharedPreferences("yingxia_fongmi_pan_accounts", 0);
+        var editor = preferences.edit();
+        var marks = given.edit();
+        boolean changed = false;
+        for (var entry : new java.util.TreeMap<>(FONGMI_PAN_KEYS).entrySet()) {
+            String cookie = accounts.optString(entry.getValue()).trim();
+            if (cookie.isEmpty()) continue;
+            String digest = digest(cookie);
+            if (digest.equals(given.getString(entry.getKey(), ""))) continue;
+            try { editor.putString(entry.getKey(), new JSONObject().put("cookie", cookie).toString()); }
+            catch (JSONException impossible) { continue; }
+            marks.putString(entry.getKey(), digest);
+            changed = true;
+        }
+        if (changed && !(editor.commit() && marks.commit())) System.err.println("CLOUD_ACCOUNT_SEED_FAILED " + FONGMI_PAN_ACCOUNTS);
     }
 
     /** In {@link #WEX_PREFERENCES}: how Wex drive lines fetch in parallel, {@code go} (the plugin's default) or {@code java}. */

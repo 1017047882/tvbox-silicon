@@ -13,6 +13,10 @@ final class MangaHost: ScriptHostExtension, @unchecked Sendable {
 
     init(sourceKey: String) { self.sourceKey = sourceKey }
     deinit { pending.cancelAll() }
+<<<<<<< HEAD
+=======
+    func cancelPending() { pending.cancelAllAndWait() }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 
     func answer(_ operation: String, _ argument: String) throws -> String?? {
         guard operation.hasPrefix("manga.") else { return nil }
@@ -65,7 +69,11 @@ final class MangaHost: ScriptHostExtension, @unchecked Sendable {
             return language.contains("Hant") || language.hasSuffix("TW") || language.hasSuffix("HK") ? "zh_TW" : "zh_CN"
         }
         let parts = language.split(separator: "-")
+<<<<<<< HEAD
         let region = Locale.current.regionCode ?? "US"
+=======
+        let region = Locale.current.region?.identifier ?? "US"
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         return "\(parts.first ?? "en")_\(parts.count > 1 && parts.last!.count == 2 ? String(parts.last!) : region)"
     }
 
@@ -209,6 +217,7 @@ final class MangaBitmaps: @unchecked Sendable {
 /// Per-source storage behind ComicSource.loadData/saveData, settings and the signed-in account
 /// (Venera keeps them in one map per source: "settings", "account", and the source's own keys).
 public final class MangaSourceData: @unchecked Sendable {
+<<<<<<< HEAD
     public static let shared = MangaSourceData()
     private let lock = NSLock()
     private var cache: [String: [String: Any]] = [:]
@@ -218,11 +227,46 @@ public final class MangaSourceData: @unchecked Sendable {
     private func load(_ key: String) -> [String: Any] {
         if let data = cache[key] { return data }
         let data = (try? JSONSerialization.jsonObject(with: Data(contentsOf: file(key)))) as? [String: Any] ?? [:]
+=======
+    public static let shared = MangaSourceData(
+        folder: MangaLibrary.root.appendingPathComponent("SourceData", isDirectory: true),
+        accounts: SecretStores.isApp ? SecretVault(store: SecretStores.app, account: "comic-source-accounts", legacyFile: nil) : nil)
+    private let lock = NSLock()
+    private var cache: [String: [String: Any]] = [:]
+    let folder: URL
+    /// Where each source's sign-in ("account": the user name and password Venera keeps for signing in again, or "ok")
+    /// is kept: one JSON map by source in the Keychain (#3782). It used to be in the source's plain file; the first read
+    /// of that file moves it in. Nil outside the app (tests, TVBoxProbe), which keep it in the file and move nothing.
+    let accounts: SecretVault?
+    static let accountName = "account"
+
+    init(folder: URL, accounts: SecretVault?) { self.folder = folder; self.accounts = accounts }
+
+    private func file(_ key: String) -> URL { folder.appendingPathComponent(key + ".json") }
+    private func load(_ key: String) -> [String: Any] {
+        if let data = cache[key] { return data }
+        var data = (try? JSONSerialization.jsonObject(with: Data(contentsOf: file(key)))) as? [String: Any] ?? [:]
+        if let accounts, let plain = data[Self.accountName] {
+            // A sign-in still in the plain file (from before the move, or from an older build since) wins.
+            do {
+                var map = try accountMap(accounts)
+                map[key] = plain
+                try accounts.write(JSONSerialization.data(withJSONObject: map, options: .sortedKeys))
+                data.removeValue(forKey: Self.accountName)
+                write(key, data)
+                Diagnostics.shared.record(.info, "secrets", "comic source sign-in moved to the keychain source=\(key)")
+            } catch {
+                // Left in the file, and used from there; the next launch tries again.
+                Diagnostics.shared.record(.warning, "secrets", "comic source sign-in not moved source=\(key): \(error)")
+            }
+        }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         cache[key] = data
         return data
     }
     private func save(_ key: String, _ data: [String: Any]) {
         cache[key] = data
+<<<<<<< HEAD
         try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
         if let encoded = try? JSONSerialization.data(withJSONObject: data) { try? encoded.write(to: file(key), options: .atomic) }
     }
@@ -235,6 +279,60 @@ public final class MangaSourceData: @unchecked Sendable {
             save(key, data)
         }
     }
+=======
+        write(key, data)
+    }
+    private func write(_ key: String, _ data: [String: Any]) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let encoded = try? JSONSerialization.data(withJSONObject: data) { try? encoded.write(to: file(key), options: .atomic) }
+    }
+    private func accountMap(_ accounts: SecretVault) throws -> [String: Any] {
+        guard let data = try accounts.read() else { return [:] }
+        return (try JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    }
+    /// Saves or (nil) removes a source's sign-in in the Keychain; false when the Keychain refused.
+    @discardableResult private func setAccount(_ key: String, _ value: Any?, in accounts: SecretVault) -> Bool {
+        do {
+            var map = try accountMap(accounts)
+            if value == nil, map[key] == nil { return true }
+            map[key] = value
+            try accounts.write(map.isEmpty ? nil : JSONSerialization.data(withJSONObject: map, options: .sortedKeys))
+            return true
+        } catch {
+            Diagnostics.shared.record(.warning, "secrets", "comic source sign-in not saved source=\(key): \(error)")
+            return false
+        }
+    }
+
+    public func value(_ key: String, _ name: String) -> Any? {
+        lock.withLock {
+            let data = load(key)
+            guard name == Self.accountName, let accounts, data[name] == nil else { return data[name] }
+            return (try? accountMap(accounts))?[key]
+        }
+    }
+    public func set(_ key: String, _ name: String, _ value: Any?) {
+        lock.withLock {
+            var data = load(key)
+            let value: Any? = value is NSNull ? nil : value
+            if name == Self.accountName, let accounts {
+                // A plain copy the move couldn't take stays until the Keychain has the change.
+                if setAccount(key, value, in: accounts), data.removeValue(forKey: name) != nil { save(key, data) }
+                return
+            }
+            if let value { data[name] = value } else { data.removeValue(forKey: name) }
+            save(key, data)
+        }
+    }
+
+    /// Moves what the sources' files still hold in the plain (their sign-ins) into the Keychain, at launch.
+    func moveSignIns() {
+        guard accounts != nil else { return }
+        let keys = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }
+        lock.withLock { for key in keys { _ = load(key) } }
+    }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     public func setting(_ key: String, _ name: String) -> Any? { (value(key, "settings") as? [String: Any])?[name] }
     public func setSetting(_ key: String, _ name: String, _ value: Any?) {
         lock.withLock {
@@ -246,7 +344,17 @@ public final class MangaSourceData: @unchecked Sendable {
         }
     }
     public func isSignedIn(_ key: String) -> Bool { value(key, "account") != nil }
+<<<<<<< HEAD
     public func remove(_ key: String) { lock.withLock { cache[key] = nil; try? FileManager.default.removeItem(at: file(key)) } }
+=======
+    public func remove(_ key: String) {
+        lock.withLock {
+            cache[key] = nil
+            try? FileManager.default.removeItem(at: file(key))
+            if let accounts { setAccount(key, nil, in: accounts) }
+        }
+    }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 
     func handle(_ request: [String: Any], fallbackKey: String) throws -> String? {
         let key = request["key"] as? String ?? fallbackKey

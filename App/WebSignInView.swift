@@ -150,6 +150,7 @@ extension WebSignIn {
         case .uc: "UC"
         case .baidu: L10n.text("Baidu Netdisk")
         case .aliyun: L10n.text("Aliyun Drive")
+        case .yun139: L10n.text("China Mobile Cloud")
         }
     }
     var title: String {
@@ -157,7 +158,7 @@ extension WebSignIn {
         case .bilibili: L10n.text("Sign In to Bilibili")
         case .quark: L10n.text("Sign In to Quark")
         case .uc: L10n.text("Sign In to UC")
-        case .baidu, .aliyun: L10n.text("Sign In to %@", name)
+        case .baidu, .aliyun, .yun139: L10n.text("Sign In to %@", name)
         }
     }
 }
@@ -361,19 +362,30 @@ struct ConfigCenterView: View {
     @State private var page: URL?
     @State private var error: String?
     @State private var loading = true
+    /// The page's address, shown above it (#3458): the page can be any the source names, or one it links to.
+    @State private var shown: URL?
 
     var body: some View {
         WithPerceptionTracking {
         NBNavigationStack {
             WithPerceptionTracking {
             VStack(spacing: 0) {
+                if let shown {
+                    Label(ConfigCenter.shown(shown), systemImage: shown.scheme == "https" ? "lock.fill" : "network")
+                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                        .accessibilityIdentifier("configCenter.address")
+                }
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout).foregroundStyle(Brand.amber)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16).padding(.vertical, 10)
                 }
-                ConfigCenterBrowser(webView: webView, error: $error, loading: $loading)
+                ConfigCenterBrowser(webView: webView, error: $error, loading: $loading, shown: $shown)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .top) {
                         WithPerceptionTracking {
@@ -407,9 +419,19 @@ struct ConfigCenterView: View {
             return
         }
         guard let page, var current = webView.url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) }),
+<<<<<<< HEAD
               current.host == fresh.host else {
             page = fresh
             webView.load(URLRequest(url: fresh))
+=======
+              current.host == fresh.host() else {
+            // The first open, or the viewer left the bundle's pages for a drive's sign-in: coming back from
+            // another app must not throw that page away, so only a reload (or the first open) starts from
+            // the address again (#2591). The bundle's address is still tracked for the next open.
+            let first = page == nil
+            self.page = fresh
+            if reload || first { webView.load(URLRequest(url: fresh)) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             return
         }
         // A page the address redirected to (Wex's, #360) is served elsewhere: Refresh starts from the address again.
@@ -430,8 +452,9 @@ private struct ConfigCenterBrowser: UIViewRepresentable {
     let webView: WKWebView
     @Binding var error: String?
     @Binding var loading: Bool
+    @Binding var shown: URL?
 
-    func makeCoordinator() -> Coordinator { Coordinator(error: $error, loading: $loading) }
+    func makeCoordinator() -> Coordinator { Coordinator(error: $error, loading: $loading, shown: $shown) }
     func makeUIView(context: Context) -> WKWebView {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
@@ -442,10 +465,12 @@ private struct ConfigCenterBrowser: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         @Binding var error: String?
         @Binding var loading: Bool
-        init(error: Binding<String?>, loading: Binding<Bool>) { _error = error; _loading = loading }
+        @Binding var shown: URL?
+        init(error: Binding<String?>, loading: Binding<Bool>, shown: Binding<URL?>) { _error = error; _loading = loading; _shown = shown }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { loading = true; error = nil }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loading = false }
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { shown = webView.url }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loading = false; shown = webView.url }
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError failure: Error) { failed(failure) }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError failure: Error) { failed(failure) }
         private func failed(_ failure: Error) {
@@ -526,8 +551,11 @@ struct OpenDriveAppButton: View {
     }
 
     var body: some View {
+<<<<<<< HEAD
         WithPerceptionTracking {
 
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         VStack(alignment: .leading, spacing: 8) {
             Button { open(0) } label: {
                 Label(target.opensPage ? L10n.text("Open in %@", target.app) : L10n.text("Open %@", target.app), systemImage: "arrow.up.forward.app")
@@ -543,8 +571,11 @@ struct OpenDriveAppButton: View {
                     .font(.callout).foregroundStyle(Brand.amber).fixedSize(horizontal: false, vertical: true)
             }
         }
+<<<<<<< HEAD
 
         }
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     /// The main app first, then the next; the system says when no app takes an address.

@@ -1,6 +1,7 @@
 import AVFoundation
 import CommonCrypto
 import Foundation
+import os
 import Testing
 import VideoToolbox
 @testable import TVCore
@@ -24,6 +25,32 @@ import VideoToolbox
         #expect(CloudFile.playsOriginal("a.mkv") && CloudFile.playsOriginal("a.mp4") && !CloudFile.playsOriginal("a.ape"))
     }
 
+    @Test func segmentsHandOutTheirBytesInBoundedReads() async throws {
+        let segment = RemuxSegment()
+        let pieces = (0..<100).map { piece in Data((0..<40_000).map { UInt8(truncatingIfNeeded: $0 * 7 + piece) }) }
+        let whole = pieces.reduce(into: Data()) { $0.append($1) }
+        // A reader waiting for bytes gets them as they are written.
+        let waiting = Task { try await segment.next(after: 0, cancelled: { false }) }
+        try await Task.sleep(for: .milliseconds(50))
+        segment.append(pieces[0])
+        let early = try await waiting.value
+        #expect(early == pieces[0])
+        for piece in pieces.dropFirst() { segment.append(piece) }
+        segment.finish()
+        #expect(segment.count == whole.count)
+        #expect(segment.bytes == whole)
+        // A segment made ahead is read in bounded parts, never copied whole, from wherever a request starts.
+        for start in [0, 12_345, 40_000, whole.count - 1] {
+            var offset = start, read = Data()
+            while let bytes = try await segment.next(after: offset, cancelled: { false }) {
+                #expect(bytes.count <= RemuxSegment.readSize + 40_000)
+                read.append(bytes)
+                offset += bytes.count
+            }
+            #expect(read == whole[start...])
+        }
+    }
+
     @Test func whatAppleDevicesDecodeIsCopied() throws {
         let streams = [
             Stream(index: 0, kind: .video, codec: "h264", width: 1920, height: 1080, frameRate: 23.976),
@@ -41,15 +68,17 @@ import VideoToolbox
         #expect(plan.tracks.map(\.mode) == [.copy, .copy, .copy, .aac, .aac, .aac, .copy])
         #expect(plan.tracks.map(\.channels) == [0, 0, 0, 6, 2, 1, 0])
         #expect(plan.tracks[3].bitRate == 384_000 && plan.tracks[4].bitRate == 160_000)
+        // Where the AAC encoder refuses 5.1 (iOS 17: "fmt?"), surround is converted to stereo instead of failing (#1299).
+        #expect(RemuxPlan.surroundAAC)
+        let stereo = RemuxPlan.audioTrack(streams[3], surround: false)
+        #expect(stereo.mode == .aac && stereo.channels == 2 && stereo.bitRate == 160_000 && RemuxPlan.channels(stereo) == "2")
+        #expect(RemuxPlan.audioTrack(streams[2], surround: false).mode == .copy)
+        // A sound of a codec FFmpeg doesn't know is left out instead of failing every segment (#4832).
+        let unknown = [streams[0], Stream(index: 1, kind: .audio, codec: "none", channels: 6), streams[2]]
+        let kept = try #require(RemuxPlan.make(streams: unknown, keyframes: [], start: 0, duration: 60_000_000, size: 0, device: .init()))
+        #expect(kept.tracks.map(\.stream.index) == [0, 2])
         // No picture, nothing to play.
         #expect(RemuxPlan.make(streams: [streams[1]], keyframes: [], start: 0, duration: 1, size: 0, device: .init()) == nil)
-    }
-
-    @Test func intraRefreshPicturesAreConverted() {
-        var stream = Stream(index: 0, kind: .video, codec: "h264", width: 1920, height: 1080)
-        #expect(RemuxPlan.videoTrack(stream, device: RemuxPlan.Device()).mode == .copy)
-        stream.intraRefresh = true
-        #expect(RemuxPlan.videoTrack(stream, device: RemuxPlan.Device()).mode == .h264)
     }
 
     @Test func onlyPicturesTheDeviceCantDecodeAreConverted() {
@@ -64,9 +93,9 @@ import VideoToolbox
         #expect(mode(Stream(index: 0, kind: .video, codec: "av1", width: 1920, height: 1080), .init(hevc: true, av1: true)) == .copy)
         // Without HEVC hardware (Apple TV HD), HEVC is converted and 10-bit pictures become 8-bit H.264.
         #expect(mode(Stream(index: 0, kind: .video, codec: "hevc", width: 1920, height: 1080, bitDepth: 10), .init(hevc: false, hevcEncoder: false)) == .h264)
-        // Dolby Vision 5 keeps its own sample entry, 8 its HDR10 base with the configuration, 7 its base alone.
+        // Dolby Vision 5 keeps its own sample entry, 8 its HDR10 base with the configuration, 7 becomes 8.1.
         let vision = { (profile: Int) in RemuxPlan.videoTrack(Stream(index: 0, kind: .video, codec: "hevc", width: 3840, height: 2160, bitDepth: 10, doviProfile: profile), device: device).dolbyVision }
-        #expect(vision(5) == .dvh1 && vision(8) == .hvc1 && vision(7) == .drop && vision(-1) == .drop)
+        #expect(vision(5) == .dvh1 && vision(8) == .hvc1 && vision(7) == .profile81 && vision(4) == .drop && vision(-1) == .drop)
         // Where AVPlayer shows no HDR, HDR10 and HLG pictures are converted to SDR and declared so.
         let sdr = RemuxPlan.Device(hevc: true, av1: false, hevcEncoder: true, hdr: false)
         let hdr10 = Stream(index: 0, kind: .video, codec: "hevc", width: 3840, height: 1608, bitDepth: 10, frameRate: 25, colorTransfer: 16)
@@ -80,11 +109,22 @@ import VideoToolbox
         #expect(RemuxPlan(tracks: [mapped], bounds: [0, 1_000_000]).videoRange == "SDR")
         #expect(RemuxPlan(tracks: [RemuxPlan.videoTrack(hdr10, device: device)], bounds: [0, 1_000_000]).videoRange == "PQ")
         #expect(!RemuxPlan.videoTrack(Stream(index: 0, kind: .video, codec: "hevc", width: 3840, height: 2160, bitDepth: 10), device: sdr).toneMap)
-        #expect(!RemuxPlan.videoTrack(Stream(index: 0, kind: .video, codec: "hevc", width: 3840, height: 2160, bitDepth: 10, colorTransfer: 16, doviProfile: 5), device: sdr).toneMap)
-        // Nor is Dolby Vision 5 converted later: a device that refused it would refuse it again.
-        let vision5 = RemuxPlan(tracks: [RemuxPlan.videoTrack(Stream(index: 0, kind: .video, codec: "hevc", width: 3840, height: 2160, bitDepth: 10, doviProfile: 5), device: sdr)],
-                                bounds: [0, 1_000_000])
-        #expect(vision5.isDolbyVision && vision5.videoRange == "PQ" && !RemuxPlan(tracks: [mapped], bounds: [0, 1_000_000]).isDolbyVision)
+        // Dolby Vision 5 is reshaped and converted to SDR as well, whether its stream says PQ or nothing: it's no
+        // longer Dolby Vision, nor HDR. Where HDR shows, it's served as it is.
+        for transfer in [16, 2] {
+            let stream = Stream(index: 0, kind: .video, codec: "hevc", width: 3840, height: 2160, bitDepth: 10, frameRate: 59.94, colorTransfer: transfer, doviProfile: 5)
+            let track = RemuxPlan.videoTrack(stream, device: small)
+            let plan = RemuxPlan(tracks: [track], bounds: [0, 1_000_000])
+            #expect(track.toneMap && track.mode == .hevc && track.dolbyVision == .drop && track.width == 1920 && track.height == 1080)
+            #expect(plan.videoRange == "SDR" && !plan.isDolbyVision && plan.masterPlaylist(codecs: [:]).contains("VIDEO-RANGE=SDR"))
+            let kept = RemuxPlan(tracks: [RemuxPlan.videoTrack(stream, device: device)], bounds: [0, 1_000_000])
+            #expect(!kept.tracks[0].toneMap && kept.tracks[0].mode == .copy && kept.isDolbyVision && kept.videoRange == "PQ")
+            // A device that refused Dolby Vision converts it, and still shows HDR10 as it is.
+            var noVision = device
+            noVision.dolbyVision = false
+            #expect(RemuxPlan.videoTrack(stream, device: noVision).toneMap && !RemuxPlan.videoTrack(hdr10, device: noVision).toneMap)
+        }
+        #expect(!RemuxPlan(tracks: [mapped], bounds: [0, 1_000_000]).isDolbyVision)
         let converted = RemuxPlan.videoTrack(Stream(index: 0, kind: .video, codec: "mpeg4", width: 720, height: 404, frameRate: 25, bitRate: 1_200_000), device: device)
         #expect(converted.bitRate == 1_500_000)
     }
@@ -100,6 +140,12 @@ import VideoToolbox
         let early = RemuxPlan.segmentBounds(keyframes: [0, 10_000_000], start: 0, duration: 180_000_000, copied: true)
         #expect(early.first == 0 && early.last == 180_000_000 && zip(early.dropFirst(), early).allSatisfy { $0 - $1 == 12_000_000 })
         #expect(RemuxPlan.segmentBounds(keyframes: [], start: 1_400_000, duration: 13_000_000, copied: false) == [1_400_000, 7_400_000, 14_400_000])
+        // A Blu-ray title's transport stream lists a few keyframes at the start and one near the end: that is no index,
+        // and the title gets even segments, not a single 45-minute one that a resume reads from the start.
+        let sparse: [Int64] = [0, 1_001_000, 2_002_000, 2_721_000_000]
+        #expect(!RemuxPlan.startsAtKeyframes(keyframes: sparse, start: 0, duration: 2_722_000_000))
+        let title = RemuxPlan.segmentBounds(keyframes: sparse, start: 0, duration: 2_722_000_000, copied: true)
+        #expect(title.count == 228 && title.last == 2_722_000_000 && zip(title.dropFirst(), title).allSatisfy { $0 - $1 <= 12_000_000 })
     }
 
     @Test func playlistsDescribeEveryTrack() throws {
@@ -123,6 +169,11 @@ import VideoToolbox
         #expect(master.contains(#"TYPE=SUBTITLES,GROUP-ID="subtitles",NAME="简体",LANGUAGE="zh",DEFAULT=NO,AUTOSELECT=YES,FORCED=YES,URI="4.m3u8""#))
         #expect(master.contains(#"CODECS="avc1.640028,mp4a.40.2,ec-3",RESOLUTION=1920x1080,FRAME-RATE=23.976,VIDEO-RANGE=SDR,AUDIO="audio",SUBTITLES="subtitles""#))
         #expect(master.contains("AVERAGE-BANDWIDTH=6000000"))
+        // A failure report carries the picture's attributes, and only those (#769).
+        #expect(RemuxPlan.variantSummary(master) == #"CODECS="avc1.640028,mp4a.40.2,ec-3",RESOLUTION=1920x1080,FRAME-RATE=23.976,VIDEO-RANGE=SDR"#)
+        #expect(RemuxPlan.variantSummary("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"dvh1.05.09,ec-3\",FRAME-RATE=59.940,VIDEO-RANGE=PQ\n0.m3u8\n")
+                == #"CODECS="dvh1.05.09,ec-3",FRAME-RATE=59.940,VIDEO-RANGE=PQ"#)
+        #expect(RemuxPlan.variantSummary("#EXTM3U\n") == nil)
         #expect(master.hasSuffix("\n0.m3u8\n"))
         let video = plan.mediaPlaylist(track: 0)
         #expect(video.contains("#EXT-X-TARGETDURATION:5\n") && video.contains(#"#EXT-X-MAP:URI="0.mp4""#))
@@ -265,6 +316,31 @@ import VideoToolbox
         #expect(played.status == .readyToPlay && abs(played.duration - 8) < 0.2)
     }
 
+    /// A line of the file's own subtitles that runs from one segment into the next (0.5 s to 6 s here) shows after a
+    /// seek straight into the second: the segment carries it with its whole timing (#576).
+    @Test func embeddedLinesCrossingSegmentsSurviveASeek() async throws {
+        let url = try await Remux.open(try Remux.fileSource(fixture("remux-crossing.mkv")))
+        defer { Remux.stop(url) }
+        let folder = url.deletingLastPathComponent()
+        // The second segment first, as a seek asks for it: the first was never made.
+        let later = String(decoding: try await fetch(folder.appending(path: "3-1.vtt")), as: UTF8.self)
+        #expect(later.contains("00:00:00.500 --> 00:00:06.000\n<i>Hello</i> &amp; welcome"), "\(later)")
+        #expect(later.contains("Second"))
+        let first = String(decoding: try await fetch(folder.appending(path: "3-0.vtt")), as: UTF8.self)
+        #expect(first.contains("00:00:00.500 --> 00:00:06.000") && !first.contains("Second"))
+        // The picture is untouched by the look back.
+        for file in ["0-1.m4s", "0-0.m4s"] {
+            let segment = try await fetch(folder.appending(path: file))
+            #expect(segment.count > 500 && segment.subdata(in: 4..<8) == Data("moof".utf8), "\(file)")
+        }
+    }
+
+    @Test func cuesReadTwiceCountOnce() {
+        let a = RemuxPlan.Cue(start: 1, end: 2, text: "a"), b = RemuxPlan.Cue(start: 3, end: 9, text: "b")
+        #expect(RemuxPlan.merged([b], [a, b]) == [a, b])
+        #expect(RemuxPlan.merged([a], []) == [a])
+    }
+
     /// iOS and tvOS take back a suspended app's listening sockets, and the address AVPlayer holds then refuses.
     @Test func aServerThatStoppedListeningListensAgain() async throws {
         let url = try await Remux.open(try Remux.fileSource(fixture("remux-copy.mkv")))
@@ -329,8 +405,27 @@ import VideoToolbox
         #expect(!String(decoding: try await fetch(plain), as: UTF8.self).contains("AUTOSELECT=NO"))
     }
 
+    @Test func mp4FilesAreKnownByTheirFirstBytes() throws {
+        #expect(Remux.isMP4(Data([0, 0, 0, 0x20, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6F, 0x6D])))
+        #expect(Remux.isMP4(try Data(contentsOf: fixture("remux-hev1.mp4")).prefix(16)))
+        #expect(!Remux.isMP4(try Data(contentsOf: fixture("remux-copy.mkv")).prefix(16)))
+        #expect(!Remux.isMP4(Data(repeating: 0x47, count: 16)) && !Remux.isMP4(Data("ftyp".utf8)))
+    }
+
+    /// An MP4 repackaged only for AirPlay (#2072) opens when its picture is copied, and fails, to play as it is, when
+    /// the picture would be converted.
+    @Test func copyingThePictureOnlyOpensWhatItCopies() async throws {
+        let copied = try await Remux.open(try Remux.fileSource(fixture("remux-hev1.mp4")), copyingPicture: true)
+        defer { Remux.stop(copied) }
+        #expect(String(decoding: try await fetch(copied), as: UTF8.self).contains("CODECS=\"hvc1."))
+        await #expect(throws: TVError.self) {
+            let url = try await Remux.open(try Remux.fileSource(fixture("remux-bvc2.mp4")), copyingPicture: true)
+            Remux.stop(url)
+        }
+    }
+
     @Test func picturesAVPlayerCantDecodeAreRepackagedWhenThatShowsThem() {
-        #expect(Remux.showsPicture(["hev1"]) && Remux.showsPicture(["dvhe"]) && Remux.showsPicture(["vp09"]))
+        #expect(Remux.showsPicture(["hev1"]) && Remux.showsPicture(["dvhe"]) && Remux.showsPicture(["vp09"]) && Remux.showsPicture(["bvc2"]))
         #expect(!Remux.showsPicture([]) && !Remux.showsPicture(["av01"]) && !Remux.showsPicture(["hev1", "av01"]))
     }
 
@@ -345,6 +440,103 @@ import VideoToolbox
         #expect(master.contains("CODECS=\"hvc1.") && master.contains("RESOLUTION=320x180"))
         let played = await ready(url)
         #expect(played.status == .readyToPlay && abs(played.duration - 4) < 0.2)
+    }
+
+    /// An MP4 tagged `hev1` whose hvcC lists no parameter sets, as Dolby's packager writes them (the sets are in the
+    /// stream). Its initialization segment gets them from the first keyframe; copied empty, AVPlayer failed at once
+    /// with CoreMedia error -4 (#769, #1644).
+    @Test func hevcWhoseSettingsAreOnlyInTheStreamPlaysRepackaged() async throws {
+        let file = try fixture("remux-hev1-bare.mp4")
+        #expect(CloudStreams.lacksParameterSets(try Data(contentsOf: file)))
+        let url = try await Remux.open(try Remux.fileSource(file))
+        defer { Remux.stop(url) }
+        let master = String(decoding: try await fetch(url), as: UTF8.self)
+        #expect(master.contains("CODECS=\"hvc1.") && master.contains("RESOLUTION=320x180"))
+        let initialization = try await fetch(url.deletingLastPathComponent().appending(path: "0.mp4"))
+        #expect(RemuxPlan.box("hvcC", in: initialization) != nil && !CloudStreams.lacksParameterSets(initialization))
+        let played = await picture(url)
+        #expect(played.status == .readyToPlay && abs(played.duration - 4) < 0.2)
+        #expect(played.size == CGSize(width: 320, height: 180) && played.video)
+    }
+
+    /// Dolby Vision 5 in an MKV that left out its configuration (one written from a transport stream, as these are, or by
+    /// tools that don't know Dolby Vision) was copied as plain HEVC, and AVPlayer showed Dolby's IPT colours as YCbCr:
+    /// green and purple. The fixtures are x265's 128x72 profile 5 picture, 3 frames at 59.94 fps, Dolby's metadata in
+    /// each: `-bare` with its colours unspecified, as Dolby's own files have them, `-ipt` naming IPT-C2, as x265 writes.
+    @Test func dolbyVisionWithoutItsConfigurationKeepsItsColours() async throws {
+        for name in ["remux-dv5-bare.mkv", "remux-dv5-ipt.mkv"] {
+            let url = try await Remux.open(try Remux.fileSource(fixture(name)), subtitles: [], headers: [:], session: .shared, device: .init())
+            defer { Remux.stop(url) }
+            let master = String(decoding: try await fetch(url), as: UTF8.self)
+            #expect(master.contains("CODECS=\"dvh1.05.01\"") && master.contains("VIDEO-RANGE=PQ"), "\(name): \(master)")
+            let initialization = try await fetch(url.deletingLastPathComponent().appending(path: "0.mp4"))
+            let dovi = try #require(RemuxPlan.box("dvcC", in: initialization), "\(name)")
+            #expect(RemuxPlan.doviCodec(dovi)?.codec == "dvh1.05.01" && Remux.isDolbyVision(url), "\(name)")
+            #expect(Remux.hdrPicture(url)?.dolbyVision == true, "\(name)")
+        }
+    }
+
+    /// Dolby Vision 7 (Blu-ray: an HDR10 base, an enhancement layer Apple devices don't decode, an RPU per frame) played
+    /// as its HDR10 base alone. It is served as 8.1 instead: the configuration says 8.1 on an hvc1 entry, the enhancement
+    /// layer is left out, and every RPU is rewritten as dovi_tool's mode 2 does it.
+    @Test func dolbyVision7IsServedAs81() async throws {
+        let url = try await Remux.open(try Remux.fileSource(fixture("remux-dv7.mkv")), subtitles: [], headers: [:], session: .shared, device: .init())
+        defer { Remux.stop(url) }
+        let master = String(decoding: try await fetch(url), as: UTF8.self)
+        #expect(master.contains("CODECS=\"hvc1.") && master.contains("SUPPLEMENTAL-CODECS=\"dvh1.08.01/db1p\"") && master.contains("VIDEO-RANGE=PQ"), "\(master)")
+        let initialization = try await fetch(url.deletingLastPathComponent().appending(path: "0.mp4"))
+        let dovi = try #require(RemuxPlan.box("dvvC", in: initialization))   // FFmpeg names a profile 8 configuration dvvC
+        #expect(PlaybackInfo.dolbyVisionProfile(config: dovi) == 8 && dovi[4] >> 4 == 1 && dovi[3] & 0b111 == 0b101)
+        #expect(Remux.droppedDolbyVision(url) == 7 && !Remux.isDolbyVision(url))
+        // The TV is asked for Dolby Vision, not HDR10, before AVPlayer opens it (#4390).
+        #expect(Remux.hdrPicture(url)?.dolbyVision == true)
+        let video = String(decoding: try await fetch(url.deletingLastPathComponent().appending(path: "0.m3u8")), as: UTF8.self)
+        var pictures = Data()
+        for name in video.split(separator: "\n").filter({ !$0.hasPrefix("#") }) {
+            pictures += try await fetch(url.deletingLastPathComponent().appending(path: String(name)))
+        }
+        try expect81(pictures, frames: 24)
+        // AVPlayer refuses every HDR variant where it shows no HDR (a Mac without an HDR display).
+        if AVPlayer.eligibleForHDRPlayback { #expect(await ready(url).status == .readyToPlay) }
+    }
+
+    /// A download of Dolby Vision 7 in MKV becomes an MP4 of profile 8.1, as the repackager serves it.
+    @Test func dolbyVision7IsRewrappedAs81() async throws {
+        let target = FileManager.default.temporaryDirectory.appending(path: "rewrap-dv7-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: target) }
+        let selection = try await Rewrap.run(try fixture("remux-dv7.mkv"), to: target)
+        #expect(selection?.dolbyVision == .profile81)
+        let file = try Data(contentsOf: target)
+        let dovi = try #require(RemuxPlan.box("dvvC", in: file))
+        #expect(PlaybackInfo.dolbyVisionProfile(config: dovi) == 8 && RemuxPlan.box("hvc1", in: file) != nil)
+        try expect81(file, frames: 24)
+        // VideoToolbox decodes every picture.
+        let asset = AVURLAsset(url: target)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange])
+        reader.add(output)
+        #expect(reader.startReading())
+        var pictures = 0
+        while let sample = output.copyNextSampleBuffer() { if CMSampleBufferGetImageBuffer(sample) != nil { pictures += 1 } }
+        #expect(pictures == 24 && reader.status == .completed)
+    }
+
+    /// `data` holds the fixture's pictures with profile 8.1 RPUs (dovi_tool's conversion of its two, by turns) and no
+    /// enhancement layer or profile 7 RPU.
+    private func expect81(_ data: Data, frames: Int) throws {
+        func rpu(_ name: String) throws -> Data {
+            let file = try #require(Bundle.module.url(forResource: name, withExtension: "bin", subdirectory: "Fixtures/dovi-rpu"))
+            return Data([0x7c, 0x01]) + (try Data(contentsOf: file)).dropFirst(4)
+        }
+        func count(_ part: Data) -> Int {
+            var found = 0, from = data.startIndex
+            while let range = data.range(of: part, in: from..<data.endIndex) { found += 1; from = range.upperBound }
+            return found
+        }
+        let converted = [try rpu("mel-p81"), try rpu("fel-p81")].map(count), original = [try rpu("mel-p7"), try rpu("fel-p7")].map(count)
+        #expect(converted == [frames / 2, frames / 2] && original == [0, 0])
+        #expect(count(Data([0x7e, 0x01, 0x40, 0x01, 0x0c, 0x01, 0xff, 0xff])) == 0)
     }
 
     @Test func aviIsConvertedForAVPlayer() async throws {
@@ -372,6 +564,45 @@ import VideoToolbox
         }
         let played = await ready(url)
         #expect(played.status == .readyToPlay && abs(played.duration - 8) < 0.2)
+    }
+
+    /// ByteVC2, the VVC (H.266) that Hongguo sends some episodes in (#957), under an MP4 sample entry neither AVPlayer
+    /// nor FFmpeg names (`bvc2`): VVC NAL units with 4-byte lengths, the parameter sets in every keyframe. FFmpeg's VVC
+    /// decoder decodes it for the conversion. The fixture is vvenc 1.14's 160x96 all-intra picture, 20 frames at 10 fps,
+    /// in a `bvc2` entry; `remux-bvc2-cenc.mp4` is the same file encrypted as Hongguo's are (CENC, each whole sample
+    /// AES-CTR with an 8-byte IV), key 000102…0f.
+    @Test func byteVC2IsConverted() async throws {
+        let file = try fixture("remux-bvc2.mp4")
+        let track = try #require(try await AVURLAsset(url: file).loadTracks(withMediaType: .video).first)
+        #expect(try await track.load(.isPlayable) == false)
+        let url = try await Remux.open(try Remux.fileSource(file))
+        defer { Remux.stop(url) }
+        let master = String(decoding: try await fetch(url), as: UTF8.self)
+        #expect(master.contains("CODECS=\"avc1.") && master.contains("RESOLUTION=160x96"))
+        let played = await ready(url)
+        #expect(played.status == .readyToPlay && abs(played.duration - 2) < 0.2)
+    }
+
+    /// Hongguo's files are encrypted: the repackager reads the clear file through the decrypting stream.
+    @Test func encryptedByteVC2IsConvertedThroughItsDecryptingStream() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "episode.mp4")
+        try FileManager.default.copyItem(at: try fixture("remux-bvc2-cenc.mp4"), to: file)
+        let server = LocalMediaServer()
+        let remote = try await server.address(of: file, root: root)
+        let stream = try CENCStreams.register(url: remote, key: "000102030405060708090a0b0c0d0e0f", headers: [:], http: HTTPClient())
+        let source = try #require(await CENCStreams.remuxSource(for: stream))
+        #expect(source.length == Int64(try Data(contentsOf: file).count))
+        #expect(try await source.read(at: source.length, count: 16).isEmpty)
+        let url = try await Remux.open(source)
+        defer { Remux.stop(url) }
+        let master = String(decoding: try await fetch(url), as: UTF8.self)
+        #expect(master.contains("CODECS=\"avc1."))
+        let played = await ready(url)
+        #expect(played.status == .readyToPlay && abs(played.duration - 2) < 0.2)
+        _ = server
     }
 
     // MARK: - Links
@@ -410,13 +641,101 @@ import VideoToolbox
         #expect(Remux.handles(head))
     }
 
-    @Test func matroskaFromAPluginProxyPlays() async throws {
-        let url = RangeServer.add("proxy-\(UUID().uuidString).mkv", try Data(contentsOf: fixture("remux-copy.mkv")), restOfFile: true)
-        let source = try await Remux.httpSource(url, headers: [:], chunks: RangeServer.session, configuration: RangeServer.configuration)
+    @Test func aPluginServerThatNamesNoFileIsRepackagedByItsFirstBytes() async throws {
+        #expect(Remux.hidesName(URL(string: "http://127.0.0.1:19981/chunk?id=139f76bf")!))
+        #expect(!Remux.hidesName(URL(string: "http://127.0.0.1:19981/film.mkv")!))
+        #expect(!Remux.hidesName(URL(string: "http://127.0.0.1:19981/live/index.m3u8?id=1")!))
+        #expect(!Remux.hidesName(URL(string: "https://example.com/chunk?id=1")!))
+        let matroska = try Data(contentsOf: fixture("remux-copy.mkv"))
+        // One that sends the bytes asked for, and one that sends the rest of the file whatever is asked.
+        let exact = RangeServer.add("chunk-\(UUID().uuidString)", matroska)
+        #expect(await Remux.sniffedSource(exact, headers: [:], chunks: RangeServer.session, configuration: RangeServer.configuration) is CloudRemuxSource)
+        let rest = RangeServer.add("chunk-\(UUID().uuidString)", matroska, restOfFile: true)
+        let source = try #require(await Remux.sniffedSource(rest, headers: [:], chunks: RangeServer.session, configuration: RangeServer.configuration))
+        #expect(source is StreamingRemuxSource && source.length == Int64(matroska.count))
         let master = try await Remux.open(source)
         defer { Remux.stop(master) }
         let played = await ready(master)
         #expect(played.status == .readyToPlay && abs(played.duration - 8) < 0.2)
+        // An MP4, a playlist or a server without byte ranges is left to AVPlayer.
+        let mp4 = RangeServer.add("chunk-\(UUID().uuidString)", Data([0, 0, 0, 0x20]) + Data("ftypisom".utf8) + Data(count: 64))
+        #expect(await Remux.sniffedSource(mp4, headers: [:], chunks: RangeServer.session, configuration: RangeServer.configuration) == nil)
+        let playlist = RangeServer.add("chunk-\(UUID().uuidString)", Data("#EXTM3U\n".utf8))
+        #expect(await Remux.sniffedSource(playlist, headers: [:], chunks: RangeServer.session, configuration: RangeServer.configuration) == nil)
+        let missing = URL(string: "https://cloud.test/chunk-\(UUID().uuidString)")!
+        #expect(await Remux.sniffedSource(missing, headers: [:], chunks: RangeServer.session, configuration: RangeServer.configuration) == nil)
+    }
+
+    /// A drive's slow stretch uses up AVPlayer's own buffer, and segments made one at a time as it asked then came
+    /// too late (issue #437). They are made ahead, and AVPlayer catching up with them doesn't start the one being
+    /// made again, which would read its part of the file twice.
+    @Test func segmentsAreMadeAheadOfAVPlayer() async throws {
+        let source = TricklingSource(try Remux.fileSource(fixture("remux-long.mkv")))
+        let url = try await Remux.open(source)
+        defer { Remux.stop(url) }
+        let folder = url.deletingLastPathComponent()
+        #expect(try await playlist(url, track: 0).segments.count >= 8)
+        _ = try await fetch(folder.appending(path: "0-0.m4s"))
+        source.watch()
+        // AVPlayer asks for the next segments while later ones are being made.
+        for _ in 0..<100 where source.furthest < source.length * 4 / 10 { try await Task.sleep(for: .milliseconds(20)) }
+        for index in 1...3 { _ = try await fetch(folder.appending(path: "0-\(index).m4s")) }
+        for _ in 0..<100 where source.furthest < source.length * 9 / 10 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(source.furthest >= source.length * 9 / 10)
+        #expect(Remux.session(url)?.abandoned == 0)
+    }
+
+    @Test func segmentsAreMadeAheadForAMinute() {
+        let bounds = (0...600).map { Int64($0) * 6_000_000 }
+        #expect(RemuxSession.makesAhead(1, latest: 0, bounds: bounds))
+        #expect(RemuxSession.makesAhead(10, latest: 0, bounds: bounds))
+        #expect(!RemuxSession.makesAhead(11, latest: 0, bounds: bounds))
+        #expect(RemuxSession.makesAhead(110, latest: 100, bounds: bounds) && !RemuxSession.makesAhead(111, latest: 100, bounds: bounds))
+        #expect(RemuxSession.makesAhead(600, latest: 599, bounds: bounds))
+    }
+
+    /// #4332: sound converted to AAC lost what the encoder still held (~45 ms) whenever the repackager jumped (a seek,
+    /// or AVPlayer asking ahead), so the segment made before the jump ended short of the next one, and the sound ran
+    /// ahead of the picture by that much more each time. However the segments are made, each one's sound now runs from
+    /// where the one before it ends to its own end, and no frames are left in the encoder. The fixture is the first 42 s
+    /// of remux-long.mkv with a tone in MPEG-1 Layer II (24 kHz), which is converted; read slowly, so that asking
+    /// out of order makes the repackager jump.
+    @Test func convertedSoundRunsOnAcrossJumps() async throws {
+        let began = Date()
+        let source = TricklingSource(try Remux.fileSource(fixture("remux-long-mp2.mkv")))
+        let master = try await Remux.open(source)
+        defer { Remux.stop(master) }
+        let folder = master.deletingLastPathComponent()
+        let session = try #require(Remux.session(master))
+        let audio = try #require(session.plan.tracks.firstIndex { $0.kind == .audio })
+        #expect(session.plan.tracks[audio].mode == .aac)
+        let text = String(decoding: try await fetch(folder.appending(path: "\(audio).m3u8")), as: UTF8.self)
+        let map = try #require(text.firstMatch(of: /URI="([^"]+)"/)?.1)
+        let header = MP4Boxes(try await fetch(folder.appending(path: String(map))))
+        let rate = try #require(header.timescale)
+        let names = try await playlist(master, track: audio).segments
+        try #require(names.count >= 6, "\(text)")
+        // Asked out of order, as AVPlayer does around a seek: the repackager jumps ahead, back, and ahead again.
+        var spans: [Int: (start: Int64, end: Int64)] = [:]
+        for index in [0, 4, 1, 5] + Array(names.indices) where spans[index] == nil {
+            spans[index] = try #require(MP4Boxes(try await fetch(folder.appending(path: names[index]))).span(defaultDuration: header.defaultDuration))
+        }
+        Remux.stop(master)
+        let bounds = session.plan.bounds
+        func sample(_ time: Int64) -> Int64 { (time + RemuxSession.offset) * Int64(rate) / 1_000_000 }
+        for index in names.indices {
+            let span = try #require(spans[index])
+            // It ends past the next segment's start by less than one AAC frame, as one made straight through does.
+            if index + 1 < names.count {
+                let end = sample(bounds[index + 1])
+                #expect(span.end >= end && span.end < end + 1024, "segment \(index) ends at \(span.end - end) samples from its end")
+            }
+            if index > 0 { #expect(span.start == spans[index - 1]!.end, "segment \(index) starts \(span.start - spans[index - 1]!.end) samples after the one before") }
+        }
+        // Closing the session empties the encoder too.
+        try await Task.sleep(for: .milliseconds(600))
+        let left = await Diagnostics.shared.snapshot().entries.filter { $0.date >= began && $0.message.contains("left in the queue") }
+        #expect(left.isEmpty, "\(left.map(\.message))")
     }
 
     /// A drive's slow stretch uses up AVPlayer's own buffer, and segments made one at a time as it asked then came
@@ -590,6 +909,38 @@ import VideoToolbox
         #expect(played.size == CGSize(width: 320, height: 180) && played.video)
     }
 
+<<<<<<< HEAD
+=======
+    /// A segment whose sound starts after its picture's second decode time: the reorder delay of B-frames puts the
+    /// keyframe's decode time first, the sound starts with the picture it shows. Sought back to that start by time,
+    /// FFmpeg landed past the keyframe in MPEG-TS, and every picture up to the next keyframe was dropped: the picture
+    /// stood still for most of each segment of a 4K stream while its sound played on (#3198, #4108).
+    @Test func everyPictureOfATransportStreamSegmentIsKept() throws {
+        let data = try Data(contentsOf: fixture("remux-hevc-ts-0.ts"))
+        let output = try HLSRemux.repackage(data)
+        // The fixture's 2 s at 25 fps, from the keyframe at its first byte.
+        #expect(Self.samples(in: try #require(output.media[0])) == 50)
+    }
+
+    /// The samples every `trun` box of the fragments in `data` lists.
+    private static func samples(in data: Data) -> Int {
+        let bytes = [UInt8](data)
+        func count(_ start: Int, _ end: Int) -> Int {
+            var total = 0, at = start
+            while at + 8 <= end {
+                let size = Int(bytes[at]) << 24 | Int(bytes[at + 1]) << 16 | Int(bytes[at + 2]) << 8 | Int(bytes[at + 3])
+                guard size >= 8, at + size <= end else { break }
+                let type = String(decoding: bytes[(at + 4)..<(at + 8)], as: UTF8.self)
+                if type == "moof" || type == "traf" { total += count(at + 8, at + size) }
+                if type == "trun", size >= 16 { total += Int(bytes[at + 12]) << 24 | Int(bytes[at + 13]) << 16 | Int(bytes[at + 14]) << 8 | Int(bytes[at + 15]) }
+                at += size
+            }
+            return total
+        }
+        return count(0, bytes.count)
+    }
+
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// 4:2:2 HEVC in MPEG-TS decodes on a Mac but not on an iPhone; copied as it is, the iPhone would play its sound
     /// alone (#585). It is converted to 4:2:0 Main10 (`RemuxPlan.videoTrack`), which every device decodes.
     @Test func hevcTheDeviceCantDecodeIsConverted() async throws {
@@ -640,26 +991,34 @@ import VideoToolbox
         0-3.m4s
 
         """), "\(video)")
-        // Repackaged, AVPlayer shows the live picture.
-        let played = await picture(master)
-        #expect(played.status == .readyToPlay && played.size == CGSize(width: 320, height: 180) && played.video, "\(played)")
-
-        // One segment joins and two leave: names stay as they were.
+        // One segment joins and two leave the source; they stay listed (`liveBehind`), names as they were.
         video = try await moved(102, [0, 1, 0])
-        #expect(video.contains("#EXT-X-MEDIA-SEQUENCE:2\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"0-2.mp4\"\n#EXTINF:2.000000,\n0-2.m4s\n"), "\(video)")
+        #expect(video.contains("#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXT-X-MAP:URI=\"0-0.mp4\"\n"), "\(video)")
         #expect(video.hasSuffix("0-3.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"0-4.mp4\"\n#EXTINF:2.000000,\n0-4.m4s\n"), "\(video)")
+        // Two more join: the oldest leave, three behind the source's own.
+        video = try await moved(105, [1, 1])
+        #expect(video.contains("#EXT-X-MEDIA-SEQUENCE:2\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"0-2.mp4\"\n#EXTINF:2.000000,\n0-2.m4s\n"), "\(video)")
         // The discontinuity's first segment leaves; its initialization segment stays, and is counted.
-        video = try await moved(103, [1, 0])
+        video = try await moved(106, [1, 0])
         #expect(video.contains("#EXT-X-MEDIA-SEQUENCE:3\n#EXT-X-DISCONTINUITY-SEQUENCE:1\n#EXT-X-MAP:URI=\"0-2.mp4\"\n#EXTINF:2.000000,\n0-3.m4s\n"), "\(video)")
         #expect(RemuxPlan.box("hvcC", in: try await fetch(folder.appending(path: "0-2.mp4"))) != nil)
         #expect(try await text("1.m3u8").contains("1-3.m4s"))
-        // Sequences 105 and 106 were missed: the next segment begins a discontinuity of its own.
-        video = try await moved(107, [1])
-        #expect(video.contains("#EXT-X-MEDIA-SEQUENCE:5\n#EXT-X-DISCONTINUITY-SEQUENCE:2\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"0-5.mp4\"\n#EXTINF:2.000000,\n0-5.m4s\n"), "\(video)")
-        for file in ["0-5.mp4", "0-5.m4s", "1-5.m4s"] {
+        // Sequences 108 and 109 were missed: the next segment begins a discontinuity of its own.
+        video = try await moved(110, [1])
+        #expect(video.contains("#EXT-X-MEDIA-SEQUENCE:5\n#EXT-X-DISCONTINUITY-SEQUENCE:2\n#EXT-X-MAP:URI=\"0-4.mp4\"\n#EXTINF:2.000000,\n0-5.m4s\n"), "\(video)")
+        #expect(video.hasSuffix("#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"0-8.mp4\"\n#EXTINF:2.000000,\n0-8.m4s\n"), "\(video)")
+        for file in ["0-8.mp4", "0-8.m4s", "1-8.m4s"] {
             let data = try await fetch(folder.appending(path: file))
             #expect(data.count > 8 && data.subdata(in: 4..<8) == Data((file.hasSuffix("mp4") ? "ftyp" : "moof").utf8), "\(file)")
         }
+        // Asked for by AVPlayer (its picture), a segment stays listed however far the source moves on.
+        _ = try await fetch(folder.appending(path: "0-5.m4s"))
+        video = try await moved(115, [1, 1])
+        // (Without it, one would leave: six listed, the source's two and three behind.)
+        #expect(video.contains("#EXT-X-MEDIA-SEQUENCE:5\n") && video.hasSuffix("0-10.m4s\n"), "\(video)")
+        // Repackaged, AVPlayer shows the live picture.
+        let played = await picture(master)
+        #expect(played.status == .readyToPlay && played.size == CGSize(width: 320, height: 180) && played.video, "\(played)")
     }
 
     /// Segments disguised behind an image header, AES-128 encrypted (the IV from the media sequence), and an advert's
@@ -705,6 +1064,89 @@ import VideoToolbox
         #expect(played.status == .readyToPlay && played.size == CGSize(width: 320, height: 180) && played.video)
     }
 
+    /// Dolby Vision 5 where HDR doesn't show is reshaped from its own colours and converted to SDR: an orange glass ball
+    /// stays orange, where shown as it is it was magenta, and the hand purple. Where HDR shows it is served as it is.
+    @Test func dolbyVision5IsReshapedIntoSDRWhereHDRDoesNotShow() async throws {
+        func open(hdr: Bool) async throws -> URL {
+            try await Remux.open(try Remux.fileSource(fixture("remux-dv5-reshape.mkv")), subtitles: [], headers: [:], session: RangeServer.session,
+                                 translator: nil, device: .init(hdr: hdr))
+        }
+        let kept = try await open(hdr: true)
+        let original = String(decoding: try await fetch(kept), as: UTF8.self)
+        Remux.stop(kept)
+        #expect(original.contains("CODECS=\"dvh1.05.") && original.contains("VIDEO-RANGE=PQ"), "\(original)")
+        let url = try await open(hdr: false)
+        defer { Remux.stop(url) }
+        #expect(!Remux.isHDR(url) && !Remux.isDolbyVision(url) && Remux.droppedDolbyVision(url) == 5)
+        #expect(!Remux.dolbyVisionConversionFailed(url, refused: false) && Remux.dolbyVisionConversionFailed(url, refused: true))
+        let master = String(decoding: try await fetch(url), as: UTF8.self)
+        #expect(master.contains("CODECS=\"hvc1.") && !master.contains("dvh1") && !master.contains("VIDEO-RANGE=PQ"), "\(master)")
+        let folder = url.deletingLastPathComponent()
+        let movie = FileManager.default.temporaryDirectory.appending(path: "dv5-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: movie) }
+        try (try await fetch(folder.appending(path: "0.mp4")) + (try await fetch(folder.appending(path: "0-0.m4s")))).write(to: movie)
+        let asset = AVURLAsset(url: movie)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let format = try #require(try await track.load(.formatDescriptions).first)
+        #expect(CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_HEVC)
+        #expect(CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
+                == kCMFormatDescriptionTransferFunction_ITU_R_709_2 as String)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        reader.add(output)
+        #expect(reader.startReading())
+        let frame = try #require(output.copyNextSampleBuffer().flatMap(CMSampleBufferGetImageBuffer))
+        #expect(CVPixelBufferGetWidth(frame) == 256 && CVPixelBufferGetHeight(frame) == 144)
+        /// The average red, green and blue of a part of the picture.
+        func average(x: Int, y: Int, width: Int, height: Int) -> (r: Int, g: Int, b: Int) {
+            CVPixelBufferLockBaseAddress(frame, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+            let base = CVPixelBufferGetBaseAddress(frame)!, stride = CVPixelBufferGetBytesPerRow(frame)
+            var sum = (0, 0, 0)
+            for row in y..<(y + height) {
+                let pixels = (base + row * stride).assumingMemoryBound(to: UInt8.self)
+                for column in x..<(x + width) { sum = (sum.0 + Int(pixels[column * 4 + 2]), sum.1 + Int(pixels[column * 4 + 1]), sum.2 + Int(pixels[column * 4])) }
+            }
+            let count = width * height
+            return (sum.0 / count, sum.1 / count, sum.2 / count)
+        }
+        // Shown as it is: ball (182, 90, 152), hand (61, 41, 51). Reshaped: about (253, 113, 2) and (111, 72, 42).
+        let ball = average(x: 164, y: 72, width: 40, height: 32), hand = average(x: 16, y: 120, width: 64, height: 24)
+        #expect(ball.r > 200 && ball.g > ball.b + 40 && ball.r > ball.g + 60, "\(ball)")
+        #expect(hand.r > hand.g + 15 && hand.g > hand.b + 10, "\(hand)")
+    }
+
+    /// H.264 with MPEG-1 Layer II sound in MPEG-TS, as many IPTV channels send it: AVPlayer refuses it ('fmt?'), so it
+    /// is repackaged, the picture copied and the sound converted to AAC.
+    @Test func hlsWithSoundAVPlayerCantDecodeIsConverted() async throws {
+        let name = "mp2-\(UUID().uuidString)"
+        _ = RangeServer.add("\(name).ts", try Data(contentsOf: fixture("remux-h264-mp2.ts")))
+        let url = RangeServer.add("\(name).m3u8", Data("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:0.4,\n\(name).ts\n#EXT-X-ENDLIST\n".utf8))
+        let master = try await HLSRemux.open(url, headers: [:], network: RangeServer.session)
+        defer { Remux.stop(master) }
+        let text = String(decoding: try await fetch(master), as: UTF8.self)
+        #expect(text.contains("CODECS=\"avc1.") && text.contains(",mp4a.40.2\""), "\(text)")
+        let session = try #require(RemuxStore.shared.segmented(master.deletingLastPathComponent().lastPathComponent))
+        let output = try await session.output(0)
+        #expect(output.video == "h264" && output.audio == "aac" && output.audioConverted)
+        let played = await picture(master)
+        #expect(played.status == .readyToPlay && played.size == CGSize(width: 320, height: 180) && played.video, "\(played)")
+    }
+
+    /// A live stream's downloads run four at a time; the earliest waiting goes next.
+    @Test func fetchGateLetsTheEarliestGoNext() async {
+        let gate = FetchGate(limit: 1)
+        await gate.enter(0)
+        let order = OSAllocatedUnfairLock(initialState: [Int]())
+        let later = Task { await gate.enter(9); order.withLock { $0.append(9) }; gate.leave() }
+        try? await Task.sleep(for: .milliseconds(50))
+        let sooner = Task { await gate.enter(3); order.withLock { $0.append(3) }; gate.leave() }
+        try? await Task.sleep(for: .milliseconds(50))
+        gate.leave()
+        await later.value; await sooner.value
+        #expect(order.withLock { $0 } == [3, 9])
+    }
+
     @Test func hlsWhosePictureAVPlayerShowsIsLeftAlone() async throws {
         let name = "h264-\(UUID().uuidString)"
         _ = RangeServer.add("\(name).ts", try Data(contentsOf: fixture("remux-h264.ts")))
@@ -734,6 +1176,69 @@ import VideoToolbox
     }
 }
 
+<<<<<<< HEAD
+=======
+/// The boxes of a fragmented MP4 that time its samples: the header's timescale and default sample duration, and the
+/// span of a media segment's fragments, from the first one's decode time to the end of the last one's samples.
+private struct MP4Boxes {
+    let bytes: [UInt8]
+    init(_ data: Data) { bytes = [UInt8](data) }
+
+    private func integer(_ at: Int, _ size: Int) -> Int64 { (0..<size).reduce(Int64(0)) { $0 << 8 | Int64(bytes[at + $1]) } }
+
+    /// The payloads of the boxes along `path` (each one inside the one before it), between `from` and `to`.
+    func boxes(_ path: [String], from: Int = 0, to: Int? = nil) -> [Range<Int>] {
+        var found: [Range<Int>] = []
+        var at = from
+        let end = to ?? bytes.count
+        while at + 8 <= end {
+            var size = Int(integer(at, 4)), header = 8
+            if size == 1 { size = Int(integer(at + 8, 8)); header = 16 } else if size == 0 { size = end - at }
+            guard size >= header, at + size <= end else { break }
+            if String(decoding: bytes[at + 4 ..< at + 8], as: UTF8.self) == path[0] {
+                if path.count == 1 { found.append(at + header ..< at + size) }
+                else { found += boxes(Array(path.dropFirst()), from: at + header, to: at + size) }
+            }
+            at += size
+        }
+        return found
+    }
+
+    var timescale: Int? {
+        guard let mdhd = boxes(["moov", "trak", "mdia", "mdhd"]).first else { return nil }
+        return Int(integer(mdhd.lowerBound + (bytes[mdhd.lowerBound] == 1 ? 20 : 12), 4))
+    }
+
+    var defaultDuration: Int64 { boxes(["moov", "mvex", "trex"]).first.map { integer($0.lowerBound + 12, 4) } ?? 0 }
+
+    func span(defaultDuration: Int64) -> (start: Int64, end: Int64)? {
+        var start: Int64?, end: Int64 = 0
+        for traf in boxes(["moof", "traf"]) {
+            guard let tfdt = boxes(["tfdt"], from: traf.lowerBound, to: traf.upperBound).first else { return nil }
+            var time = integer(tfdt.lowerBound + 4, bytes[tfdt.lowerBound] == 1 ? 8 : 4)
+            if start == nil { start = time }
+            var duration = defaultDuration
+            if let tfhd = boxes(["tfhd"], from: traf.lowerBound, to: traf.upperBound).first {
+                let flags = integer(tfhd.lowerBound + 1, 3)
+                var at = tfhd.lowerBound + 8 + (flags & 0x1 != 0 ? 8 : 0) + (flags & 0x2 != 0 ? 4 : 0)
+                if flags & 0x8 != 0 { duration = integer(at, 4); at += 4 }
+            }
+            for trun in boxes(["trun"], from: traf.lowerBound, to: traf.upperBound) {
+                let flags = integer(trun.lowerBound + 1, 3), count = Int(integer(trun.lowerBound + 4, 4))
+                var at = trun.lowerBound + 8 + (flags & 0x1 != 0 ? 4 : 0) + (flags & 0x4 != 0 ? 4 : 0)
+                let fields = [0x100, 0x200, 0x400, 0x800].filter { flags & Int64($0) != 0 }.count
+                for _ in 0..<count {
+                    time += flags & 0x100 != 0 ? integer(at, 4) : duration
+                    at += fields * 4
+                }
+            }
+            end = time
+        }
+        return start.map { ($0, end) }
+    }
+}
+
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 /// A file read slowly and a little at a time, like a drive in a slow stretch. After `watch` it notes how far it was
 /// read.
 private final class TricklingSource: RemuxSource, @unchecked Sendable {
@@ -756,3 +1261,16 @@ private final class TricklingSource: RemuxSource, @unchecked Sendable {
 
     func close() async { await file.close() }
 }
+<<<<<<< HEAD
+=======
+
+/// #3509: a 4K episode whose first segment (titles over a still) came to 1.2 Mbps declared 1.8 Mbps, and AVPlayer
+/// rejected its 17 Mbps segments as over the variant's bandwidth.
+@Test func repackagedHLSDeclaresEnoughBandwidthForItsPicture() {
+    #expect(HLSRemuxSession.bandwidth(bytes: 1_715_124, seconds: 11.3, width: 3840, height: 1608) >= 17_000_000)
+    #expect(HLSRemuxSession.bandwidth(bytes: 1_994_680, seconds: 11.6, width: 3840, height: 2160) >= 24_000_000)
+    // A busy first segment still counts, with room above it.
+    #expect(HLSRemuxSession.bandwidth(bytes: 10_000_000, seconds: 10, width: 1280, height: 720) == 12_000_000)
+    #expect(HLSRemuxSession.bandwidth(bytes: 0, seconds: 0, width: 0, height: 0) == 8_000_000)
+}
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43

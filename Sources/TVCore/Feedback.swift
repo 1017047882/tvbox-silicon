@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Feedback written in Settings, posted as an issue on the app's public GitHub repository by the
@@ -20,6 +21,10 @@ public enum Feedback {
     public struct Issue: Decodable, Equatable, Sendable {
         public let number: Int
         public let url: URL
+        /// "pro" or "core": sent by a Pro member (paid) or a Core member (given Pro's feedback perks by the developer),
+        /// so it is taken first and the server labels it so. Nil for everyone else, and from a server from before.
+        public var tier: String?
+        public init(number: Int, url: URL, tier: String? = nil) { self.number = number; self.url = url; self.tier = tier }
     }
 
     public enum Failure: LocalizedError, Equatable {
@@ -93,9 +98,12 @@ public enum Feedback {
                        system: "\(system) \(ErrorReports.osVersion)", model: ErrorReports.model, language: L10n.resolvedLanguage())
     }
 
+    /// UserDefaults key for whether Included Details is sent with feedback.
+    public static let includeDetailsKey = "feedbackIncludeDetails"
+
     /// What the app was set up with and played lately, as text the page puts under the message for
-    /// the viewer to edit or delete before sending: the subscriptions (with why one last failed) and
-    /// the latest playback history. Sign-in parts of addresses are masked; the rest is public.
+    /// the viewer to edit or switch off before sending: the subscriptions (domain only, plus a
+    /// public Telegram channel's handle, with why one last failed) and the latest playback history.
     public static func context(subscriptions: [SubscriptionEntry], errors: [String: String] = [:],
                                history: [PlaybackHistoryEntry], timeZone: TimeZone = .current) -> String {
         var lines = ["Subscriptions:"]
@@ -103,7 +111,10 @@ public enum Feedback {
         for entry in subscriptions.prefix(contextItems) {
             let address = shareable(entry.address)
             lines.append("- " + (entry.name.isEmpty ? address : "\(entry.name): \(address)") + (entry.enabled ? "" : " (off)"))
-            if let error = errors[entry.address] { lines.append("  - failed: " + error.prefix(200)) }
+            if let error = errors[entry.address] {
+                let masked = entry.address.isEmpty ? error : error.replacingOccurrences(of: entry.address, with: address)
+                lines.append("  - failed: " + Diagnostics.redact(masked).prefix(200))
+            }
         }
         if subscriptions.count > contextItems { lines.append("- and \(subscriptions.count - contextItems) more") }
         lines += ["", "Recently played:"]
@@ -122,18 +133,30 @@ public enum Feedback {
 
     static let contextItems = 5
 
-    /// An address without what signs in with it: the user and password, and query values named
-    /// like a key or token. A local file keeps only its name.
+    /// The subscription's origin (scheme, host and optional port) only: credentials, path, query and
+    /// fragment stay off the public issue, because private subscriptions often carry tokens in the
+    /// path or under arbitrary query names. Local and imported files keep only their file name.
+    /// A public Telegram subscription keeps its channel handle as well: the handle is the public
+    /// address of the channel, every recent play already names the channel it played from, and
+    /// without it every Telegram subscription reads as the same bare `https://t.me`, which is no
+    /// help with a Telegram bug (#2251). Invite links and private channels name no public handle,
+    /// so their paths stay cut like every other address (see `TelegramSource.channel`).
     static func shareable(_ address: String) -> String {
-        guard var parts = URLComponents(string: address), let scheme = parts.scheme?.lowercased() else { return address }
-        if scheme == "file" { return "file: " + (parts.path.split(separator: "/").last.map(String.init) ?? "") }
-        if parts.user != nil || parts.password != nil { parts.user = "***"; parts.password = nil }
-        let secret = ["token", "key", "pass", "pwd", "auth", "sign", "secret", "cookie", "session", "sid", "ticket", "uid", "user"]
-        parts.queryItems = parts.queryItems?.map { item in
-            let name = item.name.lowercased()
-            return secret.contains(where: name.contains) && item.value?.isEmpty == false ? URLQueryItem(name: item.name, value: "***") : item
+        let components = URLComponents(string: address).flatMap { $0.scheme != nil ? $0 : nil }
+            ?? (try? WebAddress.resolve(typed: address)).flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+        guard var parts = components, let scheme = parts.scheme?.lowercased() else { return Diagnostics.redact(address) }
+        if scheme == "file" || parts.host?.lowercased() == ImportedFiles.host {
+            return "file: " + (parts.path.split(separator: "/").last.map(String.init) ?? "")
         }
-        return parts.string ?? address
+        guard let host = parts.host, !host.isEmpty else { return Diagnostics.redact(address) }
+        if let channel = parts.url.flatMap(TelegramSource.channel) { return "\(scheme)://\(host)/\(channel)" }
+        parts.scheme = scheme
+        parts.user = nil
+        parts.password = nil
+        parts.path = ""
+        parts.query = nil
+        parts.fragment = nil
+        return parts.string ?? "\(scheme)://\(host)"
     }
 
     private static func clock(_ seconds: Double) -> String {
@@ -153,6 +176,8 @@ public enum Feedback {
     /// (0...1), then posts the message with them.
     public static func send(_ message: String, kind: Kind, attachments: [Attachment] = [], defaults: UserDefaults = .standard,
                             progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> Issue {
+        // An identical message sent again within minutes opens nothing new: it is the issue it already opened (#2322).
+        if let existing = duplicate(of: message, defaults: defaults) { return Issue(number: existing.number, url: existing.url, tier: existing.tier) }
         #if DEBUG
         // Debug builds and simulators only send with `-qaFeedback <url>` (e.g. a local `wrangler dev`).
         guard let address = defaults.string(forKey: "qaFeedback").flatMap(URL.init(string:)) else { throw Failure.failed }
@@ -209,8 +234,13 @@ public enum Feedback {
         public let title: String
         public let kind: Kind
         public let date: Date
+        /// A stable hash of the message as sent, so an identical message sent again is recognised (#2322).
+        /// Nil in entries saved before hashes were kept.
+        public var hash: String?
         /// How many replies the viewer has read, so newer ones can be marked.
         public var seen = 0
+        /// "pro" or "core" (`Issue.tier`), as the server said when it was sent; `Status.tier` is newer when there is one.
+        public var tier: String?
         public var id: Int { number }
     }
 
@@ -229,8 +259,22 @@ public enum Feedback {
     }
 
     static func remember(_ issue: Issue, message: String, kind: Kind, date: Date = Date(), defaults: UserDefaults) {
-        let sent = Sent(number: issue.number, url: issue.url, title: title(message), kind: kind, date: date)
+        let sent = Sent(number: issue.number, url: issue.url, title: title(message), kind: kind, date: date, hash: hash(message), tier: issue.tier)
         save([sent] + self.sent(defaults: defaults).filter { $0.number != issue.number }, defaults: defaults)
+    }
+
+    /// A stable hash of the message as sent. Normalised — trimmed, case-folded, runs of whitespace
+    /// collapsed — so a retyped copy counts as the same message.
+    public static func hash(_ message: String) -> String {
+        let normalized = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return SHA256.hash(data: Data(normalized.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The issue an identical message already opened within `seconds`, if any (#2322).
+    public static func duplicate(of message: String, within seconds: TimeInterval = 600, defaults: UserDefaults = .standard) -> Sent? {
+        let hash = hash(message)
+        return sent(defaults: defaults).first { $0.hash == hash && Date().timeIntervalSince($0.date) < seconds }
     }
 
     /// The viewer has read an issue's first `replies` replies.
@@ -258,6 +302,8 @@ public enum Feedback {
         public let number: Int
         public let state: State
         public let replies: [Reply]
+        /// "pro" or "core": has that label (a Pro or Core member's, taken first). Nil for neither, and from a server from before.
+        public let tier: String?
     }
 
     /// The newest issues' statuses by number. Ones that are gone, or no longer feedback, are left out.

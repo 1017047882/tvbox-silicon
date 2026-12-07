@@ -56,7 +56,7 @@ struct CloudDriveView: View {
                     SecureField(L10n.text("115 Cookie (UID, CID, SEID)"), text: Binding(get: { accounts.pan115Cookie ?? "" }, set: { accounts.pan115Cookie = $0.isEmpty ? nil : $0 }))
                     HStack { Spacer(); Button(L10n.text("Save Accounts")) { save() }.settingsButton(prominent: true).disabled(saving) }
                 } label: {
-                    Text(L10n.text("Paste Credentials Manually"))
+                    FormLabel(symbol: "key.fill", tint: .orange, title: L10n.text("Paste Credentials Manually"))
                 }
             }
             }
@@ -76,8 +76,12 @@ struct CloudDriveView: View {
             }
         }
         .sheet(item: $scan) { provider in
+<<<<<<< HEAD
             WithPerceptionTracking {
             CloudQRLoginView(drive: provider.qrDrive) {
+=======
+            CloudCodeSignIn(provider: provider) {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 accounts = (try? CloudDriveAccounts.load()) ?? accounts
                 save()
             }
@@ -135,7 +139,7 @@ struct CloudLoginView: View {
                     .frame(width: 28, height: 28)
                     .background(provider.tint.tvGradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(L10n.text(provider == .quark ? "Sign In to Quark" : "Sign In to UC")).font(.headline)
+                    Text(provider == .yun139 ? L10n.text("Sign In to %@", provider.name) : L10n.text(provider == .quark ? "Sign In to Quark" : "Sign In to UC")).font(.headline)
                     Text(provider.url.host ?? "").font(.caption).foregroundStyle(.secondary)
                 }
                 if loading {
@@ -164,6 +168,7 @@ struct CloudLoginView: View {
         }
         // The drive's page is a desktop site: the sheet opens at 900 × 680 and can be made bigger (#498).
         .frame(minWidth: 640, idealWidth: 900, maxWidth: .infinity, minHeight: 480, idealHeight: 680, maxHeight: .infinity)
+<<<<<<< HEAD
         .background {
             WithPerceptionTracking {
  ResizableSheet(size: CGSize(width: 900, height: 680))
@@ -171,6 +176,9 @@ struct CloudLoginView: View {
         }
 
         }
+=======
+        .background { ResizableSheet(size: CGSize(width: 900, height: 680)) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     /// Saves once the page has a drive cookie. Quark also waits briefly for the sign-in ticket the page
@@ -183,6 +191,16 @@ struct CloudLoginView: View {
         let selected = cookies.filter { cookie in
             let domain = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
             return (domain == provider.domain || domain.hasSuffix("." + provider.domain)) && (cookie.expiresDate == nil || cookie.expiresDate! > now)
+        }
+        if provider == .yun139 {
+            // Its page keeps the sign-in as "authorization", in a cookie or the page's storage.
+            let stored = (try? await webView.evaluateJavaScript("localStorage.getItem('authorization')")) as? String
+            guard case .cookie(let value)? = provider.webSignIn.result(cookies: selected, stored: stored) else {
+                error = L10n.text("Finish signing in before saving the login.")
+                return
+            }
+            do { try await save(value, nil); dismiss() } catch { self.error = error.localizedDescription }
+            return
         }
         guard selected.contains(where: { $0.name == "__pus" && !$0.value.isEmpty }) else {
             error = L10n.text("Finish signing in before saving the login.")
@@ -388,20 +406,29 @@ struct CloudDriveView: View {
         .sheet(item: $login) { provider in
             WithPerceptionTracking {
             if provider == .xunlei { XunleiSignInView(signedIn: reload) }
+<<<<<<< HEAD
             else if provider == .pan115 {
                 // 115 has no sign-in page here, only the code to scan with its app on another phone.
                 NBNavigationStack {
                     WithPerceptionTracking {
                     CloudQRLoginView(drive: provider.qrDrive) { reload() }
+=======
+            else if [.pan115, .tianyi, .pan123, .guangya].contains(provider) {
+                // 115, Tianyi Cloud, 123pan and Guangya have no sign-in page here, only the code to scan with their app on another phone.
+                NavigationStack {
+                    CloudCodeSignIn(provider: provider) { reload() }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                         .navigationTitle(L10n.text("Sign In to %@", provider.name))
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.text("Cancel")) { login = nil } } }
 
                     }
                 }
+            } else if provider.qrDrive == nil {
+                WebSignInView(service: provider.webSignIn, signedIn: reload)
             } else {
                 WebSignInView(service: provider.webSignIn, signedIn: reload) {
-                    CloudQRLoginView(drive: provider.qrDrive) { reload() }
+                    CloudCodeSignIn(provider: provider) { reload() }
                 }
             }
 
@@ -411,9 +438,13 @@ struct CloudDriveView: View {
         .fullScreenCover(item: $login) { provider in
             WithPerceptionTracking {
             if provider == .xunlei { XunleiSignInView(signedIn: reload) }
+<<<<<<< HEAD
             else { CloudQRLoginView(drive: provider.qrDrive) { reload() } }
 
             }
+=======
+            else { CloudCodeSignIn(provider: provider) { reload() } }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
         #endif
 
@@ -442,13 +473,17 @@ struct CloudDriveView: View {
 #endif
 
 enum CloudProvider: String, Identifiable, CaseIterable {
-    case quark, uc, pan115, baidu, aliyun, xunlei
+    case quark, uc, pan115, tianyi, pan123, guangya, yun139, baidu, aliyun, xunlei
     var id: String { rawValue }
     var name: String {
         switch self {
         case .quark: L10n.text("Quark")
         case .uc: "UC"
         case .pan115: L10n.text("115 Cloud")
+        case .tianyi: L10n.text("Tianyi Cloud")
+        case .pan123: L10n.text("123pan")
+        case .guangya: L10n.text("Guangya Cloud")
+        case .yun139: L10n.text("China Mobile Cloud")
         case .baidu: L10n.text("Baidu Netdisk")
         case .aliyun: L10n.text("Aliyun Drive")
         case .xunlei: L10n.text("Xunlei")
@@ -459,6 +494,10 @@ enum CloudProvider: String, Identifiable, CaseIterable {
         case .quark: "icloud.fill"
         case .uc: "externaldrive.fill"
         case .pan115: "archivebox.fill"
+        case .tianyi: "cloud.sun.fill"
+        case .pan123: "123.rectangle.fill"
+        case .guangya: "sun.max.fill"
+        case .yun139: "cloud.circle.fill"
         case .baidu: "cloud.fill"
         case .aliyun: "shippingbox.fill"
         case .xunlei: "bolt.fill"
@@ -469,27 +508,41 @@ enum CloudProvider: String, Identifiable, CaseIterable {
         case .quark: .blue
         case .uc: .orange
         case .pan115: .mint
+        case .tianyi: .red
+        case .pan123: .green
+        case .guangya: .yellow
+        case .yun139: .teal
         case .baidu: .indigo
         case .aliyun: .purple
         case .xunlei: .cyan
         }
     }
-    /// Baidu, Aliyun and Xunlei only serve plugins, so an App Store build lists them once a subscription is added;
-    /// Quark, UC and 115 are browsed in Cloud Files too.
-    @MainActor static func shown(_ store: Store) -> [CloudProvider] { store.extrasUnlocked ? allCases : [.quark, .uc, .pan115] }
+    /// Aliyun and Xunlei only serve plugins, so an App Store build lists them once a subscription is added;
+    /// Quark, UC, 115, Baidu Netdisk, Tianyi Cloud, 123pan and Guangya are browsed in Cloud Files too.
+    /// China Mobile Cloud signs in only on its own page, which Apple TV has no browser for.
+    @MainActor static func shown(_ store: Store) -> [CloudProvider] {
+        let shown: [CloudProvider] = store.extrasUnlocked ? allCases : [.quark, .uc, .pan115, .baidu, .tianyi, .pan123, .guangya, .yun139]
+        #if os(tvOS)
+        return shown.filter { $0 != .yun139 }
+        #else
+        return shown
+        #endif
+    }
 
-    /// Quark and UC sign in on their web page on a Mac; Xunlei with a texted code; every other sign-in is a code to scan.
-    var signsInOnWeb: Bool { self == .quark || self == .uc }
-    var domain: String { self == .quark ? "quark.cn" : "uc.cn" }
-    var qrDrive: CloudDriveQRLogin.Drive { CloudDriveQRLogin.Drive(rawValue: rawValue)! }
+    /// Quark, UC and China Mobile Cloud sign in on their web page on a Mac; Xunlei with a texted code; every other sign-in
+    /// is a code to scan.
+    var signsInOnWeb: Bool { self == .quark || self == .uc || self == .yun139 }
+    var domain: String { self == .quark ? "quark.cn" : self == .yun139 ? "139.com" : "uc.cn" }
+    /// The code to scan; China Mobile Cloud has none here, only its page.
+    var qrDrive: CloudDriveQRLogin.Drive? { CloudDriveQRLogin.Drive(rawValue: rawValue) }
     var webSignIn: WebSignIn { WebSignIn(rawValue: rawValue)! }
-    var url: URL { URL(string: self == .quark ? "https://pan.quark.cn/" : "https://drive.uc.cn/")! }
+    var url: URL { webSignIn.page }
     /// Where FTY plugins keep their own copy of the sign-in.
     var pluginFiles: [String] {
         switch self {
         case .baidu: ["mybd_cookie"]
         case .aliyun: ["ali_user", "ali_oauth", "ali_info"]
-        case .quark, .uc, .pan115, .xunlei: []
+        case .quark, .uc, .pan115, .tianyi, .pan123, .guangya, .yun139, .xunlei: []
         }
     }
     func isSignedIn(_ accounts: CloudDriveAccounts) -> Bool {
@@ -499,6 +552,10 @@ enum CloudProvider: String, Identifiable, CaseIterable {
         case .uc: value = accounts.ucCookie
         case .baidu: value = accounts.baiduCookie ?? ""
         case .pan115: value = accounts.pan115Cookie ?? ""
+        case .tianyi: value = accounts.tianyiToken ?? ""
+        case .pan123: value = accounts.pan123Token ?? ""
+        case .yun139: value = accounts.yun139Authorization ?? ""
+        case .guangya: value = accounts.guangya?.refreshToken ?? ""
         case .aliyun: value = accounts.token
         case .xunlei: value = accounts.xunlei?.refreshToken ?? ""
         }
@@ -512,8 +569,12 @@ enum CloudProvider: String, Identifiable, CaseIterable {
         case .uc: accounts.ucCookie = cookie
         case .baidu: accounts.baiduCookie = cookie.isEmpty ? nil : cookie
         case .pan115: accounts.pan115Cookie = cookie.isEmpty ? nil : cookie
+        case .tianyi: accounts.tianyiToken = cookie.isEmpty ? nil : cookie
+        case .pan123: accounts.pan123Token = cookie.isEmpty ? nil : cookie
+        case .yun139: accounts.yun139Authorization = cookie.isEmpty ? nil : cookie
         case .aliyun: accounts.token = cookie
-        // Xunlei's sign-in is made only by XunleiSignInView; this only clears it.
+        // Guangya's is made only by its code, and Xunlei's only by XunleiSignInView; this only clears them.
+        case .guangya: if cookie.isEmpty { accounts.guangya = nil }
         case .xunlei: if cookie.isEmpty { accounts.xunlei = nil }
         }
     }
@@ -549,3 +610,78 @@ extension CloudProvider {
     }
 }
 #endif
+
+extension View {
+    /// Signs in to the drive in `provider` the way its own row in Cloud Drive Accounts does: its page or a code on
+    /// iPhone and iPad, a code to scan on Apple TV, the page or a code on the Mac, and a texted code for Xunlei.
+    /// `done` runs once a sign-in is saved.
+    func cloudSignIn(_ provider: Binding<CloudProvider?>, done: @escaping () -> Void) -> some View {
+        modifier(CloudSignInPresenter(provider: provider, done: done))
+    }
+}
+
+private struct CloudSignInPresenter: ViewModifier {
+    @Binding var provider: CloudProvider?
+    let done: () -> Void
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.sheet(item: $provider) { provider in
+            if provider == .xunlei { XunleiSignInView(signedIn: done) }
+            else if [.pan115, .tianyi, .pan123, .guangya].contains(provider) {
+                // These have no sign-in page here, only the code to scan with their app on another phone.
+                NavigationStack {
+                    CloudCodeSignIn(provider: provider) { done() }
+                        .navigationTitle(L10n.text("Sign In to %@", provider.name))
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.text("Cancel")) { self.provider = nil } } }
+                }
+            } else if provider.qrDrive == nil {
+                WebSignInView(service: provider.webSignIn, signedIn: done)
+            } else {
+                WebSignInView(service: provider.webSignIn, signedIn: done) {
+                    CloudCodeSignIn(provider: provider) { done() }
+                }
+            }
+        }
+        #elseif os(tvOS)
+        content.fullScreenCover(item: $provider) { provider in
+            if provider == .xunlei { XunleiSignInView(signedIn: done) }
+            else { CloudCodeSignIn(provider: provider) { done() } }
+        }
+        #else
+        content.sheet(item: $provider) { provider in
+            if provider == .xunlei { XunleiSignInView(signedIn: done) }
+            else if provider.signsInOnWeb {
+                CloudLoginView(provider: provider) { cookie, ticket in
+                    try await provider.saveLogin(cookie, ticket: ticket)
+                    done()
+                }
+            } else {
+                CloudCodeSignIn(provider: provider) {
+                    Task {
+                        await LocalJarHost.shared.reloadCloudAccounts()
+                        await EmbeddedJarHost.shared.reloadCloudAccounts()
+                    }
+                    done()
+                }
+            }
+        }
+        #endif
+    }
+}
+
+/// The code to scan with the drive's app for `provider`'s sign-in. China Mobile Cloud has none: it signs in on its own page,
+/// on iPhone, iPad and Mac.
+struct CloudCodeSignIn: View {
+    let provider: CloudProvider
+    let signedIn: () -> Void
+    init(provider: CloudProvider, signedIn: @escaping () -> Void) { self.provider = provider; self.signedIn = signedIn }
+    var body: some View {
+        if let drive = provider.qrDrive {
+            CloudQRLoginView(drive: drive, signedIn: signedIn)
+        } else {
+            ContentUnavailableView(provider.name, systemImage: provider.symbol,
+                                   description: Text(L10n.text("Signing in to %@ isn't available on this device yet.", provider.name)))
+        }
+    }
+}

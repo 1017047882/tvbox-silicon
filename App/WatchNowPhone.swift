@@ -7,16 +7,25 @@ import TVCore
 /// own cover, which tints the page, and every section below is a row of covers under a heading that opens all of it.
 struct WatchNowPhonePage: View {
     @Environment(Store.self) private var store
+    private var openSection = SectionOpener()
     let config: Subscription
     let sections: Set<HomeSection>
     @State private var hero = WatchNowHeroState()
     /// Scrolled past the hero: the bar is over the app's own background again.
     @State private var pastHero = false
+    /// The bar's Clear history asking, as on the history page itself (#3520).
+    @State private var confirmsDelete = false
 
     /// The newest titles not finished yet, for the hero.
     private var upNext: [PlaybackHistoryEntry] {
         guard sections.contains(.upNext) else { return [] }
-        return Array(store.playbackHistory.entries.filter { !$0.completed }.prefix(5))
+        return Array(store.visibleHistory.filter { !$0.completed }.prefix(5))
+    }
+
+    /// iOS 26's tab bar is a floating glass capsule with its own material; before that the bar fell back to the
+    /// transparent scroll-edge appearance over the page's posters (#2254).
+    private var tabBarBackground: Visibility {
+        if #available(iOS 26, *) { .automatic } else { .visible }
     }
 
     var body: some View {
@@ -27,19 +36,31 @@ struct WatchNowPhonePage: View {
             let heroHeight = DiscoverLayout.heroHeight(proxy.size.width)
             ZStack(alignment: .top) {
                 WatchNowPhoneBackdrop(state: hero, width: proxy.size.width, height: heroHeight)
+                ScrollViewReader { scroller in
                 ScrollView {
+<<<<<<< HEAD
                     LazyVStack(alignment: .leading, spacing: 30) {
                         WithPerceptionTracking {
+=======
+                    // As Discover: the hero stays out of the lazy stack, or its pager was built again each time it
+                    // scrolled back into view.
+                    VStack(alignment: .leading, spacing: 30) {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                         if !entries.isEmpty {
                             WatchNowPhoneHero(entries: entries, state: hero, width: proxy.size.width, height: heroHeight)
-                                .modifier(WatchNowPhoneTheme(state: hero))
                         }
+<<<<<<< HEAD
                         rows
 
+=======
+                        LazyVStack(alignment: .leading, spacing: 30) {
+                            rows { id in withAnimation(.smooth) { scroller.scrollTo(id, anchor: .top) } }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                         }
                     }
                     .padding(.top, entries.isEmpty ? 8 : 0)
                     .padding(.bottom, 28)
+<<<<<<< HEAD
                     .background {
                         WithPerceptionTracking {
                         GeometryReader { geometry in
@@ -51,45 +72,140 @@ struct WatchNowPhonePage: View {
 
                         }
                     }
+=======
+                    // As Discover: the whole page is on the cover colour, so its rows take the light or dark ink too.
+                    .modifier(WatchNowPhoneTheme(state: hero, on: !entries.isEmpty))
+                    // As Discover (#3412): the geometry reader only on iOS 17 and macOS 14. On later systems it changed on
+                    // every frame of a scroll and evaluated the whole page again each time.
+                    .modifier(DiscoverScrollReader(space: "watchNowScroll"))
+                }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 }
                 .coordinateSpace(name: "watchNowScroll")
-                .modifier(DiscoverScrollObserver(offset: Binding(get: { hero.scrollY }, set: { value in
-                    hero.scrollY = value
+                .modifier(DiscoverScrollObserver { value in
+                    // Past the hero's foot the backdrop has faded out: the offset stops there, as on Discover, so
+                    // scrolling the rows no longer draws the backdrop again on every frame.
+                    let y = min(value, heroHeight)
+                    if hero.scrollY != y { hero.scrollY = y }
                     // Only crossing the hero's foot changes the bar, so scrolling doesn't evaluate the page again.
                     let past = value > heroHeight - 140
                     if pastHero != past { pastHero = past }
+<<<<<<< HEAD
                 })))
                 .tvScrollIndicators(.hidden)
+=======
+                })
+                .scrollIndicators(.hidden)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             }
+            #if os(macOS)
+            // As Discover: the hero from the window's top edge, not from below the toolbar.
+            .ignoresSafeArea(edges: entries.isEmpty ? [] : .top)
+            #endif
             .task(id: entries.map(\.id)) { await hero.load(entries) }
 
             }
         }
+        #if os(macOS)
+        // As Discover: no title, and no toolbar band without a hero either.
+        .navigationTitle("")
+        #else
         // Over the hero the page has no title, as Discover; without one it keeps its name.
         .navigationTitle(entries.isEmpty ? L10n.text("Watch Now") : "")
+        #endif
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+<<<<<<< HEAD
         .tvToolbar(.visible, for: .navigationBar)
         .tvToolbarBackground(entries.isEmpty ? .automatic : .hidden, for: .navigationBar)
         .tvToolbarColorScheme(entries.isEmpty || pastHero || hero.paint == nil ? nil : hero.paint?.isDark == false ? .light : .dark, for: .navigationBar)
+=======
+        .toolbar(.visible, for: .navigationBar)
+        .toolbarBackground(entries.isEmpty ? .automatic : .hidden, for: .navigationBar)
+        .toolbarBackground(tabBarBackground, for: .tabBar)
+        .toolbarColorScheme(entries.isEmpty ? nil : hero.paint?.isDark == false ? .light : .dark, for: .navigationBar)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         #endif
+        // The history page's Clear history, where the titles actually are: the same menu, the same ask (#3520).
+        .toolbar {
+            if !store.visibleHistory.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button(L10n.text("Clear history"), systemImage: "trash", role: .destructive) { confirmsDelete = true }
+                    } label: {
+                        Label(L10n.text("More"), systemImage: "ellipsis")
+                    }
+                    .historyDeleteConfirmation(isPresented: $confirmsDelete, perform: clearHistory)
+                    .accessibilityIdentifier("home.clearHistory")
+                }
+            }
+        }
         .ignoresSafeArea(edges: entries.isEmpty ? [] : .top)
+<<<<<<< HEAD
 
+        }
+=======
+        #if os(macOS)
+        .heroUnderToolbar(!entries.isEmpty && !pastHero, scheme: hero.paint.map { $0.isDark ? .dark : .light })
+        #endif
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
+    }
+
+    /// The same removal as the history page's Clear history: every title the viewer can see, with its cached content.
+    private func clearHistory() {
+        store.playbackHistory.remove(Set(store.visibleHistory.map(\.id)))
+    }
+
+    @ViewBuilder private func rows(jump: @escaping (String) -> Void) -> some View {
+        // In the viewer's order, with the sources they added (#3808).
+        ForEach(store.watchNowRows(config, shown: sections)) { row in
+            switch row {
+            case .section(let section): sectionRow(section, jump: jump)
+            case .source(let site): WatchNowPhoneSourceRail(site: site, config: config)
+            }
+        }
+        WatchNowEditButton()
+    }
+
+    /// A row's long press: the other lists of the page, in their order (#2967).
+    @ViewBuilder private func jumpMenu(in section: HomeSection, jump: @escaping (String) -> Void) -> some View {
+        let others = store.watchNowRows(config, shown: sections).compactMap { row -> HomeSection? in
+            if case .section(let s) = row, s != section, s != .upNext { return s }
+            return nil
+        }
+        if !others.isEmpty {
+            Divider()
+            Text(L10n.text("Jump to"))
+            ForEach(others) { target in
+                Button(target.title) { jump(target.id) }
+            }
         }
     }
 
-    @ViewBuilder private var rows: some View {
-        if sections.contains(.continueWatching), !store.playbackHistory.entries.isEmpty {
-            WatchNowPhoneShelf(title: L10n.text("Continue Watching"), action: { store.section = .history }) {
-                ForEach(store.playbackHistory.entries.prefix(12)) { HistoryCard(entry: $0) }
+    @ViewBuilder private func sectionRow(_ section: HomeSection, jump: @escaping (String) -> Void) -> some View {
+        switch section {
+        case .upNext: EmptyView()
+        case .continueWatching:
+            // No hero exclusion here (#3439, #3417, #3401, #3332, #3300): the compromise from #3186
+            // excluded only the hero's first entry, so hero pages 2-5 repeated in the shelf while page 1
+            // was hidden — users kept reporting the shelf as missing one entry / unordered. This reverses
+            // part of the #2618 dedup intent (merged #2926); the dedup hides exactly one entry and users
+            // keep reporting it as a bug, so let jo32 decide whether the trade-off is worth it.
+            let history = store.continueWatching
+            if !history.isEmpty {
+                WatchNowPhoneShelf(title: L10n.text("Continue Watching"), action: { openSection(.history) }) {
+                    ForEach(history.prefix(12)) {
+                        HistoryCard(entry: $0, posterAspectRatio: HistoryMetrics.landscapeShape, cardWidth: HistoryMetrics.landscapeCard)
+                    }
+                }
+                .accessibilityIdentifier("home.continueWatching")
+                .contextMenu { jumpMenu(in: section, jump: jump) }
             }
-            .accessibilityIdentifier("home.continueWatching")
-        }
-        if sections.contains(.pinnedSources) {
+        case .pinnedSources:
             let pinned = store.orderedSites(config).filter { store.pinnedSources.contains($0, origin: config.origin) }
             if !pinned.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
-                    WatchNowPhoneHeading(title: L10n.text("Pinned Sources"), action: { store.section = .sites })
+                    WatchNowPhoneHeading(title: L10n.text("Pinned Sources"), action: { openSection(.sites) })
                     LazyVGrid(columns: Layout.cardColumns, spacing: Layout.cardSpacing) {
                         WithPerceptionTracking {
                         ForEach(pinned) { site in
@@ -110,95 +226,84 @@ struct WatchNowPhonePage: View {
                     .padding(.horizontal, DiscoverLayout.gutter)
                 }
                 .accessibilityIdentifier("home.pinnedSources")
+                .contextMenu { jumpMenu(in: section, jump: jump) }
             }
-        }
-        if sections.contains(.recommendations) { RecommendationsView(config: config, rails: true) }
-        if sections.contains(.favorites), !store.favorites.items.isEmpty {
-            WatchNowPhoneShelf(title: L10n.text("Favorites"), action: { store.section = .favorites }) {
-                ForEach(Array(store.favorites.items.prefix(20))) { WatchNowPhoneFavorite(item: $0) }
+        case .recommendations: RecommendationsView(config: config, rails: true)
+            .contextMenu { jumpMenu(in: section, jump: jump) }
+        case .favorites:
+            if !store.visibleFavorites.isEmpty {
+                WatchNowPhoneShelf(title: L10n.text("Favorites"), action: { openSection(.favorites) }) {
+                    ForEach(Array(store.visibleFavorites.prefix(20))) { WatchNowPhoneFavorite(item: $0) }
+                }
+                .contextMenu { jumpMenu(in: section, jump: jump) }
             }
-        }
-        if sections.contains(.liveTV), !config.lives.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                WatchNowPhoneHeading(title: L10n.text("Live TV"), action: { store.section = .live })
-                // Every platform, then one row of playlists.
-                LiveSourceGrid(sources: config.lives.filter(\.isBuiltIn) + config.lives.filter { !$0.isBuiltIn }.prefix(3), titled: false)
-                    .padding(.horizontal, DiscoverLayout.gutter)
+        case .liveTV:
+            if !store.liveSources.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    WatchNowPhoneHeading(title: L10n.text("Live TV"), action: { openSection(.live) })
+                    // Every platform, then one row of playlists. Grouped (#3089): a playlist-only subscription's card
+                    // shows the subscription's own name, as the Live tab does, instead of the playlist's generic one.
+                    LiveSourceGrid(sources: store.liveSources.filter(\.isBuiltIn) + store.liveSources.filter { !$0.isBuiltIn }.prefix(3), titled: false, grouped: true)
+                        .padding(.horizontal, DiscoverLayout.gutter)
+                }
+                .id("live")
+                .contextMenu { jumpMenu(in: section, jump: jump) }
             }
-            .id("live")
         }
     }
 }
 
-/// Dark text over a light cover and light text over a dark one, for the hero only: the rows below are on the app's own
-/// background.
+/// Dark text over a light cover and light text over a dark one, across the page, which is all on the cover's colour.
+/// Off without a hero: the page is on the app's own background then.
 private struct WatchNowPhoneTheme: ViewModifier {
     let state: WatchNowHeroState
+<<<<<<< HEAD
     func body(content: Content) -> some View {
         WithPerceptionTracking {
         content.foregroundStyle(state.paint?.isDark == false ? Color.black : Color.white)
             .environment(\.colorScheme, state.paint?.isDark == false ? .light : .dark)
 
+=======
+    var on = true
+    @ViewBuilder func body(content: Content) -> some View {
+        if on {
+            content.foregroundStyle(state.paint?.isDark == false ? Color.black : Color.white)
+                .environment(\.colorScheme, state.paint?.isDark == false ? .light : .dark)
+        } else {
+            content
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
     }
 }
 
-/// The shown title's cover behind the hero, in the cover's own colour, fading into the app's background below it as on
-/// Discover on Apple TV: the rows under it are not tinted. It moves up with the page and stretches when pulled down.
+/// Discover's backdrop (`DiscoverBackdrop`): the shown title's cover behind the hero, and its colour across the whole page,
+/// the rows under it too, changing with the title. It moves up with the page and stretches when pulled down.
 private struct WatchNowPhoneBackdrop: View {
     let state: WatchNowHeroState
     let width: CGFloat
     let height: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// How far below the hero's foot the colour fades out.
-    private static let fade: CGFloat = 90
 
     var body: some View {
         WithPerceptionTracking {
         ZStack(alignment: .top) {
-            Backdrop()
-            ZStack(alignment: .top) {
-                if let paint = state.paint {
-                    layer(paint).id(state.selected).transition(.opacity)
-                }
+            if state.selected == nil {
+                Backdrop()
+            } else {
+                // Extends under the bars itself (`discoverFullBleed`), as on Discover.
+                DiscoverBackdrop(paint: state.paint, width: width, heroHeight: height, scrollY: state.scrollY,
+                                 trailer: nil, playsTrailer: false, heroCover: true, coverFailed: state.coverFailed,
+                                 // The portrait hero (a phone held upright) shows the whole cover; the wide one (sideways, the Mac) as before.
+                                 fitsWidth: height > width)
+                    .id(state.selected).transition(.opacity)
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: state.selected)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: state.paint == nil)
         }
-        // Under the bar only, as Discover's: on the Mac the split view's sidebar is a leading safe area, and spreading
-        // under it shifted the cover left by the sidebar's width, leaving the right side bare.
-        .discoverFullBleed()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: state.selected)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: state.paint == nil)
         .accessibilityHidden(true)
         .allowsHitTesting(false)
 
         }
-    }
-
-    private func layer(_ paint: DiscoverPaint) -> some View {
-        let total = height + Self.fade
-        let pull = max(0, -state.scrollY)
-        return ZStack(alignment: .top) {
-            paint.color
-            Image(decorative: paint.image, scale: 1).resizable().scaledToFill()
-                .frame(width: width, height: height)
-                .scaleEffect(1 + pull / max(height, 1), anchor: .top)
-                .frame(width: width, height: height, alignment: .top).clipped()
-                .mask {
-                    LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.72),
-                                           .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
-                }
-        }
-        .frame(width: width, height: total + pull, alignment: .top)
-        .mask {
-            // An eased fade, so the colour leaves gradually rather than at a line.
-            let start = (height * 0.7 + pull) / (total + pull)
-            LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: start),
-                                   .init(color: .black.opacity(0.75), location: start + (1 - start) * 0.3),
-                                   .init(color: .black.opacity(0.35), location: start + (1 - start) * 0.62),
-                                   .init(color: .black.opacity(0.1), location: start + (1 - start) * 0.85),
-                                   .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
-        }
-        .offset(y: -max(0, state.scrollY))
     }
 }
 
@@ -323,7 +428,11 @@ private struct WatchNowPhoneHero: View {
                 Label(L10n.text("Resume"), systemImage: store.resumingHistoryID == entry.id ? "hourglass" : "play.fill")
                     .font(.headline).lineLimit(1).fixedSize().padding(.horizontal, 8)
             }
+<<<<<<< HEAD
             .controlButton(prominent: true).tint(Brand.accent).tvLargeControl()
+=======
+            .controlButton(prominent: true).tint(Brand.accent).appControlSize(.large)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             .environment(\.colorScheme, dark ? .dark : .light)
             .environment(\.glassControls, true)
             .padding(.top, 18)
@@ -342,7 +451,8 @@ private struct WatchNowPhoneHero: View {
         #if os(macOS)
         store.resume(entry)
         #else
-        if WatchPage.applies(horizontalSizeClass, verticalSizeClass), let openRoute, let client = store.historyClient(entry) {
+        if WatchPage.applies(horizontalSizeClass, verticalSizeClass), let openRoute, let client = store.historyClient(entry),
+           !store.resumesInMusicPlayer(entry, client: client) {
             let video = entry.listVideo
             openRoute(Route { AnyView(VideoDetailView(video: video, client: client, resume: entry)) })
         } else {
@@ -453,15 +563,22 @@ struct WatchNowPhoneCover: View {
     let detail: String
     let poster: URL?
     var headers: [String: String] = [:]
+    /// A source whose covers are wider than tall (`Site.landscapeCovers`): Discover's 16:9 card.
+    var landscape = false
     var body: some View {
         WithPerceptionTracking {
         VStack(alignment: .leading, spacing: 0) {
+<<<<<<< HEAD
             Color.clear.aspectRatio(2.0 / 3, contentMode: .fit)
                 .overlay {
                     WithPerceptionTracking {
  PosterImage(url: poster, headers: headers)
                     }
                 }
+=======
+            Color.clear.aspectRatio(landscape ? 16.0 / 9 : 2.0 / 3, contentMode: .fit)
+                .overlay { PosterImage(url: poster, headers: headers) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 .posterClip(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay {
                     WithPerceptionTracking {
@@ -470,7 +587,7 @@ struct WatchNowPhoneCover: View {
                 }
             WatchNowPhoneCaption(title: title, detail: detail)
         }
-        .frame(width: Self.width)
+        .frame(width: landscape ? DiscoverLayout.landscapeWidth : Self.width)
         .accessibilityElement(children: .combine)
 
         }
@@ -517,8 +634,8 @@ struct WatchNowPhoneSkeletonRow: View {
     }
 }
 
-/// A favorite in the Favorites row: videos and episodes by their cover; channels, songs and drive files on a plate the
-/// same size, with their logo, artwork or symbol. Press and hold removes it.
+/// A favorite in the Favorites row: videos, episodes, and songs fill the cover plate; channels and drive files use a
+/// plate the same size, with their logo or symbol. Press and hold removes it.
 private struct WatchNowPhoneFavorite: View {
     @Environment(Store.self) private var store
     let item: FavoriteItem
@@ -553,12 +670,13 @@ private struct WatchNowPhoneFavorite: View {
                 }
             }
         case .live(let channel):
-            plate(title: channel.name, detail: channel.displayGroup, action: { store.playing = channel }) {
+            plate(title: channel.name, detail: channel.displayGroup, action: { store.watchFavorite(channel) }) {
                 ChannelLogo(channel: channel, size: 64)
             }
-        case .music(let track):
+        case .music(let saved):
+            let track = store.favorites.liked(saved)
             plate(title: track.title, detail: track.artistLine, action: { store.music.play(track) }) {
-                MusicArtwork(url: track.artwork, size: 88)
+                PosterImage(url: track.artwork, symbol: "music.note")
             }
         case .cloud(let file):
             let cloud = CloudFile(id: file.fileID, name: file.fileName, isFolder: false, size: file.size)
@@ -585,11 +703,16 @@ private struct WatchNowPhoneFavorite: View {
             VStack(alignment: .leading, spacing: 0) {
                 RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.primary.opacity(0.08))
                     .aspectRatio(2.0 / 3, contentMode: .fit)
+<<<<<<< HEAD
                     .overlay {
                         WithPerceptionTracking {
  art()
                         }
                     }
+=======
+                    .overlay { art() }
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                 WatchNowPhoneCaption(title: title, detail: detail)
             }
             .frame(width: WatchNowPhoneCover.width)
@@ -627,9 +750,15 @@ struct WatchNowPhoneCategoryRail: View {
                     if let row {
                         WatchNowPhoneRow {
                             ForEach(row.videos.prefix(20)) { video in
+<<<<<<< HEAD
                                 WithPerceptionTracking {
                                 let cover = WatchNowPhoneCover(title: video.name, detail: video.remarks, poster: video.poster, headers: video.posterHeaders)
                                 if isIndex {
+=======
+                                let cover = WatchNowPhoneCover(title: video.name, detail: video.remarks, poster: video.poster, headers: video.posterHeaders,
+                                                              landscape: client.site.landscapeCovers)
+                                if isIndex && video.namesTitle {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
                                     Button { store.searchVideos(video.name) } label: { cover }.tmdbCardButton()
                                 } else {
                                     RouteLink { CatalogDestination(video: video, client: client) } label: { cover }.tmdbCardButton()
@@ -647,6 +776,27 @@ struct WatchNowPhoneCategoryRail: View {
         .task(id: key) { WatchNowRows.shared.load(category: category, client: client) }
 
         }
+    }
+}
+
+/// An action on a title's page as a round glass plate with a word or count under it, as the Apple TV page's plates:
+/// one quiet row instead of buttons of every size. `on` fills the symbol in `tint` (liked, favorited, saved).
+struct WatchPlateLabel: View {
+    let symbol: String
+    let caption: String
+    var on = false
+    var tint: Color = Brand.rose
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: on ? symbol + ".fill" : symbol)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(on ? AnyShapeStyle(tint) : AnyShapeStyle(.primary))
+                .frame(width: 48, height: 48)
+                .glassOrFill(.regular.interactive(), Color.primary.opacity(0.07), in: Circle())
+            Text(caption).font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+        }
+        .frame(minWidth: 62)
+        .contentShape(Rectangle())
     }
 }
 #endif

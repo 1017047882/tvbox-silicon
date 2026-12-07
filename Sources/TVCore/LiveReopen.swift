@@ -10,7 +10,11 @@ import Foundation
 public struct LiveReopen: Sendable {
     /// Playing this long since the room last opened means its address worked: a failure after it is the address
     /// running out, or the connection dropping, rather than a room that can't play.
+<<<<<<< HEAD
     public static let played: TVDelay = .seconds(20)
+=======
+    public static let played: Duration = .seconds(20)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 
     private var contradictionRetried = false
 
@@ -18,7 +22,11 @@ public struct LiveReopen: Sendable {
 
     /// Whether the room opens again after `failure`, having played for `playedFor` since it last opened (nil: it
     /// never became ready).
+<<<<<<< HEAD
     public mutating func shouldReopen(after failure: Error?, playedFor: TVDelay?) -> Bool {
+=======
+    public mutating func shouldReopen(after failure: Error?, playedFor: Duration?) -> Bool {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         if let playedFor, playedFor >= Self.played { return true }
         guard !contradictionRetried, Self.contradicted(failure) else { return false }
         contradictionRetried = true

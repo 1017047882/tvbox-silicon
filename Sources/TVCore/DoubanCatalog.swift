@@ -19,9 +19,16 @@ public enum DoubanCatalog {
         public let mediaType: TMDBMatch.MediaType
         /// "2026 / 中国大陆 / 剧情 / <director> / <cast>"
         public let subtitle: String
-        public init(id: String, title: String, year: Int?, rating: Double?, cover: URL?, mediaType: TMDBMatch.MediaType, subtitle: String = "") {
+        public let votes: Int?
+        public init(id: String, title: String, year: Int?, rating: Double?, cover: URL?, mediaType: TMDBMatch.MediaType,
+                    subtitle: String = "", votes: Int? = nil) {
             self.id = id; self.title = title; self.year = year; self.rating = rating; self.cover = cover
-            self.mediaType = mediaType; self.subtitle = subtitle
+            self.mediaType = mediaType; self.subtitle = subtitle; self.votes = votes
+        }
+
+        public var season: Int? { mediaType == .tv ? SeasonTitles.parse(title).season : nil }
+        public var score: DoubanRating.Score? {
+            rating.map { DoubanRating.Score(value: $0, count: votes ?? 0, season: season) }
         }
     }
 
@@ -31,7 +38,7 @@ public enum DoubanCatalog {
         parts.queryItems = [URLQueryItem(name: "start", value: String(start)), URLQueryItem(name: "count", value: String(count))]
         var request = URLRequest(url: parts.url!, timeoutInterval: 20)
         request.setValue(referer, forHTTPHeaderField: "Referer")
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await MetadataProxy.data(for: request, session: session)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw TVError.http(status) }
         return try parse(data)
@@ -49,11 +56,12 @@ public enum DoubanCatalog {
             // Series and variety lists give `pic`, the film list `cover`.
             let pic = row["pic"] as? [String: Any], cover = row["cover"] as? [String: Any]
             let address = (pic?["large"] as? String) ?? (pic?["normal"] as? String) ?? (cover?["url"] as? String)
-            let score = ((row["rating"] as? [String: Any])?["value"] as? NSNumber)?.doubleValue
+            let rating = row["rating"] as? [String: Any]
+            let score = (rating?["value"] as? NSNumber)?.doubleValue
             let year = (row["year"] as? String).flatMap { Int($0) } ?? (row["year"] as? NSNumber)?.intValue
             return Item(id: id, title: title, year: year, rating: score.flatMap { $0 > 0 ? $0 : nil },
                         cover: address.flatMap { URL(string: $0) }, mediaType: kind == "movie" ? .movie : .tv,
-                        subtitle: row["card_subtitle"] as? String ?? "")
+                        subtitle: row["card_subtitle"] as? String ?? "", votes: (rating?["count"] as? NSNumber)?.intValue)
         }
     }
 

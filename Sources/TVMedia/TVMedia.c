@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -53,7 +54,8 @@ void tvm_set_log(TVMLogFunction log) {
 static int fail(char *error, int size, int code, const char *what) {
     if (error && size > 0) {
         char reason[AV_ERROR_MAX_STRING_SIZE] = {0};
-        av_strerror(code, reason, sizeof reason);
+        if (code == TVM_ERROR_DOLBY_VISION) snprintf(reason, sizeof reason, "Dolby Vision 5 picture not reshaped");
+        else av_strerror(code, reason, sizeof reason);
         snprintf(error, size, "%s: %s", what, reason);
     }
     return code;
@@ -106,11 +108,51 @@ static int input_interrupt(void *opaque) {
     return input->interrupted ? input->interrupted(input->context) : 0;
 }
 
+/// Dolby's level for a picture of this size and rate: the lowest whose pixel rate and width it fits (FFmpeg's table).
+static int dolby_vision_level(int width, int height, AVRational rate) {
+    static const struct { int64_t pixels; int width; } levels[] = {
+        {0, 0}, {1280 * 720 * 24, 1280}, {1280 * 720 * 30, 1280}, {1920 * 1080 * 24, 1920}, {1920 * 1080 * 30, 2560},
+        {1920 * 1080 * 60, 3840}, {3840 * 2160 * 24, 3840}, {3840 * 2160 * 30, 3840}, {3840 * 2160 * 48, 3840},
+        {3840 * 2160 * 60, 3840}, {3840 * 2160 * 120, 3840}, {3840 * 2160 * 120, 7680}, {7680LL * 4320 * 60, 7680},
+        {7680LL * 4320 * 120, 7680}};
+    double fps = rate.num > 0 && rate.den > 0 ? av_q2d(rate) : 24;
+    int64_t pixels = (int64_t)(width * (double)height * fps);
+    for (int level = 1; level < 13; level++)
+        if (pixels <= levels[level].pixels && width <= levels[level].width) return level;
+    return 13;
+}
+
+/// A Dolby Vision 5 picture whose container left out its configuration (an MKV written from a transport stream, or by
+/// tools that don't know Dolby Vision) still carries Dolby's metadata in every frame. Without the configuration it is
+/// copied as plain HEVC, and AVPlayer shows Dolby's own colour coding as if it were YCbCr: green and purple. Profile 5
+/// is known by that coding when the picture names it (IPT-C2), else by the first frame's metadata, as FFmpeg's decoder
+/// tells it (profile 0 metadata on a full-range picture); the configuration is then added as the container would have.
+static void restore_dolby_vision(AVStream *st, const AVFrame *frame) {
+    AVCodecParameters *par = st->codecpar;
+    if (par->codec_id != AV_CODEC_ID_HEVC || av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF))
+        return;
+    if (par->color_space != AVCOL_SPC_IPT_C2) {
+        const AVFrameSideData *data = frame ? av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA) : NULL;
+        if (!data) return;
+        const AVDOVIRpuDataHeader *header = av_dovi_get_header((const AVDOVIMetadata *)data->data);
+        if (header->vdr_rpu_profile != 0 || !header->bl_video_full_range_flag) return;
+    }
+    size_t size;
+    AVDOVIDecoderConfigurationRecord *record = av_dovi_alloc(&size);
+    if (!record) return;
+    record->dv_version_major = 1;
+    record->dv_profile = 5;
+    record->dv_level = dolby_vision_level(par->width, par->height, st->avg_frame_rate.num ? st->avg_frame_rate : st->r_frame_rate);
+    record->rpu_present_flag = 1; record->bl_present_flag = 1;
+    if (!av_packet_side_data_add(&par->coded_side_data, &par->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF, record, size, 0)) av_free(record);
+}
+
 /// A picture whose container doesn't say how its colours are coded (an x265 encode in MKV, often) says it in
 /// its frames: whether it is HDR10 or HLG must be known before the plan is made.
 static void probe_colors(AVFormatContext *format) {
     for (unsigned index = 0; index < format->nb_streams; index++) {
         AVCodecParameters *par = format->streams[index]->codecpar;
+        if (par->codec_type == AVMEDIA_TYPE_VIDEO) restore_dolby_vision(format->streams[index], NULL);
         if (par->codec_type != AVMEDIA_TYPE_VIDEO || par->color_trc != AVCOL_TRC_UNSPECIFIED) continue;
         if (par->codec_id != AV_CODEC_ID_HEVC && par->codec_id != AV_CODEC_ID_H264 && par->codec_id != AV_CODEC_ID_AV1) return;
         const AVCodec *codec = avcodec_find_decoder(par->codec_id);
@@ -125,6 +167,7 @@ static void probe_colors(AVFormatContext *format) {
                 if (avcodec_receive_frame(decoder, frame) < 0) continue;
                 par->color_trc = frame->color_trc; par->color_primaries = frame->color_primaries;
                 par->color_space = frame->colorspace;
+                restore_dolby_vision(format->streams[index], frame);
                 break;
             }
         }
@@ -188,6 +231,38 @@ static int probe_intra_refresh(AVFormatContext *format) {
 
 /// `prepare`: probe the colours and go back to the first keyframe, as playing needs. Without it the reader stays
 /// at the start of the file, with what finding the streams read still to come.
+/// ByteVC2 (#957), which Hongguo sends some episodes in, is VVC under an MP4 sample entry FFmpeg doesn't know (`bvc2`,
+/// with a `bv2C` box of ByteDance's own instead of vvcC). Its samples are VVC NAL units with 4-byte lengths, and every
+/// keyframe carries the parameter sets. Named VVC, with a vvcC that says just that (4-byte lengths, no profile record,
+/// no parameter sets), FFmpeg's own VVC decoder decodes it.
+static void name_bytevc2(AVFormatContext *format) {
+    for (unsigned i = 0; i < format->nb_streams; i++) {
+        AVCodecParameters *par = format->streams[i]->codecpar;
+        if (par->codec_type != AVMEDIA_TYPE_VIDEO || par->codec_id != AV_CODEC_ID_NONE || par->codec_tag != MKTAG('b', 'v', 'c', '2'))
+            continue;
+        uint8_t *record = av_mallocz(2 + AV_INPUT_BUFFER_PADDING_SIZE);
+        if (!record) continue;
+        record[0] = 0xfe; // reserved bits, lengthSizeMinusOne 3, ptl_present_flag 0; then num_of_arrays 0
+        av_freep(&par->extradata);
+        par->extradata = record;
+        par->extradata_size = 2;
+        par->codec_id = AV_CODEC_ID_VVC;
+    }
+}
+
+/// Back to the first packet. MPEG-TS and MPEG-PS have no index: FFmpeg finds a time by the decode times of whatever
+/// packets it meets, keyframes or not, so a seek to the start time (the sound's first, later than the picture's first
+/// decode times when it reorders) landed on the second picture of an HLS segment, after its keyframe. Every packet
+/// until the next keyframe was dropped, and the picture stood still for most of each segment while the sound played
+/// on (#3198, #4108). Their first byte is where they begin; others go back by time, which also reads Matroska's Cues.
+static void rewind_input(AVFormatContext *format, int64_t first) {
+    const char *name = format->iformat->name;
+    if (!strcmp(name, "mpegts") || !strcmp(name, "mpeg")) {
+        if (av_seek_frame(format, -1, 0, AVSEEK_FLAG_BYTE) >= 0) return;
+    }
+    av_seek_frame(format, -1, first, AVSEEK_FLAG_BACKWARD);
+}
+
 static TVMInput *open_input(void *context, TVMReadFunction read, TVMInterruptFunction interrupted, int64_t size, int prepare,
                             char *error, int errorSize) {
     TVMInput *input = av_mallocz(sizeof(TVMInput));
@@ -213,6 +288,7 @@ static TVMInput *open_input(void *context, TVMReadFunction read, TVMInterruptFun
     int status = avformat_open_input(&format, NULL, NULL, NULL);
     if (status < 0) { tvm_close(input); fail(error, errorSize, status, "open"); return NULL; }
     input->format = format;
+    name_bytevc2(format);
     status = avformat_find_stream_info(format, NULL);
     if (status < 0) { tvm_close(input); fail(error, errorSize, status, "stream info"); return NULL; }
     if (!prepare) return input;
@@ -220,11 +296,11 @@ static TVMInput *open_input(void *context, TVMReadFunction read, TVMInterruptFun
     if (size >= 0) probe_end(input);
     // Matroska reads its Cues (the keyframe index) at the first seek; back to the start does it now.
     int64_t first = format->start_time == AV_NOPTS_VALUE ? 0 : format->start_time;
-    if (size >= 0) av_seek_frame(format, -1, first, AVSEEK_FLAG_BACKWARD);
+    if (size >= 0) rewind_input(format, first);
     int intraRefresh = size >= 0 ? probe_intra_refresh(format) : -2;
     if (intraRefresh != -2) {
         input->intraRefresh = intraRefresh;
-        av_seek_frame(format, -1, first, AVSEEK_FLAG_BACKWARD);
+        rewind_input(format, first);
     }
     return input;
 }
@@ -285,6 +361,7 @@ int tvm_stream(const TVMInput *input, int index, TVMStream *out) {
         out->sampleAspectNum = aspect.num; out->sampleAspectDen = aspect.den;
         out->colorTransfer = par->color_trc; out->colorPrimaries = par->color_primaries;
         out->intraRefresh = input->intraRefresh == index;
+        out->interlaced = par->field_order != AV_FIELD_UNKNOWN && par->field_order != AV_FIELD_PROGRESSIVE;
     }
     out->doviProfile = out->doviLevel = out->doviCompatibility = -1;
     const AVPacketSideData *dovi = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
@@ -306,9 +383,18 @@ int tvm_stream(const TVMInput *input, int index, TVMStream *out) {
     out->isForced = (st->disposition & AV_DISPOSITION_FORCED) != 0;
     const AVCodecDescriptor *descriptor = avcodec_descriptor_get(par->codec_id);
     out->isText = descriptor && (descriptor->props & AV_CODEC_PROP_TEXT_SUB);
+    out->id = st->id;
     out->extradata = par->extradata;
     out->extradataSize = par->extradata_size;
     return 0;
+}
+
+int tvm_stream_tag(const TVMInput *input, int index, const char *key, char *out, int size) {
+    if (index < 0 || index >= (int)input->format->nb_streams || !key) return -1;
+    const AVDictionaryEntry *entry = av_dict_get(input->format->streams[index]->metadata, key, NULL, 0);
+    if (!entry) return -1;
+    if (out && size > 0) snprintf(out, size, "%s", entry->value);
+    return (int)strlen(entry->value);
 }
 
 int tvm_keyframes(const TVMInput *input, int index, int64_t *times, int capacity) {
@@ -343,9 +429,13 @@ typedef struct Track {
     SwrContext *resampler;
     AVChannelLayout resamplerLayout;
     int resamplerFormat, resamplerRate;
+    /// More channels go in than the encoder takes: the resampler mixes in floating point, `soften` makes it 16-bit.
+    int folding;
     AVAudioFifo *fifo;
     struct SwsContext *scaler;
     AVFrame *scaled;
+    /// A deinterlaced copy of a decoded frame (the decoder's own isn't ours to change).
+    AVFrame *woven;
     /// Tone mapping at a smaller size: the picture is shrunk first, in its own colors, which costs far less.
     struct SwsContext *shrinker;
     AVFrame *shrunk;
@@ -356,8 +446,18 @@ typedef struct Track {
     AVFrame *uploaded, *downloaded;
     /// The picture shrunk in its own colors before the tone mapping, which costs by the pixel: 4K mapped at once ran
     /// at ~15 ms a frame on an A15, too slow for 50 fps.
+<<<<<<< HEAD
     CFTypeRef shrink;
     CVPixelBufferPoolRef shrinkPool;
+=======
+    VTPixelTransferSessionRef shrink;
+    CVPixelBufferPoolRef shrinkPool;
+    /// Dolby Vision 5: its stream's configuration says profile 5. Such a picture is reshaped on the GPU into BT.2020 PQ
+    /// at the encoder's size (`tvm_compose`, from `composedPool`), then mapped to SDR like HDR10 (`map_picture`).
+    int profile5;
+    TVMComposer *composer;
+    CVPixelBufferPoolRef composedPool;
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// A tone-mapped picture over 30 fps that converts slower than it plays is made at half its rate (every other
     /// frame) from the next segment on (`TVMInput.halveVideo`): the SDR stand-in only has to keep up.
     int halve, parity;
@@ -367,6 +467,12 @@ typedef struct Track {
     int64_t nextSample;
     /// Audio conversion just restarted: the encoder's priming before the segment's start is dropped.
     int fresh;
+    /// Converted audio: the encoder has given every packet that starts before the segment's end. Until then the
+    /// sound past the end is converted too, so that what the encoder still holds isn't lost to a jump (#4332).
+    int reached;
+    /// Converted audio encoded past the segment's end: the next segment's first packets, if it goes straight on.
+    AVPacket **carried;
+    int carriedCount, carriedCapacity;
     /// Video conversion: the next frame starts the segment, as a keyframe.
     int firstFrame;
     int64_t lastFramePts;
@@ -395,7 +501,11 @@ typedef struct Track {
     int started, ended;
     /// Where a converted video segment's time went (microseconds), for the log.
     int64_t usDecode, usMap, usEncode;
+<<<<<<< HEAD
     int frames, hwDecoded;
+=======
+    int frames, hwDecoded, reshaped;
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 } Track;
 
 struct TVMCursor {
@@ -450,6 +560,69 @@ static int sink_write(void *opaque, const uint8_t *bytes, int size) {
     return total;
 }
 
+// MARK: Dolby Vision 7
+
+/// A copied Dolby Vision 7 stream's description as profile 8.1 (`TVMDolbyVisionP81`): its configuration names 8.1 (an
+/// HDR10 base, no enhancement layer), and an hvcC record loses any arrays of Dolby's own NAL units (62, 63), where the
+/// enhancement layer's parameter sets may be.
+static void describe_p81(AVCodecParameters *par) {
+    const AVPacketSideData *conf = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
+    if (conf && conf->size >= sizeof(AVDOVIDecoderConfigurationRecord)) {
+        AVDOVIDecoderConfigurationRecord *record = (AVDOVIDecoderConfigurationRecord *)conf->data;
+        record->dv_profile = 8;
+        record->dv_bl_signal_compatibility_id = 1;
+        record->rpu_present_flag = record->bl_present_flag = 1;
+        record->el_present_flag = 0;
+    }
+    uint8_t *data = par->extradata;
+    int size = par->extradata_size, at = 23;
+    if (par->codec_id != AV_CODEC_ID_HEVC || size < 23 || data[0] != 1) return;
+    for (int array = 0; array < data[22]; array++) {
+        if (at + 3 > size) return;
+        int count = AV_RB16(data + at + 1);
+        at += 3;
+        for (int i = 0; i < count; i++) {
+            if (at + 2 > size) return;
+            at += 2 + AV_RB16(data + at);
+            if (at > size) return;
+        }
+    }
+    int keep = 23, arrays = 0;
+    at = 23;
+    for (int array = 0, total = data[22]; array < total; array++) {
+        int start = at, type = data[at] & 0x3f, count = AV_RB16(data + at + 1);
+        at += 3;
+        for (int i = 0; i < count; i++) at += 2 + AV_RB16(data + at);
+        if (type == 62 || type == 63) continue;
+        memmove(data + keep, data + start, at - start);
+        keep += at - start;
+        arrays++;
+    }
+    data[22] = arrays;
+    memset(data + keep, 0, size - keep);
+    par->extradata_size = keep;
+}
+
+/// A copied Dolby Vision 7 packet as 8.1 (`tvm_dovi_unit_p81`). One that can't be read is left as it is.
+static int packet_p81(AVPacket *packet, const AVCodecParameters *par) {
+    if (!packet->data || packet->size <= 0) return 0;
+    const int lengthSize = par->extradata_size >= 23 && par->extradata[0] == 1 ? (par->extradata[21] & 3) + 1 : 0;
+    size_t capacity = (size_t)packet->size + 1024;
+    for (int attempt = 0; attempt < 2; attempt++, capacity = (size_t)packet->size * 3 + 1024) {
+        AVBufferRef *buffer = av_buffer_alloc(capacity + AV_INPUT_BUFFER_PADDING_SIZE);
+        if (!buffer) return AVERROR(ENOMEM);
+        long size = tvm_dovi_unit_p81(packet->data, packet->size, lengthSize, buffer->data, capacity);
+        if (size < 0 || size > INT_MAX) { av_buffer_unref(&buffer); if (size == -2) continue; return 0; }
+        memset(buffer->data + size, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+        av_buffer_unref(&packet->buf);
+        packet->buf = buffer;
+        packet->data = buffer->data;
+        packet->size = (int)size;
+        return 0;
+    }
+    return 0;
+}
+
 static void free_mux(AVFormatContext **mux) {
     if (!*mux) return;
     if ((*mux)->pb) { av_freep(&(*mux)->pb->buffer); avio_context_free(&(*mux)->pb); }
@@ -473,6 +646,7 @@ static int open_mux(Track *track, AVCodecContext *encoder, int keepHeader) {
         st->codecpar->codec_tag = track->spec.dolbyVision == TVMDolbyVisionDVH1 ? MKTAG('d', 'v', 'h', '1') : MKTAG('h', 'v', 'c', '1');
     if (encoder || track->spec.dolbyVision == TVMDolbyVisionDrop)
         av_packet_side_data_remove(st->codecpar->coded_side_data, &st->codecpar->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
+    else if (track->spec.dolbyVision == TVMDolbyVisionP81) describe_p81(st->codecpar);
     st->time_base = track->outBase;
     if (track->type == AVMEDIA_TYPE_AUDIO && !st->codecpar->frame_size) {
         switch (st->codecpar->codec_id) {
@@ -546,6 +720,10 @@ static int write_out(Track *track, AVPacket *packet) {
     if (packet->pts < packet->dts) packet->pts = packet->dts;
     track->lastDts = packet->dts;
     packet->stream_index = 0;
+    if (track->type == AVMEDIA_TYPE_VIDEO && track->spec.mode == TVMModeCopy && track->spec.dolbyVision == TVMDolbyVisionP81) {
+        int status = packet_p81(packet, track->in->codecpar);
+        if (status < 0) return status;
+    }
     if (!track->waiting && !(track->waiting = av_packet_alloc())) return AVERROR(ENOMEM);
     if (track->waiting->data) track->waiting->duration = packet->dts - track->waiting->dts;
     int status = emit(track);
@@ -582,7 +760,11 @@ static int hardware_frames(Track *track, int width, int height) {
     return 0;
 }
 
+<<<<<<< HEAD
 static VTPixelTransferSessionRef tone_map_session(void) API_AVAILABLE(ios(16.0), tvos(16.0), macos(10.8)) {
+=======
+static VTPixelTransferSessionRef tone_map_session(void) {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     VTPixelTransferSessionRef session = NULL;
     if (VTPixelTransferSessionCreate(kCFAllocatorDefault, &session) != noErr) return NULL;
     VTSessionSetProperty(session, kVTPixelTransferPropertyKey_DestinationColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2);
@@ -591,6 +773,7 @@ static VTPixelTransferSessionRef tone_map_session(void) API_AVAILABLE(ios(16.0),
     return session;
 }
 
+<<<<<<< HEAD
 /// A pool of pictures at the encoder's size in the source's own pixel format, for shrinking before the mapping.
 static CVPixelBufferPoolRef shrink_pool(CVPixelBufferRef source, size_t width, size_t height) {
     CVPixelBufferPoolRef pool = NULL;
@@ -601,11 +784,25 @@ static CVPixelBufferPoolRef shrink_pool(CVPixelBufferRef source, size_t width, s
     const void *keys[] = {kCVPixelBufferWidthKey, kCVPixelBufferHeightKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferIOSurfacePropertiesKey};
     const void *values[] = {w, h, f, surface};
     CFDictionaryRef attributes = CFDictionaryCreate(NULL, keys, values, 4, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+=======
+/// A pool of IOSurface pictures (which Metal also reads and writes) of this pixel format and size.
+static CVPixelBufferPoolRef picture_pool(OSType format, size_t width, size_t height) {
+    CVPixelBufferPoolRef pool = NULL;
+    CFNumberRef w = CFNumberCreate(NULL, kCFNumberSInt64Type, &(int64_t){(int64_t)width});
+    CFNumberRef h = CFNumberCreate(NULL, kCFNumberSInt64Type, &(int64_t){(int64_t)height});
+    CFNumberRef f = CFNumberCreate(NULL, kCFNumberSInt32Type, &(int32_t){(int32_t)format});
+    CFDictionaryRef surface = CFDictionaryCreate(NULL, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    const void *keys[] = {kCVPixelBufferWidthKey, kCVPixelBufferHeightKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferIOSurfacePropertiesKey,
+                          kCVPixelBufferMetalCompatibilityKey};
+    const void *values[] = {w, h, f, surface, kCFBooleanTrue};
+    CFDictionaryRef attributes = CFDictionaryCreate(NULL, keys, values, 5, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     if (CVPixelBufferPoolCreate(NULL, NULL, attributes, &pool) != kCVReturnSuccess) pool = NULL;
     CFRelease(attributes); CFRelease(surface); CFRelease(w); CFRelease(h); CFRelease(f);
     return pool;
 }
 
+<<<<<<< HEAD
 /// Shrinks `source` in its own colors when `pool` is given (no destination color keys), then maps it to SDR BT.709 at
 /// the smaller size: the mapping costs by the pixel. The sessions are made on first use.
 static int map_picture(VTPixelTransferSessionRef *transfer, VTPixelTransferSessionRef *shrink, CVPixelBufferPoolRef pool,
@@ -621,6 +818,128 @@ static int map_picture(VTPixelTransferSessionRef *transfer, VTPixelTransferSessi
             } else { CVPixelBufferRelease(shrunk); shrunk = NULL; }
         }
     }
+=======
+/// A pool of pictures at the encoder's size in the source's own pixel format, for shrinking before the mapping.
+static CVPixelBufferPoolRef shrink_pool(CVPixelBufferRef source, size_t width, size_t height) {
+    return picture_pool(CVPixelBufferGetPixelFormatType(source), width, height);
+}
+
+// MARK: Dolby Vision 5
+
+/// The frame's Dolby Vision 5 mapping (`TVMReshaping`), from the metadata FFmpeg's decoder read from its RPU, as
+/// libplacebo takes it (pl_map_dovi_metadata and pl_shader_decode_color, LGPL-2.1). Returns 1 for a profile 5 picture
+/// (its stream's configuration says so, or the RPU does: profile 0 metadata on a full-range picture), else 0.
+static int dovi_mapping(const AVFrame *frame, int profile5, TVMReshaping *out) {
+    const AVFrameSideData *data = frame ? av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA) : NULL;
+    if (!data) return 0;
+    const AVDOVIMetadata *metadata = (const AVDOVIMetadata *)data->data;
+    const AVDOVIRpuDataHeader *header = av_dovi_get_header(metadata);
+    if (!profile5 && (header->vdr_rpu_profile != 0 || !header->bl_video_full_range_flag)) return 0;
+    if (!out) return 1;
+    const AVDOVIDataMapping *mapping = av_dovi_get_mapping(metadata);
+    const AVDOVIColorMetadata *color = av_dovi_get_color(metadata);
+    memset(out, 0, sizeof *out);
+    // Pivots are codes of the base layer; coefficients are fixed point.
+    float sample = ldexpf(1, -header->bl_bit_depth), unit = ldexpf(1, -header->coef_log2_denom);
+    for (int c = 0; c < 3; c++) {
+        const AVDOVIReshapingCurve *curve = &mapping->curves[c];
+        int pivots = FFMIN(curve->num_pivots, AV_DOVI_MAX_PIECES + 1);
+        out->pieces[c] = pivots >= 2 ? pivots - 1 : 0;
+        for (int i = 0; i < pivots; i++) out->pivots[c][i] = curve->pivots[i] * sample;
+        for (int i = 0; i < out->pieces[c]; i++) {
+            if (curve->mapping_idc[i] == AV_DOVI_MAPPING_MMR) {
+                out->method[c][i] = 1;
+                out->order[c][i] = FFMIN(FFMAX(curve->mmr_order[i], 1), 3);
+                out->mmrConstant[c][i] = curve->mmr_constant[i] * unit;
+                for (int j = 0; j < out->order[c][i]; j++)
+                    for (int k = 0; k < 7; k++) out->mmr[c][i][j][k] = curve->mmr_coef[i][j][k] * unit;
+            } else {
+                for (int k = 0; k <= FFMIN(curve->poly_order[i], 2); k++) out->poly[c][i][k] = curve->poly_coef[i][k] * unit;
+            }
+        }
+    }
+    for (int i = 0; i < 3; i++) out->offset[i] = av_q2d(color->ycc_to_rgb_offset[i]);
+    for (int i = 0; i < 9; i++) out->toLMS[i] = av_q2d(color->ycc_to_rgb_matrix[i]);
+    // Dolby's LMS is BT.2020-referred Hunt-Pointer-Estevez LMS after the RPU's own matrix; this is its way back to RGB.
+    static const double hpe[9] = {3.064396767855625, -2.165961226711146, 0.1015574148869036,
+                                  -0.65613130540261551, 1.7855694129834121, -0.12943951030147041,
+                                  0.017360633500538487, -0.047244531564539943, 1.0298894699757705};
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            double sum = 0;
+            for (int k = 0; k < 3; k++) sum += hpe[i * 3 + k] * av_q2d(color->rgb_to_lms_matrix[k * 3 + j]);
+            out->toRGB[i * 3 + j] = (float)sum;
+        }
+    }
+    return 1;
+}
+
+/// Tags a composed picture for VideoToolbox's tone mapping, which then maps it as it does HDR10. (It reads no
+/// mastering display: a 4000-nit one made the same picture as none.)
+static void tag_composed(CVPixelBufferRef buffer) {
+    CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, kCVAttachmentMode_ShouldPropagate);
+}
+
+/// The first frame's mapping, for tests: decoded on the CPU from the start of the input.
+int tvm_dovi_first(TVMInput *input, int index, TVMReshaping *out) {
+    if (!input || index < 0 || index >= (int)input->format->nb_streams) return AVERROR(EINVAL);
+    AVStream *st = input->format->streams[index];
+    const AVCodec *codec = avcodec_find_decoder(st->codecpar->codec_id);
+    AVCodecContext *decoder = codec ? avcodec_alloc_context3(codec) : NULL;
+    AVPacket *packet = av_packet_alloc();
+    AVFrame *frame = av_frame_alloc();
+    const AVPacketSideData *conf = av_packet_side_data_get(st->codecpar->coded_side_data, st->codecpar->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
+    int profile5 = conf && ((const AVDOVIDecoderConfigurationRecord *)conf->data)->dv_profile == 5, found = AVERROR(ENOENT);
+    av_seek_frame(input->format, -1, 0, AVSEEK_FLAG_BACKWARD);
+    if (decoder && packet && frame && avcodec_parameters_to_context(decoder, st->codecpar) >= 0 && avcodec_open2(decoder, codec, NULL) >= 0) {
+        for (int count = 0; count < 300 && found < 0 && av_read_frame(input->format, packet) >= 0; count++) {
+            int sent = packet->stream_index == index ? avcodec_send_packet(decoder, packet) : 0;
+            av_packet_unref(packet);
+            if (sent < 0 && sent != AVERROR(EAGAIN)) break;
+            while (found < 0 && avcodec_receive_frame(decoder, frame) >= 0) {
+                if (dovi_mapping(frame, profile5, out)) found = 0;
+                av_frame_unref(frame);
+            }
+        }
+    }
+    av_frame_free(&frame); av_packet_free(&packet); avcodec_free_context(&decoder);
+    return found;
+}
+
+/// Shrinks `source` in its own colors when `pool` is given (no destination color keys), then maps it to SDR BT.709 at
+/// the smaller size: the mapping costs by the pixel. A Dolby Vision 5 picture (`dovi`) is instead reshaped on the GPU
+/// into BT.2020 PQ at the target's size, in a picture of `composed`, and mapped from there. The sessions and the
+/// composer are made on first use.
+static int map_picture(VTPixelTransferSessionRef *transfer, VTPixelTransferSessionRef *shrink, CVPixelBufferPoolRef pool,
+                       TVMComposer **composer, CVPixelBufferPoolRef composed, const TVMReshaping *dovi,
+                       CVPixelBufferRef source, CVPixelBufferRef target) {
+    if (!*transfer && !(*transfer = tone_map_session())) return AVERROR_EXTERNAL;
+    if (dovi) {
+        CVPixelBufferRef picture = NULL;
+        if (!composed || (!*composer && !(*composer = tvm_composer_create()))) return AVERROR(ENOSYS);
+        if (CVPixelBufferPoolCreatePixelBuffer(NULL, composed, &picture) != kCVReturnSuccess) return AVERROR(ENOMEM);
+        OSStatus result = -1;
+        if (tvm_compose(*composer, dovi, source, picture) == 0) {
+            tag_composed(picture);
+            result = VTPixelTransferSessionTransferImage(*transfer, picture, target);
+        }
+        CVPixelBufferRelease(picture);
+        if (result != noErr) av_log(NULL, AV_LOG_WARNING, "dolby vision mapping failed: %d\n", (int)result);
+        return result == noErr ? 0 : AVERROR_EXTERNAL;
+    }
+    CVPixelBufferRef shrunk = NULL;
+    if (pool && (CVPixelBufferGetWidth(source) != CVPixelBufferGetWidth(target) || CVPixelBufferGetHeight(source) != CVPixelBufferGetHeight(target))) {
+        if (!*shrink && VTPixelTransferSessionCreate(kCFAllocatorDefault, shrink) != noErr) *shrink = NULL;
+        if (*shrink && CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &shrunk) == kCVReturnSuccess) {
+            if (VTPixelTransferSessionTransferImage(*shrink, source, shrunk) == noErr) {
+                CVBufferPropagateAttachments(source, shrunk);
+                source = shrunk;
+            } else { CVPixelBufferRelease(shrunk); shrunk = NULL; }
+        }
+    }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     OSStatus result = VTPixelTransferSessionTransferImage(*transfer, source, target);
     if (shrunk) CVPixelBufferRelease(shrunk);
     if (result != noErr) av_log(NULL, AV_LOG_WARNING, "pixel transfer failed: %d\n", (int)result);
@@ -647,14 +966,26 @@ struct Mapper {
     MapJob jobs[MAP_DEPTH];
     int head, count;
     CVPixelBufferPoolRef pool;
+<<<<<<< HEAD
+=======
+    /// Dolby Vision 5 (`Track.profile5`, or the frames' own metadata says so): pictures composed at the target's size.
+    int profile5;
+    CVPixelBufferPoolRef composed;
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// Time the workers spent mapping this segment, microseconds.
     int64_t usBusy;
 };
 
 static void *map_worker(void *opaque) {
     Mapper *mapper = ((MapWorker *)opaque)->mapper;
+<<<<<<< HEAD
     /* Worker-owned references persist between jobs; the iOS 16 types stay inside availability checks. */
     CFTypeRef transfer = NULL, shrink = NULL;
+=======
+    VTPixelTransferSessionRef transfer = NULL, shrink = NULL;
+    TVMComposer *composer = NULL;
+    TVMReshaping dovi;
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     pthread_mutex_lock(&mapper->lock);
     for (;;) {
         MapJob *job = NULL;
@@ -668,6 +999,7 @@ static void *map_worker(void *opaque) {
             continue;
         }
         job->state = JOB_WORKING;
+<<<<<<< HEAD
         CVPixelBufferPoolRef pool = mapper->pool;
         pthread_mutex_unlock(&mapper->lock);
         int64_t began = av_gettime_relative();
@@ -679,6 +1011,15 @@ static void *map_worker(void *opaque) {
             transfer = activeTransfer;
             shrink = activeShrink;
         }
+=======
+        CVPixelBufferPoolRef pool = mapper->pool, composed = mapper->composed;
+        int profile5 = mapper->profile5;
+        pthread_mutex_unlock(&mapper->lock);
+        int64_t began = av_gettime_relative();
+        int reshaped = dovi_mapping(job->source, profile5, &dovi);
+        int status = map_picture(&transfer, &shrink, pool, &composer, composed, reshaped ? &dovi : NULL,
+                                 (CVPixelBufferRef)job->source->data[3], (CVPixelBufferRef)job->target->data[3]);
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         int64_t spent = av_gettime_relative() - began;
         pthread_mutex_lock(&mapper->lock);
         job->state = status < 0 ? JOB_FAILED : JOB_DONE;
@@ -686,10 +1027,16 @@ static void *map_worker(void *opaque) {
         pthread_cond_broadcast(&mapper->changed);
     }
     pthread_mutex_unlock(&mapper->lock);
+<<<<<<< HEAD
     if (__builtin_available(iOS 16.0, tvOS 16.0, macOS 10.8, *)) {
         if (transfer) { VTPixelTransferSessionInvalidate((VTPixelTransferSessionRef)transfer); CFRelease(transfer); }
         if (shrink) { VTPixelTransferSessionInvalidate((VTPixelTransferSessionRef)shrink); CFRelease(shrink); }
     }
+=======
+    if (transfer) { VTPixelTransferSessionInvalidate(transfer); CFRelease(transfer); }
+    if (shrink) { VTPixelTransferSessionInvalidate(shrink); CFRelease(shrink); }
+    tvm_composer_free(composer);
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     return NULL;
 }
 
@@ -735,6 +1082,10 @@ static void mapper_free(Mapper **pointer) {
     pthread_mutex_unlock(&mapper->lock);
     for (int i = 0; i < mapper->running; i++) pthread_join(mapper->threads[i], NULL);
     if (mapper->pool) CVPixelBufferPoolRelease(mapper->pool);
+<<<<<<< HEAD
+=======
+    if (mapper->composed) CVPixelBufferPoolRelease(mapper->composed);
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     pthread_cond_destroy(&mapper->changed);
     pthread_mutex_destroy(&mapper->lock);
     av_freep(pointer);
@@ -742,6 +1093,7 @@ static void mapper_free(Mapper **pointer) {
 
 /// Shrinks a decoded HDR picture and maps it to SDR BT.709 (VideoToolbox's own tone mapping) into `out`.
 static int transfer_picture(Track *track, const AVFrame *frame, AVFrame *out) {
+<<<<<<< HEAD
     /* iOS 15 keeps the software tone mapper; calls are serialized per track. */
     if (__builtin_available(iOS 16.0, tvOS 16.0, macOS 10.8, *)) {
         CVPixelBufferRef source = (CVPixelBufferRef)frame->data[3], target = (CVPixelBufferRef)out->data[3];
@@ -755,6 +1107,16 @@ static int transfer_picture(Track *track, const AVFrame *frame, AVFrame *out) {
         return status;
     }
     return AVERROR(ENOSYS);
+=======
+    CVPixelBufferRef source = (CVPixelBufferRef)frame->data[3], target = (CVPixelBufferRef)out->data[3];
+    if (av_vt_pixbuf_set_attachments(NULL, source, frame) < 0 || av_vt_pixbuf_set_attachments(NULL, target, out) < 0) return AVERROR_EXTERNAL;
+    TVMReshaping dovi;
+    int reshaped = dovi_mapping(frame, track->profile5, &dovi);
+    if (reshaped && !track->composedPool)
+        track->composedPool = picture_pool(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, CVPixelBufferGetWidth(target), CVPixelBufferGetHeight(target));
+    if (!reshaped && !track->shrinkPool) track->shrinkPool = shrink_pool(source, CVPixelBufferGetWidth(target), CVPixelBufferGetHeight(target));
+    return map_picture(&track->transfer, &track->shrink, track->shrinkPool, &track->composer, track->composedPool, reshaped ? &dovi : NULL, source, target);
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 }
 
 static int open_decoder(Track *track) {
@@ -765,6 +1127,8 @@ static int open_decoder(Track *track) {
     int status = avcodec_parameters_to_context(decoder, track->in->codecpar);
     if (status < 0) { avcodec_free_context(&decoder); return status; }
     decoder->pkt_timebase = track->in->time_base;
+    const AVPacketSideData *dovi = av_packet_side_data_get(track->in->codecpar->coded_side_data, track->in->codecpar->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
+    track->profile5 = dovi && dovi->size >= sizeof(AVDOVIDecoderConfigurationRecord) && ((const AVDOVIDecoderConfigurationRecord *)dovi->data)->dv_profile == 5;
     decoder->thread_count = 0;
     decoder->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
     // A picture tone mapped on the media engine is decoded there too; FFmpeg decodes it itself when it can't.
@@ -870,12 +1234,34 @@ static int hold(Track *track, const AVFrame *frame) {
     return 0;
 }
 
+static void drop_carried(Track *track) {
+    for (int i = 0; i < track->carriedCount; i++) av_packet_free(&track->carried[i]);
+    track->carriedCount = 0;
+}
+
+/// Ends the AAC encoder. What it still holds is past the end of the segment made last, which has every packet
+/// before its end already (`reached`), so it is drained and dropped: freed with frames queued, AudioToolbox
+/// warns, and before `reached` those frames were the end of the segment's sound (#4332).
+static void close_audio(Track *track) {
+    drop_carried(track);
+    track->reached = 0;
+    if (!track->encoder) return;
+    AVPacket *packet = track->owner->encoded;
+    if (avcodec_send_frame(track->encoder, NULL) >= 0)
+        while (avcodec_receive_packet(track->encoder, packet) >= 0) av_packet_unref(packet);
+    avcodec_free_context(&track->encoder);
+}
+
 /// Forgets the reader's state after a seek: codecs restart and nothing carries over.
 static void reset_track(Track *track) {
     track->started = track->ended = 0;
     if (track->decoder) avcodec_flush_buffers(track->decoder);
     mapper_discard(track->mapper);
+<<<<<<< HEAD
     if (track->type == AVMEDIA_TYPE_AUDIO) avcodec_free_context(&track->encoder);
+=======
+    if (track->type == AVMEDIA_TYPE_AUDIO) close_audio(track);
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     swr_free(&track->resampler);
     if (track->fifo) { av_audio_fifo_free(track->fifo); track->fifo = NULL; }
     drop_held(track);
@@ -976,16 +1362,20 @@ void tvm_cursor_free(TVMCursor *cursor) {
         Track *track = &cursor->tracks[i];
         free_mux(&track->mux);
         avcodec_free_context(&track->decoder);
+        if (track->type == AVMEDIA_TYPE_AUDIO) close_audio(track);
+        av_free(track->carried);
         avcodec_free_context(&track->encoder);
         swr_free(&track->resampler);
         av_channel_layout_uninit(&track->resamplerLayout);
         if (track->fifo) av_audio_fifo_free(track->fifo);
         sws_freeContext(track->scaler);
         av_frame_free(&track->scaled);
+        av_frame_free(&track->woven);
         sws_freeContext(track->shrinker);
         av_frame_free(&track->shrunk);
         av_frame_free(&track->uploaded);
         av_frame_free(&track->downloaded);
+<<<<<<< HEAD
         if (track->transfer) {
             if (__builtin_available(iOS 16.0, tvOS 16.0, macOS 10.8, *)) VTPixelTransferSessionInvalidate((VTPixelTransferSessionRef)track->transfer);
             CFRelease(track->transfer);
@@ -995,6 +1385,13 @@ void tvm_cursor_free(TVMCursor *cursor) {
             CFRelease(track->shrink);
         }
         if (track->shrinkPool) CVPixelBufferPoolRelease(track->shrinkPool);
+=======
+        if (track->transfer) { VTPixelTransferSessionInvalidate(track->transfer); CFRelease(track->transfer); }
+        if (track->shrink) { VTPixelTransferSessionInvalidate(track->shrink); CFRelease(track->shrink); }
+        if (track->shrinkPool) CVPixelBufferPoolRelease(track->shrinkPool);
+        if (track->composedPool) CVPixelBufferPoolRelease(track->composedPool);
+        tvm_composer_free(track->composer);
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         mapper_free(&track->mapper);
         av_buffer_unref(&track->hwFrames);
         av_buffer_unref(&track->hwDevice);
@@ -1040,20 +1437,43 @@ static AVPacket *pop_pending(TVMCursor *cursor) {
 
 // MARK: Audio
 
+static int carry(Track *track, AVPacket *packet) {
+    if (track->carriedCount == track->carriedCapacity) {
+        int capacity = track->carriedCapacity ? track->carriedCapacity * 2 : 4;
+        AVPacket **carried = av_realloc_array(track->carried, capacity, sizeof(AVPacket *));
+        if (!carried) return AVERROR(ENOMEM);
+        track->carried = carried; track->carriedCapacity = capacity;
+    }
+    AVPacket *copy = av_packet_alloc();
+    if (!copy) return AVERROR(ENOMEM);
+    av_packet_move_ref(copy, packet);
+    track->carried[track->carriedCount++] = copy;
+    return 0;
+}
+
 static int encode_audio(TVMCursor *cursor, Track *track, AVFrame *frame) {
     int status = avcodec_send_frame(track->encoder, frame);
     if (status < 0 && status != AVERROR_EOF) return status;
+    int64_t start = av_rescale_q(cursor->start, AV_TIME_BASE_Q, track->outBase);
+    int64_t end = cursor->end >= 0 ? av_rescale_q(cursor->end, AV_TIME_BASE_Q, track->outBase) : INT64_MAX;
+    AVFormatContext *format = cursor->input->format;
+    // A segment after the file's start begins with the packet at or after its start: the one across it ends the
+    // segment before, made however it was (#4332).
+    if (cursor->start <= (format->start_time == AV_NOPTS_VALUE ? 0 : format->start_time)) start -= track->encoder->frame_size - 1;
     while ((status = avcodec_receive_packet(track->encoder, cursor->encoded)) >= 0) {
         AVPacket *packet = cursor->encoded;
         // The encoder times its packets back by its delay (FFmpeg's frame queue), so a restarted one begins
         // with priming before the segment's start, which was played already.
-        if (track->fresh && packet->pts != AV_NOPTS_VALUE &&
-            av_rescale_q(packet->pts + packet->duration, track->outBase, AV_TIME_BASE_Q) <= cursor->start) {
+        if (track->fresh && packet->pts != AV_NOPTS_VALUE && packet->pts < start) {
             av_packet_unref(packet);
             continue;
         }
         track->fresh = 0;
-        status = write_out(track, packet);
+        // Past the end: every packet before it is out, and this one begins the next segment.
+        if (packet->pts != AV_NOPTS_VALUE && packet->pts >= end) {
+            track->reached = 1;
+            status = carry(track, packet);
+        } else status = write_out(track, packet);
         av_packet_unref(packet);
         if (status < 0) return status;
     }
@@ -1084,6 +1504,32 @@ static int drain_audio(TVMCursor *cursor, Track *track, int final) {
     return final ? encode_audio(cursor, track, NULL) : 0;
 }
 
+/// Floating-point samples to 16-bit, in place. Below -1 dBFS they pass unchanged; above, the curve bends so that no
+/// level, however far over, reaches full scale: a fold's rare overs are rounded off instead of clipped.
+static void soften(uint8_t *samples, int count) {
+    const float *in = (const float *)samples;
+    int16_t *out = (int16_t *)samples;
+    const float knee = 0.891f;
+    // Each 16-bit sample lands on bytes of a float already read.
+    for (int i = 0; i < count; i++) {
+        float level = in[i], size = fabsf(level);
+        if (size > knee) level = copysignf(knee + (1 - knee) * tanhf((size - knee) / (1 - knee)), level);
+        out[i] = (int16_t)lrintf(level * 32767.0f);
+    }
+}
+
+static int write_silence(Track *track, int count) {
+    AVCodecContext *encoder = track->encoder;
+    uint8_t **silence = NULL;
+    int status = av_samples_alloc_array_and_samples(&silence, NULL, encoder->ch_layout.nb_channels, count, encoder->sample_fmt, 0);
+    if (status < 0) return status;
+    av_samples_set_silence(silence, 0, count, encoder->ch_layout.nb_channels, encoder->sample_fmt);
+    status = av_audio_fifo_write(track->fifo, (void **)silence, count);
+    av_freep(&silence[0]);
+    av_freep(&silence);
+    return status < 0 ? status : 0;
+}
+
 static int feed_audio(TVMCursor *cursor, Track *track, AVFrame *frame) {
     int status;
     if (!track->encoder && (status = open_audio_encoder(track, &track->encoder)) < 0) return status;
@@ -1092,9 +1538,14 @@ static int feed_audio(TVMCursor *cursor, Track *track, AVFrame *frame) {
                              av_channel_layout_compare(&frame->ch_layout, &track->resamplerLayout)))
         swr_free(&track->resampler);
     if (!track->resampler) {
-        // More than two channels become 5.1 (DTS and TrueHD 7.1 fold their back channels in); fewer stay.
-        status = swr_alloc_set_opts2(&track->resampler, &encoder->ch_layout, encoder->sample_fmt, encoder->sample_rate,
-                                     &frame->ch_layout, frame->format, frame->sample_rate, 0, NULL);
+        // More than two channels become 5.1 (DTS and TrueHD 7.1 fold their back channels in), or stereo where the
+        // encoder takes no more; fewer stay. Mixing into 16-bit, FFmpeg scales the whole mix down so that every
+        // channel folded together peaking at once still fits: 4.6 dB quieter for 7.1 into 5.1, 7.7 dB for 5.1 into
+        // stereo, the dialogue in the centre with it (#1406). Mixes never peak in every channel at once, so a fold
+        // keeps the levels as mixed: in floating point, where FFmpeg doesn't scale, and `soften` rounds off overs.
+        track->folding = frame->ch_layout.nb_channels > encoder->ch_layout.nb_channels;
+        status = swr_alloc_set_opts2(&track->resampler, &encoder->ch_layout, track->folding ? AV_SAMPLE_FMT_FLT : encoder->sample_fmt,
+                                     encoder->sample_rate, &frame->ch_layout, frame->format, frame->sample_rate, 0, NULL);
         if (status < 0 || (status = swr_init(track->resampler)) < 0) { swr_free(&track->resampler); return status; }
         track->resamplerFormat = frame->format;
         track->resamplerRate = frame->sample_rate;
@@ -1109,15 +1560,27 @@ static int feed_audio(TVMCursor *cursor, Track *track, AVFrame *frame) {
         // The first frame, or a jump in the file's clock: samples count on from here.
         if (expected == AV_NOPTS_VALUE || llabs(at - expected) > encoder->sample_rate / 5) {
             av_audio_fifo_reset(track->fifo);
-            track->nextSample = at;
+            // Silence before the first sample puts the encoder's packets on the same grid in every run, a frame
+            // apart on the output clock: a segment made after a jump starts where the one before it ends (#4332).
+            int lead = (int)((at - encoder->initial_padding) % encoder->frame_size);
+            if (lead < 0) lead += encoder->frame_size;
+            if (lead && (status = write_silence(track, lead)) < 0) return status;
+            track->nextSample = at - lead;
+        } else if (at - expected > encoder->sample_rate / 50) {
+            // Sound the decoder dropped (damaged TrueHD access units, often dozens in a segment) leaves a hole in the
+            // clock. Counted on, everything after it played that much early, ahead of the picture, until the hole
+            // grew past the jump above (#3736, #3751). Silence fills it, so the sound stays where the file has it.
+            if ((status = write_silence(track, (int)(at - expected))) < 0) return status;
         }
     } else if (track->nextSample == AV_NOPTS_VALUE) return 0;
     int capacity = swr_get_out_samples(track->resampler, frame->nb_samples);
     if (capacity <= 0) return 0;
     uint8_t **samples = NULL;
-    status = av_samples_alloc_array_and_samples(&samples, NULL, encoder->ch_layout.nb_channels, capacity, encoder->sample_fmt, 0);
+    status = av_samples_alloc_array_and_samples(&samples, NULL, encoder->ch_layout.nb_channels, capacity,
+                                                track->folding ? AV_SAMPLE_FMT_FLT : encoder->sample_fmt, 0);
     if (status < 0) return status;
     int converted = swr_convert(track->resampler, samples, capacity, (const uint8_t **)frame->extended_data, frame->nb_samples);
+    if (converted > 0 && track->folding) soften(samples[0], converted * encoder->ch_layout.nb_channels);
     if (converted > 0) av_audio_fifo_write(track->fifo, (void **)samples, converted);
     av_freep(&samples[0]);
     av_freep(&samples);
@@ -1220,6 +1683,12 @@ static int tone_map_software(Track *track, const AVFrame *frame, enum AVPixelFor
 /// HDR to SDR without the media engine, into the VideoToolbox picture `target`: a pixel transfer that failed.
 static int map_software(Track *track, const AVFrame *frame, AVFrame *target) {
     int status;
+<<<<<<< HEAD
+=======
+    // Dolby Vision 5 is only reshaped on the GPU: in software it would come out green and purple. The segment fails,
+    // and the player says the video can't play here.
+    if (dovi_mapping(frame, track->profile5, NULL)) return TVM_ERROR_DOLBY_VISION;
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     const AVFrame *source = frame;
     if (frame->format == AV_PIX_FMT_VIDEOTOOLBOX) {
         if (!track->downloaded && !(track->downloaded = av_frame_alloc())) return AVERROR(ENOMEM);
@@ -1273,9 +1742,13 @@ static int mapper_drain(TVMCursor *cursor, Track *track, int all) {
 /// Queues a decoded VideoToolbox picture for the workers to map into a picture of the encoder's pool. Returns
 /// AVERROR(ENOSYS) when there are no workers, and the picture is mapped at once instead.
 static int mapper_queue(TVMCursor *cursor, Track *track, const AVFrame *frame, int64_t pts, int64_t duration, enum AVPictureType type) {
+<<<<<<< HEAD
     if (__builtin_available(iOS 16.0, tvOS 16.0, macOS 10.8, *)) {
         if (!track->mapper && !(track->mapper = mapper_start())) return AVERROR(ENOSYS);
     } else { return AVERROR(ENOSYS); }
+=======
+    if (!track->mapper && !(track->mapper = mapper_start())) return AVERROR(ENOSYS);
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     Mapper *mapper = track->mapper;
     if (!mapper->running) return AVERROR(ENOSYS);
     int status;
@@ -1294,6 +1767,7 @@ static int mapper_queue(TVMCursor *cursor, Track *track, const AVFrame *frame, i
     if (av_vt_pixbuf_set_attachments(NULL, in, frame) < 0 || av_vt_pixbuf_set_attachments(NULL, out, target) < 0) {
         av_frame_free(&source); av_frame_free(&target); return AVERROR_EXTERNAL;
     }
+<<<<<<< HEAD
     pthread_mutex_lock(&mapper->lock);
     int needsPool = !mapper->pool;
     pthread_mutex_unlock(&mapper->lock);
@@ -1302,6 +1776,20 @@ static int mapper_queue(TVMCursor *cursor, Track *track, const AVFrame *frame, i
         CVPixelBufferPoolRef pool = shrink_pool(in, CVPixelBufferGetWidth(out), CVPixelBufferGetHeight(out));
         pthread_mutex_lock(&mapper->lock);
         if (!mapper->pool) mapper->pool = pool; else if (pool) CVPixelBufferPoolRelease(pool);
+=======
+    int reshaped = dovi_mapping(frame, track->profile5, NULL);
+    pthread_mutex_lock(&mapper->lock);
+    int needsPool = !mapper->pool, needsComposed = reshaped && !mapper->composed;
+    mapper->profile5 = track->profile5;
+    pthread_mutex_unlock(&mapper->lock);
+    if (needsPool || needsComposed) {
+        // Made before the first job: the workers read them without making them.
+        CVPixelBufferPoolRef pool = needsPool ? shrink_pool(in, CVPixelBufferGetWidth(out), CVPixelBufferGetHeight(out)) : NULL;
+        CVPixelBufferPoolRef composed = needsComposed ? picture_pool(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, CVPixelBufferGetWidth(out), CVPixelBufferGetHeight(out)) : NULL;
+        pthread_mutex_lock(&mapper->lock);
+        if (!mapper->pool) mapper->pool = pool; else if (pool) CVPixelBufferPoolRelease(pool);
+        if (!mapper->composed) mapper->composed = composed; else if (composed) CVPixelBufferPoolRelease(composed);
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         pthread_mutex_unlock(&mapper->lock);
     }
     // Room in the queue: the finished pictures at its head go to the encoder (waiting for the head when it is full).
@@ -1315,6 +1803,11 @@ static int mapper_queue(TVMCursor *cursor, Track *track, const AVFrame *frame, i
     return 0;
 }
 
+<<<<<<< HEAD
+=======
+static int deinterlace(Track *track, AVFrame **input);
+
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 static int encode_video(TVMCursor *cursor, Track *track, AVFrame *frame) {
     int status;
     if (!track->encoder) {
@@ -1332,6 +1825,14 @@ static int encode_video(TVMCursor *cursor, Track *track, AVFrame *frame) {
     int64_t began = av_gettime_relative();
     track->frames++;
     if (frame->format == AV_PIX_FMT_VIDEOTOOLBOX) track->hwDecoded++;
+<<<<<<< HEAD
+=======
+    if (track->spec.toneMap && dovi_mapping(frame, track->profile5, NULL)) {
+        // Reshaped on the GPU from the decoder's own pictures; decoded in software, it can't be.
+        if (frame->format != AV_PIX_FMT_VIDEOTOOLBOX || !track->hwFrames) return TVM_ERROR_DOLBY_VISION;
+        track->reshaped++;
+    }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     if (track->spec.toneMap && track->hwFrames && frame->format == AV_PIX_FMT_VIDEOTOOLBOX) {
         int64_t pts = av_rescale_q(frame->best_effort_timestamp, track->in->time_base, encoder->time_base);
         if (track->lastFramePts != AV_NOPTS_VALUE && pts <= track->lastFramePts) pts = track->lastFramePts + 1;
@@ -1385,6 +1886,7 @@ static int encode_video(TVMCursor *cursor, Track *track, AVFrame *frame) {
         av_frame_copy_props(track->scaled, frame);
         input = track->scaled;
     }
+    if (track->spec.deinterlace && input->format != AV_PIX_FMT_VIDEOTOOLBOX && (status = deinterlace(track, &input)) < 0) return status;
     int64_t pts = av_rescale_q(frame->best_effort_timestamp, track->in->time_base, encoder->time_base);
     if (track->lastFramePts != AV_NOPTS_VALUE && pts <= track->lastFramePts) pts = track->lastFramePts + 1;
     track->lastFramePts = pts;
@@ -1399,6 +1901,56 @@ static int encode_video(TVMCursor *cursor, Track *track, AVFrame *frame) {
     status = receive_video(cursor, track);
     track->usEncode += av_gettime_relative() - mapped;
     return status;
+<<<<<<< HEAD
+=======
+}
+
+/// The later field's lines of a plane, `first` on, every other one: where a pixel differs from the lines above and
+/// below in the same direction (combing: the two fields caught different moments), it becomes their average; still
+/// parts keep both fields' detail. A negative `threshold` averages every pixel.
+static void deinterlace_plane(uint8_t *data, int linesize, int width, int height, int first, int threshold) {
+    for (int y = first; y < height; y += 2) {
+        uint8_t *row = data + (ptrdiff_t)y * linesize;
+        const uint8_t *above = y > 0 ? row - linesize : row + linesize;
+        const uint8_t *below = y + 1 < height ? row + linesize : above;
+        for (int x = 0; x < width; x++) {
+            int a = above[x], b = below[x], c = row[x];
+            if (threshold < 0 || (c - a) * (c - b) > threshold) row[x] = (uint8_t)((a + b + 1) >> 1);
+        }
+    }
+}
+
+/// Interlaced broadcast video (1080i): AVPlayer on an iPhone, iPad or Apple TV shows both fields woven, a double
+/// picture wherever anything moves. `*input` becomes a copy with the later field rebuilt where it combs.
+static int deinterlace(Track *track, AVFrame **input) {
+    AVFrame *source = *input;
+    if (!(source->flags & AV_FRAME_FLAG_INTERLACED)) return 0;
+    if (source->format != AV_PIX_FMT_YUV420P && source->format != AV_PIX_FMT_NV12) return 0;
+    int status;
+    if (source != track->scaled) {
+        if (!track->woven && !(track->woven = av_frame_alloc())) return AVERROR(ENOMEM);
+        av_frame_unref(track->woven);
+        track->woven->format = source->format;
+        track->woven->width = source->width;
+        track->woven->height = source->height;
+        if ((status = av_frame_get_buffer(track->woven, 0)) < 0) return status;
+        if ((status = av_frame_copy(track->woven, source)) < 0) return status;
+        if ((status = av_frame_copy_props(track->woven, source)) < 0) return status;
+        source = track->woven;
+    }
+    // Top field first: the bottom (odd) lines are the later field.
+    int first = source->flags & AV_FRAME_FLAG_TOP_FIELD_FIRST ? 1 : 0;
+    deinterlace_plane(source->data[0], source->linesize[0], source->width, source->height, first, 100);
+    if (source->format == AV_PIX_FMT_NV12) {
+        deinterlace_plane(source->data[1], source->linesize[1], source->width, (source->height + 1) / 2, first, -1);
+    } else {
+        for (int plane = 1; plane < 3; plane++)
+            deinterlace_plane(source->data[plane], source->linesize[plane], (source->width + 1) / 2, (source->height + 1) / 2, first, -1);
+    }
+    source->flags &= ~(AV_FRAME_FLAG_INTERLACED | AV_FRAME_FLAG_TOP_FIELD_FIRST);
+    *input = source;
+    return 0;
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 }
 
 static int take_frame(TVMCursor *cursor, Track *track, AVFrame *frame) {
@@ -1476,9 +2028,11 @@ static int route(TVMCursor *cursor, AVPacket *packet) {
     int status = 0;
     if (!cursor->active[index] || track->type == AVMEDIA_TYPE_SUBTITLE) {
         if (past) return push_pending(cursor, packet);
-        if (cursor->active[index] && time != AV_NOPTS_VALUE && time >= cursor->start - TOLERANCE && cursor->cue) {
+        if (cursor->active[index] && time != AV_NOPTS_VALUE && cursor->cue) {
             int64_t length = packet->duration > 0 ? av_rescale_q(packet->duration, track->in->time_base, AV_TIME_BASE_Q) : -1;
-            cursor->cue(cursor->context, index, time, length >= 0 ? time + length : -1, packet->data, packet->size);
+            // A line read before the segment's start that is still on screen at it belongs to this segment too (#576).
+            if (time >= cursor->start - TOLERANCE || (length > 0 && time + length > cursor->start))
+                cursor->cue(cursor->context, index, time, length >= 0 ? time + length : -1, packet->data, packet->size);
         }
         // An inactive converted video track restarts at a keyframe when it is wanted again.
         if (!cursor->active[index]) track->started = 0;
@@ -1521,10 +2075,12 @@ static int route(TVMCursor *cursor, AVPacket *packet) {
             status = convert_video(cursor, track, packet);
         }
     } else if (track->type == AVMEDIA_TYPE_AUDIO) {
-        if (past) { track->ended = 1; return push_pending(cursor, packet); }
+        // Converted sound goes on past the end until the encoder has given every packet before it (#4332).
+        if (past && (track->spec.mode == TVMModeCopy || track->reached)) { track->ended = 1; return push_pending(cursor, packet); }
         if (time != AV_NOPTS_VALUE && time < cursor->start) { av_packet_unref(packet); return 0; }
         track->started = 1;
         status = track->spec.mode == TVMModeCopy ? copy_audio(track, packet) : convert_audio(cursor, track, packet);
+        if (past && track->reached) track->ended = 1;
     }
     av_packet_unref(packet);
     return status;
@@ -1608,6 +2164,69 @@ static int reposition(TVMCursor *cursor, int64_t start) {
     return status;
 }
 
+/// Whether an HEVC track's decoder configuration lacks the parameter sets a decoder needs: an hvcC record whose
+/// arrays hold no SPS or no PPS. Dolby's MP4 packager writes such a record (DV 5 and 8 files tagged `hev1`, "DOVI
+/// Coding"); the sets are in the stream itself. Copied as they are, the initialization segment's hvcC is empty too and
+/// AVPlayer fails at once with CoreMedia error -4 (#769, #1644). Extradata that isn't an hvcC record is not judged.
+static int hvcc_lacks_parameter_sets(const AVCodecParameters *par) {
+    const uint8_t *data = par->extradata;
+    int size = par->extradata_size;
+    if (par->codec_id != AV_CODEC_ID_HEVC || size < 23 || data[0] != 1) return 0;
+    int sps = 0, pps = 0, at = 23;
+    for (int array = 0; array < data[22]; array++) {
+        if (at + 3 > size) return 1;
+        int type = data[at] & 0x3f, count = AV_RB16(data + at + 1);
+        at += 3;
+        for (int i = 0; i < count; i++) {
+            if (at + 2 > size) return 1;
+            at += 2 + AV_RB16(data + at);
+            if (at > size) return 1;
+            if (type == 33) sps++;
+            else if (type == 34) pps++;
+        }
+    }
+    return !sps || !pps;
+}
+
+/// Completes such a record from the parameter sets in `packet` (the track's first, a keyframe): its NAL units have
+/// the record's length size. The record's own header (profile, level, chroma, bit depth, length size) is kept.
+/// False, and the record as it was, when the packet carries no SPS and PPS.
+static int complete_hvcc(AVCodecParameters *par, const AVPacket *packet) {
+    const int lengthSize = (par->extradata[21] & 3) + 1;
+    const uint8_t *units[3] = {NULL, NULL, NULL};   // VPS, SPS, PPS
+    int sizes[3] = {0, 0, 0};
+    for (int at = 0; at + lengthSize <= packet->size;) {
+        uint32_t length = 0;
+        for (int i = 0; i < lengthSize; i++) length = length << 8 | packet->data[at + i];
+        at += lengthSize;
+        if (length == 0 || length > (uint32_t)(packet->size - at)) break;
+        int type = (packet->data[at] >> 1) & 0x3f;
+        if (type >= 32 && type <= 34 && !units[type - 32] && length <= 0xffff) { units[type - 32] = packet->data + at; sizes[type - 32] = (int)length; }
+        at += (int)length;
+    }
+    if (!units[1] || !units[2]) return 0;
+    int size = 23;
+    for (int i = 0; i < 3; i++) if (units[i]) size += 5 + sizes[i];
+    uint8_t *record = av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE);
+    if (!record) return 0;
+    memcpy(record, par->extradata, 22);
+    int at = 23, arrays = 0;
+    for (int i = 0; i < 3; i++) {
+        if (!units[i]) continue;
+        record[at] = 0x80 | (32 + i);   // array_completeness, NAL unit type
+        AV_WB16(record + at + 1, 1);
+        AV_WB16(record + at + 3, sizes[i]);
+        memcpy(record + at + 5, units[i], sizes[i]);
+        at += 5 + sizes[i];
+        arrays++;
+    }
+    record[22] = arrays;
+    av_freep(&par->extradata);
+    par->extradata = record;
+    par->extradata_size = size;
+    return 1;
+}
+
 /// Reads from the start to the track's first packet. The reader is left there, so the next segment seeks.
 static int load_sample(TVMCursor *cursor, Track *track) {
     if (track->sample) return 0;
@@ -1641,6 +2260,11 @@ int tvm_cursor_init(TVMCursor *cursor, int index, void *context, TVMWriteFunctio
     else if (track->spec.mode == TVMModeH264 || track->spec.mode == TVMModeHEVC) status = open_video_encoder(track, &encoder);
     if (status < 0) return fail(error, errorSize, status, "encoder");
     if (track->delayed && !encoder && (status = load_sample(cursor, track)) < 0) return fail(error, errorSize, status, "first packet");
+    // The record the track's every writer copies, completed once from its first keyframe.
+    if (!encoder && hvcc_lacks_parameter_sets(track->in->codecpar)) {
+        if ((status = load_sample(cursor, track)) < 0) return fail(error, errorSize, status, "first packet");
+        if (complete_hvcc(track->in->codecpar, track->sample)) av_log(NULL, AV_LOG_INFO, "hvcC completed from the stream\n");
+    }
     cursor->context = context;
     cursor->write = write;
     AVFormatContext *saved = track->mux;
@@ -1681,6 +2305,9 @@ int tvm_cursor_segment(TVMCursor *cursor, int64_t start, int64_t end, const uint
             Track *track = &cursor->tracks[i];
             track->ended = 0;
             if (track->type == AVMEDIA_TYPE_VIDEO && track->spec.mode == TVMModeCopy) track->started = 0;
+            // Sound left out of this segment starts afresh when it is wanted again, not with what it held.
+            if (track->spec.mode == TVMModeAAC && !active[i] && track->encoder) reset_track(track);
+            track->reached = 0;
         }
     }
     cursor->untouched = 0;
@@ -1689,7 +2316,11 @@ int tvm_cursor_segment(TVMCursor *cursor, int64_t start, int64_t end, const uint
     for (int i = 0; i < cursor->count; i++) {
         Track *track = &cursor->tracks[i];
         track->usDecode = track->usMap = track->usEncode = 0;
+<<<<<<< HEAD
         track->frames = track->hwDecoded = 0;
+=======
+        track->frames = track->hwDecoded = track->reshaped = 0;
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         if (track->mapper) { pthread_mutex_lock(&track->mapper->lock); track->mapper->usBusy = 0; pthread_mutex_unlock(&track->mapper->lock); }
     }
     for (int i = 0; i < cursor->count; i++) {
@@ -1705,6 +2336,9 @@ int tvm_cursor_segment(TVMCursor *cursor, int64_t start, int64_t end, const uint
             track->lastFramePts = AV_NOPTS_VALUE;
         }
         if (status >= 0) status = open_mux(track, track->spec.mode == TVMModeCopy ? NULL : track->encoder, 0);
+        // The sound the segment before encoded past its end begins this one.
+        for (int j = 0; j < track->carriedCount && status >= 0; j++) status = write_out(track, track->carried[j]);
+        drop_carried(track);
         if (status < 0) { fail(error, errorSize, status, "writer"); goto done; }
         if (track->type == AVMEDIA_TYPE_VIDEO && track->spec.mode == TVMModeCopy) {
             // One frame more than the stream says it reorders: a later decode time costs nothing.
@@ -1773,10 +2407,17 @@ int tvm_cursor_segment(TVMCursor *cursor, int64_t start, int64_t end, const uint
         // Seconds of picture against seconds of work (the download's waits left out).
         double made = fps > 0 ? track->frames * (track->halve ? 2 : 1) / fps : 0;
         double spent = (av_gettime_relative() - segmentBegan - cursor->usRead) / 1e6;
+<<<<<<< HEAD
         av_log(NULL, AV_LOG_WARNING, "convert frames=%d hw=%d read=%lld decode=%lld wait=%lld busy=%lld encode=%lld ms in=%dx%d %s fps=%.2f halve=%d speed=%.2f toneMap=%d out=%dx%d\n",
                track->frames, track->hwDecoded, (long long)(cursor->usRead / 1000), (long long)(track->usDecode / 1000),
                (long long)(track->usMap / 1000), (long long)(busy / 1000), (long long)(track->usEncode / 1000), par->width, par->height,
                av_get_pix_fmt_name(par->format) ?: "-", fps, track->halve, spent > 0 ? made / spent : 0, track->spec.toneMap, track->spec.width, track->spec.height);
+=======
+        av_log(NULL, AV_LOG_WARNING, "convert frames=%d hw=%d read=%lld decode=%lld wait=%lld busy=%lld encode=%lld ms in=%dx%d %s fps=%.2f halve=%d speed=%.2f toneMap=%d dovi=%d out=%dx%d\n",
+               track->frames, track->hwDecoded, (long long)(cursor->usRead / 1000), (long long)(track->usDecode / 1000),
+               (long long)(track->usMap / 1000), (long long)(busy / 1000), (long long)(track->usEncode / 1000), par->width, par->height,
+               av_get_pix_fmt_name(par->format) ?: "-", fps, track->halve, spent > 0 ? made / spent : 0, track->spec.toneMap, track->reshaped, track->spec.width, track->spec.height);
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         // Too slow to keep up at full rate: half the rate from the next segment on, for this file.
         if (track->spec.toneMap && !track->halve && fps > 31 && made > 1 && made < spent * 1.15) {
             cursor->input->halveVideo = 1;
@@ -1883,6 +2524,7 @@ int tvm_rewrap(TVMInput *input, const int *streams, int count, int dolbyVision, 
                     st->codecpar->codec_tag = dolbyVision == TVMDolbyVisionDVH1 ? MKTAG('d', 'v', 'h', '1') : MKTAG('h', 'v', 'c', '1');
                 if (dolbyVision == TVMDolbyVisionDrop)
                     av_packet_side_data_remove(st->codecpar->coded_side_data, &st->codecpar->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
+                else if (dolbyVision == TVMDolbyVisionP81) describe_p81(st->codecpar);
                 st->avg_frame_rate = in->avg_frame_rate;
                 if (!st->codecpar->sample_aspect_ratio.num) st->codecpar->sample_aspect_ratio = in->sample_aspect_ratio;
                 // The colours the input found in the picture when its container named none.
@@ -1960,6 +2602,11 @@ int tvm_rewrap(TVMInput *input, const int *streams, int count, int dolbyVision, 
         av_packet_rescale_ts(write, in->time_base, st->time_base);
         write->stream_index = out;
         write->pos = -1;
+        if (out == video && dolbyVision == TVMDolbyVisionP81 && (status = packet_p81(write, in->codecpar)) < 0) {
+            av_packet_unref(write);
+            fail(error, errorSize, status, "write");
+            goto done;
+        }
         status = av_write_frame(mux, write);
         av_packet_unref(write);
         if (status < 0) { fail(error, errorSize, status, "write"); goto done; }
@@ -1978,4 +2625,100 @@ done:
     av_free(outOf); av_free(lastDts); av_free(line);
     tvm_close(reader);
     return status < 0 ? status : 0;
+}
+
+// MARK: - Bitmap subtitles
+
+struct TVMBitmapDecoder {
+    AVCodecContext *codec;
+    AVPacket *packet;
+};
+
+static int bitmap_codec(enum AVCodecID id) { return id == AV_CODEC_ID_HDMV_PGS_SUBTITLE || id == AV_CODEC_ID_DVD_SUBTITLE; }
+
+int tvm_bitmap_available(const char *codec) {
+    const AVCodecDescriptor *descriptor = codec ? avcodec_descriptor_get_by_name(codec) : NULL;
+    return descriptor && bitmap_codec(descriptor->id) && avcodec_find_decoder(descriptor->id) != NULL;
+}
+
+TVMBitmapDecoder *tvm_bitmap_open(const TVMInput *input, int index) {
+    if (!input || index < 0 || index >= (int)input->format->nb_streams) return NULL;
+    const AVCodecParameters *parameters = input->format->streams[index]->codecpar;
+    if (parameters->codec_type != AVMEDIA_TYPE_SUBTITLE || !bitmap_codec(parameters->codec_id)) return NULL;
+    const AVCodec *codec = avcodec_find_decoder(parameters->codec_id);
+    if (!codec) return NULL;
+    TVMBitmapDecoder *decoder = av_mallocz(sizeof *decoder);
+    if (!decoder) return NULL;
+    decoder->codec = avcodec_alloc_context3(codec);
+    decoder->packet = av_packet_alloc();
+    if (!decoder->codec || !decoder->packet || avcodec_parameters_to_context(decoder->codec, parameters) < 0) {
+        tvm_bitmap_close(decoder);
+        return NULL;
+    }
+    decoder->codec->pkt_timebase = AV_TIME_BASE_Q;
+    if (avcodec_open2(decoder->codec, codec, NULL) < 0) { tvm_bitmap_close(decoder); return NULL; }
+    return decoder;
+}
+
+int tvm_bitmap_decode(TVMBitmapDecoder *decoder, const uint8_t *data, int size, int64_t time, int64_t duration,
+                      TVMBitmapSubtitle *out) {
+    memset(out, 0, sizeof *out);
+    if (!decoder || !data || size <= 0) return -1;
+    // The decoder reads the packet and keeps nothing of it; `data` stays the caller's.
+    AVPacket *packet = decoder->packet;
+    av_packet_unref(packet);
+    packet->data = (uint8_t *)data;
+    packet->size = size;
+    packet->pts = packet->dts = time;
+    packet->duration = duration > 0 ? duration : 0;
+    AVSubtitle subtitle;
+    int got = 0;
+    int status = avcodec_decode_subtitle2(decoder->codec, &subtitle, &got, packet);
+    packet->data = NULL; packet->size = 0;
+    if (status < 0) return status;
+    if (!got) return 0;
+    int64_t base = subtitle.pts != AV_NOPTS_VALUE ? subtitle.pts : time;
+    out->start = base + (int64_t)subtitle.start_display_time * 1000;
+    // PGS leaves the end to the next display set (end_display_time 0 or UINT32_MAX); VobSub usually says.
+    uint32_t end = subtitle.end_display_time;
+    out->end = end > subtitle.start_display_time && end != UINT32_MAX ? base + (int64_t)end * 1000
+             : duration > 0 ? time + duration : -1;
+    out->canvasWidth = decoder->codec->width;
+    out->canvasHeight = decoder->codec->height;
+    for (unsigned i = 0; i < subtitle.num_rects && out->count < (int)(sizeof out->rects / sizeof out->rects[0]); i++) {
+        const AVSubtitleRect *rect = subtitle.rects[i];
+        if (rect->type != SUBTITLE_BITMAP || rect->w <= 0 || rect->h <= 0 || !rect->data[0] || !rect->data[1]) continue;
+        uint8_t *pixels = av_malloc((size_t)rect->w * rect->h * 4);
+        if (!pixels) break;
+        const uint32_t *palette = (const uint32_t *)rect->data[1];
+        for (int y = 0; y < rect->h; y++) {
+            const uint8_t *source = rect->data[0] + (size_t)y * rect->linesize[0];
+            uint8_t *target = pixels + (size_t)y * rect->w * 4;
+            for (int x = 0; x < rect->w; x++) {
+                // The palette is 0xAARRGGBB; the picture premultiplied BGRA.
+                uint32_t color = source[x] < rect->nb_colors ? palette[source[x]] : 0;
+                uint32_t alpha = color >> 24;
+                target[4 * x + 0] = (uint8_t)(((color & 0xFF) * alpha + 127) / 255);
+                target[4 * x + 1] = (uint8_t)((((color >> 8) & 0xFF) * alpha + 127) / 255);
+                target[4 * x + 2] = (uint8_t)((((color >> 16) & 0xFF) * alpha + 127) / 255);
+                target[4 * x + 3] = (uint8_t)alpha;
+            }
+        }
+        out->rects[out->count++] = (TVMBitmapRect){ rect->x, rect->y, rect->w, rect->h, pixels };
+    }
+    avsubtitle_free(&subtitle);
+    return 1;
+}
+
+void tvm_bitmap_clear(TVMBitmapSubtitle *subtitle) {
+    if (!subtitle) return;
+    for (int i = 0; i < subtitle->count; i++) av_freep(&subtitle->rects[i].pixels);
+    subtitle->count = 0;
+}
+
+void tvm_bitmap_close(TVMBitmapDecoder *decoder) {
+    if (!decoder) return;
+    avcodec_free_context(&decoder->codec);
+    av_packet_free(&decoder->packet);
+    av_free(decoder);
 }

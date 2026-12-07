@@ -19,6 +19,17 @@ import Testing
     }
 }
 
+@Test func catalogAutomaticDanmakuReadsBareEMarkersInDriveFileNames() {
+    // Drive sources pass a whole file name as the episode (#3369); a bare E/EP marker is unambiguous.
+    for (name, expected) in [("E14", 14), ("EP14", 14), ("e08", 8), ("[5.1GB]E14.mkv【谷YU2026】", 14)] {
+        #expect(CatalogDanmakuMatcher.episodeNumber(name) == expected)
+    }
+    // A season number still must not be guessed: sizes, years and S##E## stay unmatched.
+    for name in ["[5.1GB]S01E08.mkv", "谷YU2026", "5.1GB", "1080P"] {
+        #expect(CatalogDanmakuMatcher.episodeNumber(name) == nil)
+    }
+}
+
 @Test func catalogAutomaticDanmakuMatchesCurrentEpisodeAndKeepsMissingTracksEmpty() {
     let episodes = [CatalogDanmakuEpisode(id: "1", title: "第1话 冒险结束"), CatalogDanmakuEpisode(id: "2", title: "第2话")]
     #expect(CatalogDanmakuMatcher.episode(name: "第 2 集", in: episodes)?.id == "2")
@@ -47,6 +58,38 @@ import Testing
     #expect(comments.map(\.mode) == [.scroll, .top, .bottom])
     #expect(throws: (any Error).self) { try CatalogDanmakuParser.parse(Data("<html>error</html>".utf8)) }
     #expect(throws: (any Error).self) { try CatalogDanmakuParser.parse(Data(repeating: 0, count: CatalogDanmakuParser.maximumBytes + 1)) }
+}
+
+/// A busy episode's file over the old 8 MB cap still loads instead of failing outright (#4209).
+@Test func catalogDanmakuFileOverTheOldCapLoads() throws {
+    // ~9 MB of XML comments, just over the old cap: it parses and thins to the comment limit.
+    let rows = (0..<60_000).map { "<d p=\"\(Double($0) * 0.05),1,25,16777215\">\(String(repeating: "x", count: 120))</d>" }
+    let data = Data(("<i>" + rows.joined() + "</i>").utf8)
+    #expect(data.count > 8 * 1024 * 1024)
+    let comments = try CatalogDanmakuParser.parse(data)
+    #expect(comments.count <= CatalogDanmakuParser.maximumComments)
+    #expect(comments.count > CatalogDanmakuParser.maximumComments - 500)
+}
+
+/// A list longer than the limit keeps comments to the end of the episode, thinning only the busy stretches (#1061).
+@Test func catalogDanmakuOverTheLimitStillReachesTheEnd() throws {
+    // 40,000 comments over 40 minutes in posting order, then 10 in a quiet stretch at the end.
+    let busy = (0..<40_000).map { (time: Double($0) * 0.06, text: "c\($0)") }
+    let quiet = (0..<10).map { (time: 3_000 + Double($0) * 4.5, text: "q\($0)") }
+    let rows = busy + quiet
+    let json = Data(("{\"comments\":[" + rows.map { "{\"p\":\"\($0.time),1,16777215,u\",\"m\":\"\($0.text)\"}" }.joined(separator: ",") + "]}").utf8)
+    let xml = Data(("<i>" + rows.map { "<d p=\"\($0.time),1,25,16777215\">\($0.text)</d>" }.joined() + "</i>").utf8)
+    for data in [json, xml] {
+        let comments = try CatalogDanmakuParser.parse(data)
+        #expect(comments.count <= CatalogDanmakuParser.maximumComments)
+        #expect(comments.count > CatalogDanmakuParser.maximumComments - 500)
+        #expect(comments.map(\.time) == comments.map(\.time).sorted())
+        // Every 5-second stretch of the busy part still has comments, up to its last minute.
+        let stretches = Set(comments.filter { $0.time < 2_400 }.map { Int($0.time / 5) })
+        #expect(stretches.count == 480)
+        // The quiet stretch keeps all of its comments.
+        #expect(comments.filter { $0.text.hasPrefix("q") }.count == 10)
+    }
 }
 
 @Test func catalogDanmakuAcceptsSelfHostedPrefixWithoutDuplicatingAPIVersion() throws {

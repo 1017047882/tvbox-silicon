@@ -22,6 +22,11 @@ public actor MangaRuntime {
         let host: MangaHost
         let info: MangaSourceInfo
         let revision: String
+<<<<<<< HEAD
+=======
+        /// The page being unscrambled (MangaRuntime.modify), which the next one waits for.
+        var modifying: Task<Void, Never>?
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         init(script: ScriptSession, host: MangaHost, info: MangaSourceInfo, revision: String) { self.script = script; self.host = host; self.info = info; self.revision = revision }
     }
     private var sessions: [String: Session] = [:]
@@ -51,8 +56,14 @@ public actor MangaRuntime {
         if let task = starting[key] { return try await task.value }
         sessions.removeValue(forKey: key)?.script.close()
         let task = Task { () throws -> Session in
+<<<<<<< HEAD
             let code = try MangaSources.shared.code(key)
             return try await Self.start(key: key, code: code, revision: installed.revision)
+=======
+            let code = try await MangaSources.shared.fetchedCode(key)
+            // Fetching a synced source's script records its revision.
+            return try await Self.start(key: key, code: code, revision: MangaSources.shared.installed(key)?.revision ?? installed.revision)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
         starting[key] = task
         defer { starting[key] = nil }
@@ -61,9 +72,15 @@ public actor MangaRuntime {
         return session
     }
 
+<<<<<<< HEAD
     private static func start(key: String, code: String, revision: String) async throws -> Session {
         let host = MangaHost(sourceKey: key)
         let profile = MangaLibrary.root.appendingPathComponent("Profiles/\(key)", isDirectory: true)
+=======
+    static func start(key: String, code: String, revision: String, profile: URL? = nil) async throws -> Session {
+        let host = MangaHost(sourceKey: key)
+        let profile = profile ?? MangaLibrary.root.appendingPathComponent("Profiles/\(key)", isDirectory: true)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         let script = try await ScriptSession.start(module: "assets://venera/prelude.js", supplied: [:], profile: profile, label: "manga \(key)", extension: host)
         guard let api = ScriptAssets.bundled("assets://venera/init.js") else { script.close(); throw TVError.unsupported(L10n.text("The comic source runtime is missing from this build.")) }
         // A global script, so its classes and `let`s (ComicSource, Network, ...) are globals the source can see.
@@ -78,9 +95,14 @@ public actor MangaRuntime {
         }
     }
 
+<<<<<<< HEAD
     /// @brief Evaluates a Venera call and unwraps its JSON on the caller's actor.
     /// @note The non-Sendable Foundation value stays on that actor; QuickJS work remains on its script thread.
     private static func call(_ script: ScriptSession, _ expression: String, seconds: Double, isolation: isolated (any Actor)? = #isolation) async throws -> Any? {
+=======
+    /// Evaluates a `__venera` call and unwraps its {value} or {error}.
+    private static func call(_ script: ScriptSession, _ expression: String, seconds: Double) async throws -> Any? {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         let envelope = await script.evaluate("Promise.resolve(\(expression)).then(value => JSON.stringify(value))", within: seconds)
         if let error = envelope["error"]?.string { throw TVError.unsupported(MangaRuntime.readable(error)) }
         guard let text = envelope["value"]?.string,
@@ -105,7 +127,11 @@ public actor MangaRuntime {
     /// Calls the source's function at `path` with JSON-able arguments.
     public func call(_ key: String, _ path: String, _ arguments: [Any?], seconds: Double = 60) async throws -> Any? {
         let session = try await session(key)
+<<<<<<< HEAD
         let started = TVInstant.now, since = Date()
+=======
+        let started = ContinuousClock.now, since = Date()
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         do {
             let value = try await Self.call(session.script, "__venera.call(\(Self.json(path)), \(Self.json(arguments.map { $0 ?? NSNull() })))", seconds: seconds)
             Diagnostics.shared.record(.info, "manga.call", "source=\(key) \(path) ok \(started.duration(to: .now))")
@@ -207,6 +233,21 @@ extension MangaRuntime {
     }
 
     public func details(_ key: String, id: String, fresh: Bool = false) async throws -> MangaDetails {
+<<<<<<< HEAD
+=======
+        do {
+            return try await onlineDetails(key, id: id, fresh: fresh)
+        } catch {
+            // A comic with cached chapters (#3700) opens offline from what was kept with them.
+            if !(error is CancellationError), let kept = ComicDownloadIndex.shared.details(comic: MangaComic.identity(source: key, id: id)) { return kept }
+            throw error
+        }
+    }
+
+    private func onlineDetails(_ key: String, id: String, fresh: Bool) async throws -> MangaDetails {
+        // A comic read from Cloud Files: its volumes are its chapters.
+        if ComicFiles.handles(key) { return try await ComicFiles.details(id) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         let kept = "\(key)|\(id)"
         if !fresh, let entry = detailsKept[kept], Date().timeIntervalSince(entry.date) < 30 * 60 { return entry.details }
         let details = try MangaDetails(try await call(key, "comic.loadInfo", [id], seconds: 120), id: id, source: key)
@@ -217,6 +258,12 @@ extension MangaRuntime {
 
     /// Page image addresses of a chapter (`nil` for a one-shot comic).
     public func pages(_ key: String, comic: String, chapter: String?) async throws -> [String] {
+<<<<<<< HEAD
+=======
+        // A chapter cached for reading offline (#3700) reads the pages it was cached with.
+        if let saved = ComicDownloadIndex.shared.pages(comic: MangaComic.identity(source: key, id: comic), chapter: chapter) { return saved }
+        if ComicFiles.handles(key) { return try await ComicFiles.pages(comic: comic, chapter: chapter) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         let id = "\(key)|\(comic)|\(chapter ?? "")"
         if let kept = pageLists[id], Date().timeIntervalSince(kept.date) < 30 * 60 { return kept.pages }
         // Long enough for a site's waits: 拷贝漫画's script sleeps 40 s per "too many requests".
@@ -296,11 +343,36 @@ extension MangaRuntime {
 
     /// Runs the config's modifyImage script on the decoded page.
     func modify(_ key: String, config: Int, image: CGImage) async throws -> CGImage {
+<<<<<<< HEAD
         let host = try await host(key)
         guard let input = host.bitmaps.add(image) else { return image }
         defer { host.bitmaps.clear() }
         let output = MangaValue.int(try await raw(key, "__venera.modify(\(config), \(input))", seconds: 30)) ?? input
         return host.bitmaps.image(output) ?? image
+=======
+        try await modify(in: session(key), config: config, image: image)
+    }
+
+    /// One page at a time per source: the scripts' images share the source's store, which is emptied after each
+    /// page. The reader loads several pages at once, and one page's cleanup used to drop the next page's image
+    /// before its script ran, so that page stayed scrambled (#836). The scripts run one at a time anyway.
+    func modify(in session: Session, config: Int, image: CGImage) async throws -> CGImage {
+        let previous = session.modifying
+        let work = Task {
+            await previous?.value
+            return try await Self.unscramble(session, config: config, image: image)
+        }
+        session.modifying = Task { _ = try? await work.value }
+        return try await work.value
+    }
+
+    private static func unscramble(_ session: Session, config: Int, image: CGImage) async throws -> CGImage {
+        let bitmaps = session.host.bitmaps
+        guard let input = bitmaps.add(image) else { return image }
+        defer { bitmaps.clear() }
+        let output = MangaValue.int(try await Self.call(session.script, "__venera.modify(\(config), \(input))", seconds: 30)) ?? input
+        return bitmaps.image(output) ?? image
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     func release(_ key: String, config: Int) async {

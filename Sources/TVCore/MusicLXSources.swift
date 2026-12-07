@@ -3,7 +3,7 @@ import Foundation
 /// LX Music (洛雪音乐) custom sources: scripts a listener imports that turn a catalog song ID into an
 /// audio address, as in LX Music's "custom source" setting. Yingxia ships none. Each runs on QuickJS
 /// with the `lx` object of LX Music desktop's user API (ScriptAssets/lx/lx.js), and the enabled ones
-/// are one more channel, `MusicProviderID.lx`, tried after the built-in channels. Nothing runs until
+/// are one more channel, `MusicProviderID.lx`, tried after the subscription's channels. Nothing runs until
 /// a source is imported, and a source's runtime starts only when a song first needs it.
 
 /// The comment LX Music reads at the top of a source: `@name`, `@description`, `@version`, `@author`, `@homepage`.
@@ -114,9 +114,14 @@ public struct LXSource: Codable, Identifiable, Hashable, Sendable {
     public var origin: URL?
     public var enabled: Bool
     public var added: Date
+    /// The script's SHA-256, which names a source imported from a file across devices (iCloud sync): the same file
+    /// imported on two devices is one source. Nil for sources added before it was kept; their file is read instead.
+    public var checksum: String?
 
-    public init(id: String = UUID().uuidString, info: LXSourceInfo, sources: [String: [String]], origin: URL?, enabled: Bool = true, added: Date = Date()) {
+    public init(id: String = UUID().uuidString, info: LXSourceInfo, sources: [String: [String]], origin: URL?, enabled: Bool = true, added: Date = Date(),
+                checksum: String? = nil) {
         self.id = id; self.info = info; self.sources = sources; self.origin = origin; self.enabled = enabled; self.added = added
+        self.checksum = checksum
     }
 
     /// The catalogs it can play, in the app's order.
@@ -126,6 +131,8 @@ public struct LXSource: Codable, Identifiable, Hashable, Sendable {
 /// The imported sources: a small list in user defaults and each script in a file.
 public final class LXSourceLibrary: @unchecked Sendable {
     public static let shared = LXSourceLibrary(folder: LXSourceLibrary.defaultFolder, defaults: .standard)
+    /// Posted on the main queue after a source is added, switched on or off, or removed.
+    public static let changed = Notification.Name("LXSourcesChanged")
     static var defaultFolder: URL {
         #if os(tvOS)
         // tvOS only permits Caches; a cleared script is fetched again from where it came from.
@@ -137,6 +144,15 @@ public final class LXSourceLibrary: @unchecked Sendable {
     static let defaultsKey = "musicLXSources"
     /// LX Music refuses larger scripts too.
     static let scriptLimit = 9_000_000
+
+    /// The text of `data` when it reads as an LX Music source: a script that opens with the comment LX Music reads, naming
+    /// the source (published ones all do, obfuscated ones too). A Listenify music extension can open with the same
+    /// comment; it defines `getSongInfo`.
+    public static func script(in data: Data) -> String? {
+        guard data.count <= scriptLimit, let script = String(data: data, encoding: .utf8),
+              MusicExtension.header(script)["name"] != nil, !script.contains("getSongInfo") else { return nil }
+        return script
+    }
 
     private let folder: URL
     private let defaults: UserDefaults
@@ -160,8 +176,17 @@ public final class LXSourceLibrary: @unchecked Sendable {
     @discardableResult
     public func add(script: String, origin: URL?, runtime: LXSourceRuntime = .shared) async throws -> LXSource {
         guard !script.isEmpty, script.utf8.count <= Self.scriptLimit else { throw TVError.unsupported(L10n.text("This file is not an LX Music source.")) }
+        // Adding a source again keeps one entry (#1177: people added the same file three times). The same text only turns
+        // it back on; a newer text from the address it came from replaces it in its place.
+        let previous = existing(script: script, origin: origin)
+        if let previous, (try? Data(contentsOf: file(previous.id))) == Data(script.utf8) {
+            if !previous.enabled { setEnabled(previous.id, true) }
+            return sources.first { $0.id == previous.id } ?? previous
+        }
         let info = LXSourceInfo(script: script)
-        var source = LXSource(info: info, sources: [:], origin: origin)
+        var source = LXSource(id: previous?.id ?? UUID().uuidString, info: info, sources: [:], origin: origin ?? previous?.origin,
+                              added: previous?.added ?? Date(), checksum: PluginChecksum.sha256(Data(script.utf8)))
+        if let previous { await runtime.close(previous.id) }
         let declared = try await runtime.start(source, script: script)
         source.sources = declared.filter { LXSourceKey.platform($0.key) != nil }
         guard !source.sources.isEmpty else {
@@ -170,7 +195,9 @@ public final class LXSourceLibrary: @unchecked Sendable {
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data(script.utf8).write(to: file(source.id), options: .atomic)
-        update { $0.append(source) }
+        update { list in
+            if let index = list.firstIndex(where: { $0.id == source.id }) { list[index] = source } else { list.append(source) }
+        }
         Diagnostics.shared.record(.info, "music", "lx source added: \(source.sources.keys.sorted().joined(separator: ","))")
         return source
     }
@@ -182,10 +209,45 @@ public final class LXSourceLibrary: @unchecked Sendable {
         if !enabled { Task { await LXSourceRuntime.shared.close(id) } }
     }
 
+    /// The source `script` was already added as: the same text, or a script fetched from the same address.
+    func existing(script: String, origin: URL?) -> LXSource? {
+        let text = Data(script.utf8)
+        return sources.first { source in
+            (origin != nil && source.origin == origin) || (try? Data(contentsOf: file(source.id))) == text
+        }
+    }
+
+    /// Asked first from the next song on (#1537): sources are asked in the list's order.
+    public func moveToTop(_ id: String) {
+        update { list in
+            guard let index = list.firstIndex(where: { $0.id == id }), index > 0 else { return }
+            list.insert(list.remove(at: index), at: 0)
+        }
+    }
+
     public func remove(_ id: String) {
         update { $0.removeAll { $0.id == id } }
         try? FileManager.default.removeItem(at: file(id))
         Task { await LXSourceRuntime.shared.close(id) }
+    }
+
+    /// Fetches the source's script again from its address and replaces it in place (#1436): the version, the catalogs
+    /// it covers, and the runtime all come from the newer text. A source with no address (imported from a file) has
+    /// nothing to fetch, so it cannot be updated. `changed` is false when the address still serves the same text.
+    @discardableResult
+    public func update(_ id: String, runtime: LXSourceRuntime = .shared,
+                       transport: MusicTransport = URLSessionMusicTransport()) async throws -> (source: LXSource, changed: Bool) {
+        guard let source = sources.first(where: { $0.id == id }), let origin = source.origin else {
+            throw TVError.unsupported(L10n.text("This source was imported from a file, so there is no address to update it from."))
+        }
+        let script = try await Self.download(origin, transport: transport)
+        // The same text: nothing to do (and a source switched off stays off).
+        guard (try? Data(contentsOf: file(id))) != Data(script.utf8) else { return (source, false) }
+        // `add` with the same origin replaces the entry in place, re-runs it, and rewrites the file. A newer text that
+        // fails to start throws and leaves the old copy in place.
+        var updated = try await add(script: script, origin: origin, runtime: runtime)
+        if !source.enabled, updated.enabled { setEnabled(id, false); updated.enabled = false }
+        return (updated, true)
     }
 
     /// The script, fetched again from its origin when the system cleared the copy.
@@ -209,15 +271,21 @@ public final class LXSourceLibrary: @unchecked Sendable {
         return text
     }
 
+<<<<<<< HEAD
     private func file(_ id: String) -> URL { folder.appendingPathComponent(id + ".js") }
+=======
+    func file(_ id: String) -> URL { folder.appending(path: id + ".js") }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 
-    private func update(_ change: (inout [LXSource]) -> Void) {
+    func update(_ change: (inout [LXSource]) -> Void) {
         lock.withLock {
             var list = cached ?? defaults.data(forKey: Self.defaultsKey).flatMap { try? JSONDecoder().decode([LXSource].self, from: $0) } ?? []
             change(&list)
             cached = list
             if let data = try? JSONEncoder().encode(list) { defaults.set(data, forKey: Self.defaultsKey) }
         }
+        // Settings › Subscriptions lists the sources too.
+        DispatchQueue.main.async { NotificationCenter.default.post(name: Self.changed, object: nil) }
     }
 }
 
@@ -282,7 +350,7 @@ public actor LXSourceRuntime {
 }
 
 /// The enabled LX sources as one channel: each source that covers the catalog is asked in turn.
-public struct LXMusicProvider: MusicStreamProvider {
+public struct LXMusicProvider: MusicStreamAlternatives {
     public let id = MusicProviderID.lx
     public let platforms: Set<MusicPlatform>
     let sources: [LXSource]
@@ -301,19 +369,66 @@ public struct LXMusicProvider: MusicStreamProvider {
     }
 
     public func resolve(_ songID: String, platform: MusicPlatform, track: MusicTrack?, quality: MusicAudioQuality) async throws -> ResolvedMusicStream {
+<<<<<<< HEAD
         let key = LXSourceKey.key(platform)
         let info = LXSourceKey.musicInfo(songID: songID, platform: platform, track: track)
         var failure = MusicProviderError.noResource
         for source in sources {
+=======
+        try await resolve(songID, platform: platform, track: track, quality: quality, skipping: [])
+    }
+
+    /// The first address a source gives, leaving out the sources named in `skipping` (by `upstream`).
+    func resolve(_ songID: String, platform: MusicPlatform, track: MusicTrack?, quality: MusicAudioQuality,
+                 skipping: Set<String>) async throws -> ResolvedMusicStream {
+        let key = LXSourceKey.key(platform)
+        let info = LXSourceKey.musicInfo(songID: songID, platform: platform, track: track)
+        var failure = MusicProviderError.noResource
+        for source in await ordered(for: platform) where !skipping.contains(Self.upstream(source)) {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             guard let declared = source.sources[key],
                   let tier = LXSourceKey.quality(from: declared, for: quality) else { continue }
             try Task.checkCancellation()
             try await health.admit("lx")
+            let healthKey = Self.healthKey(source, platform), started = Date()
             do {
                 let url = try await runtime.musicURL(source, library: library, key: key, quality: tier, musicInfo: info)
+<<<<<<< HEAD
                 return ResolvedMusicStream(url: url, claimedQuality: tier, upstream: "lx:" + source.info.name)
             } catch { failure = MusicProviderError(error) }
+=======
+                await health.record(healthKey, error: nil)
+                return ResolvedMusicStream(url: url, claimedQuality: tier, upstream: Self.upstream(source))
+            } catch {
+                failure = MusicProviderError(error)
+                // The channel's time ran out while this source was still thinking: that is this source's timeout, and the
+                // sources after it never got a turn.
+                let slow = failure == .cancelled && Date().timeIntervalSince(started) >= Self.slowAnswer
+                await health.record(healthKey, error: slow ? .timeout : failure)
+                if failure == .cancelled { throw failure }
+            }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
         throw failure
+    }
+
+    public static func upstream(_ source: LXSource) -> String { "lx:" + source.info.name }
+
+    /// One source's own record for one catalog, so a source that keeps failing or timing out is asked after the others
+    /// for a while (#1374), as a channel is: two failures in a row start a cooldown of a minute that doubles up to
+    /// half an hour, and its first answer clears it.
+    public static func healthKey(_ source: LXSource, _ platform: MusicPlatform) -> String {
+        MusicHealth.key(upstream(source), platform, .resolve)
+    }
+    /// A source cut off after this long was the slow one, not the listener skipping.
+    static let slowAnswer: TimeInterval = 6
+
+    /// The sources in the listener's order, those cooling down after the others.
+    func ordered(for platform: MusicPlatform) async -> [LXSource] {
+        var ready: [LXSource] = [], cooling: [LXSource] = []
+        for source in sources {
+            if await health.failing(Self.healthKey(source, platform)) { cooling.append(source) } else { ready.append(source) }
+        }
+        return ready + cooling
     }
 }

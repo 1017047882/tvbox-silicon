@@ -52,11 +52,35 @@ private func source(_ key: String) -> Site {
     #expect(hidden.contains(b, origin: origin))
 }
 
+/// `contains` reads a set kept beside the saved list, so a launch with thousands of hidden sources doesn't search the
+/// list once per source (report 39eb8ea19c38). Synced and moved lists keep it in step.
+@Test @MainActor func hiddenLookupFollowsSyncAndMoves() throws {
+    let suite = "hidden.lookup." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let hidden = HiddenSources(defaults: defaults)
+    let sites = (0..<3000).map { source("s\($0)") }
+    hidden.setHidden(Array(sites.prefix(2900)), origin: origin, hidden: true)
+    hidden.setHidden(Array(sites.prefix(10)), origin: origin, hidden: true)
+    #expect(hidden.savedKeys.count == 2900)
+    let visible = sites.filter { !hidden.contains($0, origin: origin) }
+    #expect(visible.map(\.key) == sites.suffix(100).map(\.key))
+    let synced = hidden.savedKeys
+    hidden.setHidden(sites, origin: origin, hidden: false)
+    #expect(!hidden.contains(sites[0], origin: origin))
+    hidden.adopt(synced)
+    #expect(hidden.contains(sites[0], origin: origin) && !hidden.contains(sites[2999], origin: origin))
+    let moved = URL(string: "https://two.example/a.json")!
+    hidden.moveOrigin(from: origin, to: moved)
+    #expect(hidden.contains(sites[0], origin: moved) && !hidden.contains(sites[0], origin: origin))
+    #expect(HiddenSources(defaults: defaults).contains(sites[1], origin: moved))
+}
+
 private struct Failure: Error {}
 
 /// Sources like those of Yingxia's own subscription.
-private let hongguo = Site(key: "builtin.hongguo", name: "Hongguo", type: 3, api: "https://example.com/hongguo.js", raw: ["yingxia": .object(["builtin": .bool(true)])])
-private let builtIns = [Site(key: "builtin.bilibili", name: "Bilibili", type: 3, api: "https://example.com/bili.js", raw: ["yingxia": .object(["builtin": .bool(true)])]), hongguo]
+private let drama = Site(key: "builtin.drama", name: "Drama", type: 3, api: "https://example.com/drama.js", raw: ["yingxia": .object(["builtin": .bool(true)])])
+private let builtIns = [Site(key: "builtin.bilibili", name: "Bilibili", type: 3, api: "https://example.com/bili.js", raw: ["yingxia": .object(["builtin": .bool(true)])]), drama]
 
 @Test @MainActor func failingSourcesGoRedWithoutBeingHidden() throws {
     let suite = "hidden.red." + UUID().uuidString
@@ -112,16 +136,16 @@ private let builtIns = [Site(key: "builtin.bilibili", name: "Bilibili", type: 3,
     defer { defaults.removePersistentDomain(forName: suite) }
     let hidden = HiddenSources(defaults: defaults)
     let site = source("a")
-    hidden.insert(hongguo, origin: origin)
+    hidden.insert(drama, origin: origin)
     hidden.insert(site, origin: origin)
     hidden.restoreBuiltIns([], origin: origin)
-    #expect(hidden.contains(hongguo, origin: origin))
+    #expect(hidden.contains(drama, origin: origin))
     let sites = [site] + builtIns
     hidden.restoreBuiltIns(sites, origin: origin)
-    #expect(!hidden.contains(hongguo, origin: origin))
+    #expect(!hidden.contains(drama, origin: origin))
     #expect(hidden.contains(site, origin: origin))
-    #expect(!HiddenSources(defaults: defaults).contains(hongguo, origin: origin))
-    hidden.toggle(hongguo, origin: origin)
+    #expect(!HiddenSources(defaults: defaults).contains(drama, origin: origin))
+    hidden.toggle(drama, origin: origin)
     hidden.restoreBuiltIns(sites, origin: origin)
-    #expect(hidden.contains(hongguo, origin: origin))
+    #expect(hidden.contains(drama, origin: origin))
 }

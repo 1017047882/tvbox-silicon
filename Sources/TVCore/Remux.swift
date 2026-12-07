@@ -26,16 +26,23 @@ public enum Remux {
             .contains((name as NSString).pathExtension.lowercased())
     }
 
+    /// Whether a file starting with these bytes is an MP4 (ISO base media) file: one that begins with its `ftyp` box.
+    public static func isMP4(_ head: Data) -> Bool {
+        let bytes = [UInt8](head.prefix(8))
+        return bytes.count == 8 && bytes[4..<8].elementsEqual(Array("ftyp".utf8))
+    }
+
     /// Whether repackaging shows a picture AVPlayer can't decode in the file itself, from its sample entries:
-    /// HEVC that an MP4 tags `hev1` (`dvhe`) plays inside HLS as it is, and VP9 is converted. AV1 isn't, as
-    /// FFmpeg here has no decoder for it.
+    /// HEVC that an MP4 tags `hev1` (`dvhe`) plays inside HLS as it is, and VP9 and ByteVC2 (`bvc2`, Hongguo, #957)
+    /// are converted. AV1 isn't, as FFmpeg here has no decoder for it.
     public static func showsPicture(_ codecs: [String]) -> Bool {
-        !codecs.isEmpty && codecs.allSatisfy { ["hev1", "dvhe", "vp09"].contains($0) }
+        !codecs.isEmpty && codecs.allSatisfy { ["hev1", "dvhe", "vp09", "bvc2"].contains($0) }
     }
 
     /// Opens the file and returns the address of its HLS master playlist on a loopback server. `subtitles`, the
     /// files beside it, are fetched (with `headers`) while the file opens and join its own subtitles. The picture
     /// waits for them at most `subtitleGrace` after the file is open; any later the player shows them itself
+<<<<<<< HEAD
     /// (`subtitleSources`, #576).
     public static func open(_ source: RemuxSource, subtitles: [ExternalSubtitle] = [], headers: [String: String] = [:]) async throws -> URL {
         try await open(source, subtitles: subtitles, headers: headers, session: .shared)
@@ -43,12 +50,27 @@ public enum Remux {
 
     static func open(_ original: RemuxSource, subtitles: [ExternalSubtitle], headers: [String: String], session subtitleSession: URLSession,
                      translator: (any SubtitleTranslating)? = SubtitleTranslation.translator) async throws -> URL {
+=======
+    /// (`subtitleSources`, #576). With `copyingPicture` it fails rather than convert the picture.
+    public static func open(_ source: RemuxSource, subtitles: [ExternalSubtitle] = [], headers: [String: String] = [:],
+                            copyingPicture: Bool = false) async throws -> URL {
+        try await open(source, subtitles: subtitles, headers: headers, session: .shared, copyingPicture: copyingPicture)
+    }
+
+    static func open(_ original: RemuxSource, subtitles: [ExternalSubtitle], headers: [String: String], session subtitleSession: URLSession,
+                     translator: (any SubtitleTranslating)? = SubtitleTranslation.translator, device: RemuxPlan.Device? = nil,
+                     copyingPicture: Bool = false) async throws -> URL {
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         // A Blu-ray or DVD image plays its main title.
         let source: RemuxSource
         do { source = try await DiscImage.title(original) ?? original }
         catch { await original.close(); throw error }
         let loading = Task { await SubtitleFile.load(subtitles, headers: headers, session: subtitleSession) }
+<<<<<<< HEAD
         let session = RemuxSession(source: source)
+=======
+        let session = RemuxSession(source: source, device: device, copyingPicture: copyingPicture)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         do { try await session.open() } catch { loading.cancel(); throw error }
         session.add(await waiting(for: loading, atMost: subtitleGrace))
         if let translator { await session.addTranslations(translator) }
@@ -63,6 +85,7 @@ public enum Remux {
     }
 
     /// How long an open file waits for its subtitle files once the picture is ready.
+<<<<<<< HEAD
     static let subtitleGrace: TVDelay = .seconds(2)
 
     /// The files `loading` fetched, or none if it takes longer than `limit` (it is cancelled then).
@@ -70,6 +93,15 @@ public enum Remux {
         await withTaskGroup(of: [SubtitleFile.Track]?.self) { group in
             group.addTask { await loading.value }
             group.addTask { try? await tvSleep(for: limit); return nil }
+=======
+    static let subtitleGrace: Duration = .seconds(2)
+
+    /// The files `loading` fetched, or none if it takes longer than `limit` (it is cancelled then).
+    static func waiting(for loading: Task<[SubtitleFile.Track], Never>, atMost limit: Duration) async -> [SubtitleFile.Track] {
+        await withTaskGroup(of: [SubtitleFile.Track]?.self) { group in
+            group.addTask { await loading.value }
+            group.addTask { try? await Task.sleep(for: limit); return nil }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
             let first = await group.next() ?? nil
             group.cancelAll()
             guard let first else {
@@ -85,15 +117,25 @@ public enum Remux {
     /// AVPlayer and shows the rest itself.
     public static func subtitleSources(_ url: URL) -> Set<URL> { session(url)?.subtitleSources ?? [] }
 
+<<<<<<< HEAD
+=======
+    /// Text renditions the player can draw independently, using cues already read for the stream. Names and
+    /// positions match its subtitle menu; bitmap tracks and translated twins are left to their own renderers.
+    public static func textSubtitles(_ url: URL) -> [RemuxTextSubtitleTrack] { session(url)?.textSubtitles ?? [] }
+
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// Whether `url` is served by the repackager: a file (`open`) or an HLS stream (`HLSRemux`).
     public static func isRemuxed(_ url: URL) -> Bool { identifier(url).map(RemuxStore.shared.contains) ?? false }
 
+    /// Whether the repackaged file has sound: a file AVPlayer hears none in is repackaged only when it does (#1774).
+    public static func hasSound(_ url: URL) -> Bool { session(url)?.plan.tracks.contains { $0.kind == .audio } ?? false }
+
     /// Whether `url` is an HLS stream the repackager serves (`HLSRemux`).
-    public static func isSegmented(_ url: URL) -> Bool { identifier(url).flatMap(RemuxStore.shared.segmented) != nil }
+    public static func isSegmented(_ url: URL) -> Bool { identifier(url).flatMap(RemuxStore.shared.stream) != nil }
 
     /// Whether the picture behind `url` is served as HDR (PQ or HLG), not converted to SDR.
     public static func isHDR(_ url: URL) -> Bool {
-        if let stream = identifier(url).flatMap(RemuxStore.shared.segmented) { return stream.copiesHDR }
+        if let stream = identifier(url).flatMap(RemuxStore.shared.stream) { return stream.copiesHDR }
         guard let plan = session(url)?.plan, plan.tracks.first?.kind == .video else { return false }
         return plan.videoRange != "SDR"
     }
@@ -102,6 +144,13 @@ public enum Remux {
     /// convert to SDR, so a device that refuses it refuses it again.
     public static func isDolbyVision(_ url: URL) -> Bool { session(url)?.plan.isDolbyVision ?? false }
 
+<<<<<<< HEAD
+=======
+    /// What the master playlist of the stream at `url` tells AVPlayer about its picture (codecs, size, frame
+    /// rate, range), for a failure report; nil when the repackager doesn't serve it.
+    public static func variant(_ url: URL) -> String? { session(url)?.variant }
+
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     /// An HDR or Dolby Vision picture served as it is: what an Apple TV switches its display to before AVPlayer
     /// opens it (in SDR mode AVPlayer refuses an HDR variant of an HLS stream).
     public struct HDRPicture: Sendable, Equatable {
@@ -112,6 +161,7 @@ public enum Remux {
         public let dolbyVision: Bool
     }
 
+<<<<<<< HEAD
     /// The picture behind `url` when it is served as HDR, not converted to SDR; nil otherwise.
     public static func hdrPicture(_ url: URL) -> HDRPicture? {
         guard let plan = session(url)?.plan, let video = plan.tracks.first, video.kind == .video, plan.videoRange != "SDR" else { return nil }
@@ -122,6 +172,23 @@ public enum Remux {
     /// The source's Dolby Vision profile when the picture behind `url` is served without it (profile 7, say).
     public static func droppedDolbyVision(_ url: URL) -> Int? {
         guard let track = session(url)?.plan.tracks.first, track.kind == .video, track.dolbyVision == .drop,
+=======
+    /// The picture behind `url` when it is served as HDR, not converted to SDR; nil otherwise. Dolby Vision when the
+    /// master playlist names it: profile 5, or profile 8 (and 7 made 8.1) on its HDR10 base, which AVKit shows in
+    /// Dolby Vision too. Asked for as HDR10, the TV stayed in HDR10 with "Match Dynamic Range for HDR Only" (#4390).
+    public static func hdrPicture(_ url: URL) -> HDRPicture? {
+        guard let session = session(url), let plan = session.plan, let video = plan.tracks.first, video.kind == .video,
+              plan.videoRange != "SDR" else { return nil }
+        return HDRPicture(width: video.stream.width, height: video.stream.height, frameRate: video.stream.frameRate,
+                          transfer: plan.videoRange == "HLG" ? 18 : 16,
+                          dolbyVision: plan.isDolbyVision || session.variant?.contains("dvh1.") == true)
+    }
+
+    /// The source's Dolby Vision profile when the picture behind `url` is served without it or as another profile
+    /// (profile 7 as 8.1).
+    public static func droppedDolbyVision(_ url: URL) -> Int? {
+        guard let track = session(url)?.plan.tracks.first, track.kind == .video, [.drop, .profile81].contains(track.dolbyVision),
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
               track.stream.doviProfile > 0 else { return nil }
         return track.stream.doviProfile
     }
@@ -133,6 +200,21 @@ public enum Remux {
         set { hdrLock.withLock { hdrRefused = newValue } }
     }
 
+    /// Set once AVPlayer refused a Dolby Vision 5 stream although the device reported HDR playback (a TV with HDR10
+    /// but no Dolby Vision, say): files opened after that convert Dolby Vision 5 to SDR. HDR10 still plays as HDR.
+    public static var refusesDolbyVision: Bool {
+        get { hdrLock.withLock { dolbyVisionRefused } }
+        set { hdrLock.withLock { dolbyVisionRefused = newValue } }
+    }
+
+    /// Whether the picture behind `url` is Dolby Vision 5 converted to SDR (`tvm_compose`) and that failed: a picture
+    /// couldn't be reshaped (decoded in software, say), or AVPlayer refused the result.
+    public static func dolbyVisionConversionFailed(_ url: URL, refused: Bool) -> Bool {
+        guard let session = session(url), let track = session.plan.tracks.first, track.kind == .video,
+              track.toneMap, track.stream.doviProfile == 5 else { return false }
+        return refused || session.dolbyVisionFailed
+    }
+
     /// Whether the screen is mirrored or recorded (AirPlay mirroring, a screen recording, a Mac showing the
     /// iPhone). iOS then refuses every HDR variant of an HLS stream (-17223), though it plays them again once
     /// that stops, so files opened meanwhile convert HDR pictures to SDR. The app sets it before each file opens.
@@ -142,6 +224,7 @@ public enum Remux {
     }
     private static let hdrLock = NSLock()
     nonisolated(unsafe) private static var hdrRefused = false
+    nonisolated(unsafe) private static var dolbyVisionRefused = false
     nonisolated(unsafe) private static var captured = false
 
     /// The address of the file behind `url` once the loopback server listens again, on a new port: iOS and tvOS
@@ -149,7 +232,19 @@ public enum Remux {
     /// the file was closed meanwhile.
     public static func relisten(_ url: URL) async throws -> URL? {
         guard let id = identifier(url), RemuxStore.shared.contains(id) else { return nil }
+<<<<<<< HEAD
         return try await RemuxServer.shared.base(replacing: url).appendingPathComponent("\(id)/master.m3u8")
+=======
+        let name = url.lastPathComponent == FLVLiveSession.implicitHLGMaster ? FLVLiveSession.implicitHLGMaster : "master.m3u8"
+        return try await RemuxServer.shared.base(replacing: url).appending(path: "\(id)/\(name)")
+    }
+
+    static func masterWithoutHLG(for url: URL) -> URL? {
+        guard url.lastPathComponent == "master.m3u8",
+              let id = identifier(url), let stream = RemuxStore.shared.stream(id) as? FLVLiveSession,
+              stream.masterWithoutHLG != nil else { return nil }
+        return url.deletingLastPathComponent().appending(path: FLVLiveSession.implicitHLGMaster)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 
     /// Stops reading and writing the file behind `url`.
@@ -160,23 +255,65 @@ public enum Remux {
 
     public static func transfer(for url: URL) -> (received: Int64, host: String?)? { session(url)?.source.transfer }
 
+    /// The server did not provide a byte range that can be used to read a file.
+    public struct NoByteRanges: LocalizedError {
+        public var errorDescription: String? { "no byte ranges" }
+    }
+
     /// A file behind an HTTP(S) link that answers byte ranges. One that sends the bytes asked for is read
     /// like a cloud drive's file, in parallel chunks. One that answers every range with the rest of the file
     /// (a plugin's drive proxy, which downloads it with its own threads) is read through one connection.
-    public static func httpSource(_ url: URL, headers: [String: String]) async throws -> RemuxSource {
-        try await httpSource(url, headers: headers, chunks: CloudByteStream.session, configuration: RangeConnection.configuration)
+    /// `renewal` gives a fresh link to the same file once this one is refused (an expired signed link): the episode
+    /// resolved again (`LinkRenewal`). Without it a refused link ended playback for good (`read offset=… HTTP 403`).
+    public static func httpSource(_ url: URL, headers: [String: String], renewal: (@Sendable () async -> CloudStreams.Source?)? = nil) async throws -> RemuxSource {
+        try await httpSource(url, headers: headers, chunks: CloudByteStream.session, configuration: RangeConnection.configuration, renewal: renewal)
     }
 
-    static func httpSource(_ url: URL, headers: [String: String], chunks: URLSession, configuration: URLSessionConfiguration) async throws -> RemuxSource {
+    static func httpSource(_ url: URL, headers: [String: String], chunks: URLSession, configuration: URLSessionConfiguration,
+                           renewal: (@Sendable () async -> CloudStreams.Source?)? = nil) async throws -> RemuxSource {
         let counter = CloudCounter()
         let probe = try await RangeConnection.open(url, headers: headers, from: 0, through: 1, configuration: configuration, counter: counter)
         if probe.last > 1 {
+<<<<<<< HEAD
             Diagnostics.shared.record(.info, "remux", "link sends the rest of the file host=\(url.host ?? "-") length=\(probe.length)")
             return StreamingRemuxSource(url: url, headers: headers, configuration: configuration, counter: counter, first: probe)
+=======
+            Diagnostics.shared.record(.info, "remux", "link sends the rest of the file host=\(url.host() ?? "-") length=\(probe.length)")
+            return StreamingRemuxSource(url: url, headers: headers, configuration: configuration, counter: counter, first: probe, renewal: renewal)
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
         }
         probe.close()
         let source = CloudStreams.Source(url: url, headers: headers, length: Int(probe.length), name: url.lastPathComponent)
-        return CloudRemuxSource(stream: CloudByteStream(source: source, session: chunks, rewritesSampleEntries: false, refresh: { nil }))
+        return CloudRemuxSource(stream: CloudByteStream(source: source, session: chunks, rewritesSampleEntries: false, refresh: { nil }, renewal: renewal))
+    }
+
+    /// Whether an address is a server inside this app that doesn't name the file it sends: a plugin's own
+    /// loopback proxy (`http://127.0.0.1:19981/chunk?…`, #776). Only its first bytes say what it holds.
+    public static func hidesName(_ url: URL) -> Bool {
+        url.scheme == "http" && ["127.0.0.1", "localhost"].contains(url.host() ?? "") && url.pathExtension.isEmpty && !isRemuxed(url)
+    }
+
+    /// The file behind a link when its first bytes are a container the repackager opens and AVPlayer doesn't
+    /// (`handles`, or what `accepting` takes); nil for anything else, and for a link that answers no byte ranges.
+    public static func sniffedSource(_ url: URL, headers: [String: String], accepting: (Data) -> Bool = handles(_:),
+                                     renewal: (@Sendable () async -> CloudStreams.Source?)? = nil) async -> RemuxSource? {
+        await sniffedSource(url, headers: headers, chunks: CloudByteStream.session, configuration: RangeConnection.configuration, accepting: accepting, renewal: renewal)
+    }
+
+    static func sniffedSource(_ url: URL, headers: [String: String], chunks: URLSession, configuration: URLSessionConfiguration,
+                              accepting: (Data) -> Bool = handles(_:), renewal: (@Sendable () async -> CloudStreams.Source?)? = nil) async -> RemuxSource? {
+        let counter = CloudCounter()
+        guard let probe = try? await RangeConnection.open(url, headers: headers, from: 0, through: 15, configuration: configuration, counter: counter) else { return nil }
+        var head = Data()
+        while head.count < 16, let data = try? await probe.read(at: Int64(head.count), count: 16 - head.count, readThrough: 0), !data.isEmpty { head.append(data) }
+        guard accepting(head) else { probe.close(); return nil }
+        if probe.last > 15 {
+            Diagnostics.shared.record(.info, "remux", "link sends the rest of the file host=\(url.host() ?? "-") length=\(probe.length)")
+            return StreamingRemuxSource(url: url, headers: headers, configuration: configuration, counter: counter, first: probe, renewal: renewal)
+        }
+        probe.close()
+        let source = CloudStreams.Source(url: url, headers: headers, length: Int(probe.length), name: url.lastPathComponent)
+        return CloudRemuxSource(stream: CloudByteStream(source: source, session: chunks, rewritesSampleEntries: false, refresh: { nil }, renewal: renewal))
     }
 
     /// A file on this device.
@@ -199,7 +336,28 @@ struct CloudRemuxSource: RemuxSource {
     }
     func read(at offset: Int64, count: Int) async throws -> Data { try await stream.read(at: Int(offset), count: count) }
     var transfer: (received: Int64, host: String?)? { (stream.counter.value, stream.host) }
+    func learned(duration seconds: Double) async { await stream.setDuration(seconds) }
     func close() async { await stream.clear() }
+}
+
+/// A file the repackager reads while AVPlayer still plays it, from the same stream (`CloudStreams`): closing it leaves
+/// that stream to the player until the repackaged file takes over (`adopt`). A look that finds nothing worth
+/// repackaging then doesn't stop the stream under the playing video.
+public final class SharedRemuxSource: RemuxSource, @unchecked Sendable {
+    private let base: any RemuxSource
+    private let lock = NSLock()
+    private var adopted = false
+    public init(_ base: any RemuxSource) { self.base = base }
+    public var length: Int64 { base.length }
+    public func read(at offset: Int64, count: Int) async throws -> Data { try await base.read(at: offset, count: count) }
+    public var transfer: (received: Int64, host: String?)? { base.transfer }
+    public func learned(duration seconds: Double) async { await base.learned(duration: seconds) }
+    /// The repackaged file plays now: closing it closes the stream.
+    public func adopt() { lock.withLock { adopted = true } }
+    public func close() async {
+        guard lock.withLock({ adopted }) else { return }
+        await base.close()
+    }
 }
 
 /// A link that answers every range with the rest of the file, as a plugin's drive proxy does: it downloads
@@ -210,18 +368,24 @@ struct CloudRemuxSource: RemuxSource {
 final class StreamingRemuxSource: RemuxSource, @unchecked Sendable {
     static let readThrough: Int64 = 8 << 20
     static let kept = 2
+    /// The first wait before a response that couldn't open is asked for again.
+    nonisolated(unsafe) static var retryBase = 0.5
     let length: Int64
-    private let url: URL
-    private let headers: [String: String]
+    private var url: URL
+    private var headers: [String: String]
     private let configuration: URLSessionConfiguration
     private let counter: CloudCounter
+    private let renewal: (@Sendable () async -> CloudStreams.Source?)?
     private let lock = NSLock()
     /// The open responses, the one read last at the end.
     private var connections: [RangeConnection]
     private var closed = false
+    /// When the link was last renewed: at most once a minute.
+    private var renewedAt: Date?
 
-    init(url: URL, headers: [String: String], configuration: URLSessionConfiguration, counter: CloudCounter, first: RangeConnection) {
-        self.url = url; self.headers = headers; self.configuration = configuration; self.counter = counter
+    init(url: URL, headers: [String: String], configuration: URLSessionConfiguration, counter: CloudCounter, first: RangeConnection,
+         renewal: (@Sendable () async -> CloudStreams.Source?)? = nil) {
+        self.url = url; self.headers = headers; self.configuration = configuration; self.counter = counter; self.renewal = renewal
         length = first.length; connections = [first]
     }
 
@@ -244,7 +408,7 @@ final class StreamingRemuxSource: RemuxSource, @unchecked Sendable {
             try Task.checkCancellation()
             lock.withLock { connections.count >= Self.kept ? connections.removeFirst() : nil }?.close()
             Diagnostics.shared.record(.debug, "remux", "link reopened at=\(offset)")
-            let next = try await RangeConnection.open(url, headers: headers, from: offset, configuration: configuration, counter: counter)
+            let next = try await reopen(at: offset)
             let stale: Bool = lock.withLock {
                 if closed { return true }
                 connections.append(next)
@@ -254,7 +418,43 @@ final class StreamingRemuxSource: RemuxSource, @unchecked Sendable {
         }
     }
 
+<<<<<<< HEAD
     var transfer: (received: Int64, host: String?)? { (counter.value, url.host) }
+=======
+    /// A response from `offset`. A connection that drops or times out, and a server's passing error, are tried again a
+    /// little later; a plugin's loopback proxy that stopped listening is asked where it listens now; a refused link is
+    /// renewed. Anything else, or the same failure a few times over, fails the read.
+    private func reopen(at offset: Int64) async throws -> RangeConnection {
+        var backoff = Backoff(base: Self.retryBase, ceiling: 4, attempts: 3)
+        while true {
+            let (address, fields) = lock.withLock { (url, headers) }
+            do { return try await RangeConnection.open(address, headers: fields, from: offset, configuration: configuration, counter: counter) }
+            catch {
+                if TransientRetry.isCancellation(error) || Task.isCancelled { throw error }
+                if TransientRetry.urlCode(error) == .cannotConnectToHost, EmbeddedJarHost.isPluginProxy(address),
+                   let moved = try? await EmbeddedJarHost.shared.recoverProxy(address), moved != address {
+                    Diagnostics.shared.record(.warning, "remux", "plugin proxy listens again port=\(moved.port ?? 0)")
+                    lock.withLock { url = moved }
+                    continue
+                }
+                if TransientRetry.isExpired(error), let renewal, lock.withLock({ renewedAt.map { Date().timeIntervalSince($0) > 60 } ?? true }) {
+                    lock.withLock { renewedAt = Date() }
+                    if let fresh = await renewal(), Int64(fresh.length) == length, fresh.url != address {
+                        Diagnostics.shared.record(.info, "remux", "link renewed host=\(fresh.url.host() ?? "-")")
+                        lock.withLock { url = fresh.url; headers = fresh.headers }
+                        continue
+                    }
+                    Diagnostics.shared.record(.warning, "remux", "link refused and not renewed host=\(address.host() ?? "-")")
+                }
+                guard TransientRetry.isTransient(error), let wait = backoff.next() else { throw error }
+                Diagnostics.shared.record(.debug, "remux", "link reopen at=\(offset) \(Diagnostics.describe(error)); again in \(wait) s")
+                try await Task.sleep(for: .seconds(wait))
+            }
+        }
+    }
+
+    var transfer: (received: Int64, host: String?)? { (counter.value, lock.withLock { url.host() }) }
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 
     func close() async {
         lock.withLock {
@@ -408,7 +608,7 @@ final class RangeConnection: NSObject, URLSessionDataDelegate, @unchecked Sendab
         guard status == 206, let match = range?.tvFirstMatch(#"^bytes (\d+)-(\d+)/(\d+)$"#), Int64(match[1]) == first,
               let end = Int64(match[2]), let total = Int64(match[3]), end < total else {
             completionHandler(.cancel)
-            self.end(status >= 400 ? TVError.http(status) : TVError.unsupported("no byte ranges"))
+            self.end(status >= 400 ? TVError.http(status) : Remux.NoByteRanges())
             return
         }
         let opening = lock.withLock {
@@ -463,6 +663,18 @@ protocol RemuxStored: AnyObject, Sendable {
 
 extension RemuxSession: RemuxStored {}
 
+/// A stream served as HLS whose segments are made on the way (`HLSRemuxSession`, `FLVLiveSession`): a master
+/// playlist, a media playlist per track (0 video, 1 audio), and `<track>-<segment>.mp4` initialization segments for
+/// the discontinuity beginning at that segment and `<track>-<segment>.m4s` segments.
+protocol SegmentedStream: RemuxStored {
+    var master: String { get }
+    /// The picture is HDR, copied as it is.
+    var copiesHDR: Bool { get }
+    func playlist(_ track: Int) async -> String?
+    func initialization(track: Int, index: Int) async throws -> Data
+    func segment(track: Int, index: Int) async throws -> Data
+}
+
 /// The open files and streams; the oldest is closed when a fourth opens (an episode queued behind another holds two).
 final class RemuxStore: @unchecked Sendable {
     static let shared = RemuxStore()
@@ -481,6 +693,7 @@ final class RemuxStore: @unchecked Sendable {
     }
     func session(_ id: String) -> RemuxSession? { lock.withLock { sessions[id] as? RemuxSession } }
     func segmented(_ id: String) -> HLSRemuxSession? { lock.withLock { sessions[id] as? HLSRemuxSession } }
+    func stream(_ id: String) -> (any SegmentedStream)? { lock.withLock { sessions[id] as? any SegmentedStream } }
     func contains(_ id: String) -> Bool { lock.withLock { sessions[id] != nil } }
     func remove(_ id: String) -> (any RemuxStored)? {
         lock.withLock {
@@ -566,12 +779,14 @@ actor RemuxServer {
         let head = fields[0] == "HEAD"
         let parts = String(fields[1]).components(separatedBy: "?")[0].split(separator: "/").map(String.init)
         guard parts.count == 3, parts[0] == token else { return send(connection, status: 404) }
-        if let stream = RemuxStore.shared.segmented(parts[1]) { return serve(connection, file: parts[2], head: head, of: stream) }
+        if let stream = RemuxStore.shared.stream(parts[1]) { return serve(connection, file: parts[2], head: head, of: stream) }
         guard let session = RemuxStore.shared.session(parts[1]) else { return send(connection, status: 404) }
         let file = parts[2], name = (file as NSString).deletingPathExtension
         switch (file as NSString).pathExtension {
         case "m3u8":
-            let text = name == "master" ? session.master : Int(name).flatMap { session.playlists[$0] }
+            let text = name == "master" ? session.master
+                : name == RemuxPlan.iFramesBase ? session.iFrames
+                : Int(name).flatMap { session.playlists[$0] }
             guard let text else { return send(connection, status: 404) }
             send(connection, status: 200, body: head ? Data() : Data(text.utf8), length: text.utf8.count, mime: "application/vnd.apple.mpegurl")
         case "mp4":
@@ -588,16 +803,18 @@ actor RemuxServer {
         }
     }
 
-    /// An HLS stream's playlists, and its segments once repackaged (`HLSRemuxSession`): `<track>-<segment>.mp4` is the
+    /// An HLS stream's playlists, and its segments once repackaged (`SegmentedStream`): `<track>-<segment>.mp4` is the
     /// initialization segment of the discontinuity beginning there, `<track>-<segment>.m4s` the segment.
-    private nonisolated static func serve(_ connection: NWConnection, file: String, head: Bool, of stream: HLSRemuxSession) {
+    private nonisolated static func serve(_ connection: NWConnection, file: String, head: Bool, of stream: any SegmentedStream) {
         let name = (file as NSString).deletingPathExtension
         switch (file as NSString).pathExtension {
         case "m3u8":
             // A live stream's playlist is read again before it is answered.
             Task {
                 var text: String?
-                if name == "master" { text = stream.master } else if let track = Int(name) { text = await stream.playlist(track) }
+                if name == "master" { text = stream.master }
+                else if file == FLVLiveSession.implicitHLGMaster { text = (stream as? FLVLiveSession)?.masterWithoutHLG }
+                else if let track = Int(name) { text = await stream.playlist(track) }
                 guard let text else { return send(connection, status: 404) }
                 send(connection, status: 200, body: head ? Data() : Data(text.utf8), length: text.utf8.count, mime: "application/vnd.apple.mpegurl")
             }
@@ -643,7 +860,12 @@ actor RemuxServer {
                         try await write(Data(header.utf8), to: connection)
                     }
                     offset += bytes.count
-                    try await write(Data(String(bytes.count, radix: 16).utf8) + Data("\r\n".utf8) + bytes + Data("\r\n".utf8), to: connection)
+                    // The chunk's size line, its bytes and its end go out as three sends, in order: joining them copied each
+                    // read (up to `RemuxSegment.readSize`) into a new buffer, and on a phone short of memory that
+                    // allocation trapped (d8ea366ee165, a015dc6bae28, 85ccf66417f4). The last send paces the loop.
+                    connection.send(content: Data("\(String(bytes.count, radix: 16))\r\n".utf8), completion: .idempotent)
+                    connection.send(content: bytes, completion: .idempotent)
+                    try await write(Data("\r\n".utf8), to: connection)
                 }
                 if !started {
                     // An empty segment (a subtitle one without cues has its header at least).

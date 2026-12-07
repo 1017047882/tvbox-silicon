@@ -1,7 +1,8 @@
 import Foundation
 
 /// Turns a catalog song ID into a temporary audio address. A provider's answer is only a claim:
-/// `MusicProber` reads what the address actually serves.
+/// `MusicProber` reads what the address actually serves. The app holds no service's own logic: providers are
+/// the subscription's channels (`CloudMusicProvider`) and the scripts the listener imports.
 public protocol MusicStreamProvider: Sendable {
     var id: MusicProviderID { get }
     var platforms: Set<MusicPlatform> { get }
@@ -10,11 +11,23 @@ public protocol MusicStreamProvider: Sendable {
     func resolve(_ songID: String, platform: MusicPlatform, quality: MusicAudioQuality) async throws -> ResolvedMusicStream
     /// The same, for providers that also want the song's title and artist (LX Music sources).
     func resolve(_ songID: String, platform: MusicPlatform, track: MusicTrack?, quality: MusicAudioQuality) async throws -> ResolvedMusicStream
+<<<<<<< HEAD
+=======
+}
+
+/// A channel that asks several sources in turn (the LX Music sources). The address one source gives can still fail
+/// to play (its server is down) or be a 30-second preview, so the resolver asks again without the sources whose
+/// address it already turned down, named by `ResolvedMusicStream.upstream`.
+protocol MusicStreamAlternatives: MusicStreamProvider {
+    func resolve(_ songID: String, platform: MusicPlatform, track: MusicTrack?, quality: MusicAudioQuality,
+                 skipping: Set<String>) async throws -> ResolvedMusicStream
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
 }
 
 extension MusicStreamProvider {
     public func resolve(_ songID: String, platform: MusicPlatform, track: MusicTrack?, quality: MusicAudioQuality) async throws -> ResolvedMusicStream {
         try await resolve(songID, platform: platform, quality: quality)
+<<<<<<< HEAD
     }
 }
 
@@ -226,5 +239,7 @@ public struct XinghaiProvider: MusicStreamProvider {
         guard let address = json["url"]?.string ?? json[path: "data", "url"]?.string, !address.isEmpty,
               let url = URL(string: address), url.host != nil else { throw MusicProviderError.noResource }
         return ResolvedMusicStream(url: url, claimedQuality: json["quality"]?.string, resolvedAt: now, upstream: "xinghai")
+=======
+>>>>>>> ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43
     }
 }
