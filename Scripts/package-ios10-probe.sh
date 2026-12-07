@@ -60,7 +60,7 @@ plutil -lint "$OBJC_APP/Info.plist" > /dev/null
 # ---------- Swift 验证 App（嵌入 SwiftSupport 运行时） ----------
 echo "==> 编译 Swift 验证 App"
 xcrun -sdk iphoneos swiftc -O -target "arm64-apple-ios${MIN_OS}" -sdk "$SDK_PATH" \
-  -rpath @executable_path/Frameworks \
+  -Xlinker -rpath -Xlinker @executable_path/Frameworks \
   Legacy/P0Probe/Swift/main.swift -o "$BUILD/YingxiaP0Swift"
 
 SWIFT_APP="$BUILD/YingxiaP0Swift.app"
