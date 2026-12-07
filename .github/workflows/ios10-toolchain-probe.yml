@@ -33,7 +33,7 @@ jobs:
       - name: Run probes and write report
         shell: bash
         run: |
-          set -uo pipefail
+          set -o pipefail
           mkdir -p probe-build
           SUM="$GITHUB_STEP_SUMMARY"
           SDK_PATH="$(xcrun -sdk iphoneos --show-sdk-path)"
@@ -116,7 +116,7 @@ jobs:
             if [ "$rc_swift103" -eq 0 ]; then
               echo '- 结果：**编译通过**'
             else
-              echo "- 结果：**编译失败**（exit $rc_swift103）"
+              echo "- 结果：**编译失败** (exit ${rc_swift103})"
             fi
             echo '```text'
             grep -E 'error|warning|supported deployment' probe-build/swift103.log | head -15 || echo '(无警告/错误行)'
@@ -147,7 +147,7 @@ jobs:
             if [ "$rc_swift120" -eq 0 ]; then
               echo '- 结果：**编译通过**'
             else
-              echo "- 结果：**编译失败**（exit $rc_swift120）"
+              echo "- 结果：**编译失败** (exit ${rc_swift120})"
             fi
             echo '```text'
             grep -E 'supported deployment|warning' probe-build/swift120.log | head -8 || echo '(无警告行)'
@@ -193,7 +193,7 @@ jobs:
             if [ "$rc_objc" -eq 0 ]; then
               echo '- 结果：**编译通过**'
             else
-              echo "- 结果：**编译失败**（exit $rc_objc）"
+              echo "- 结果：**编译失败** (exit ${rc_objc})"
             fi
             echo '```text'
             grep -E 'error|warning' probe-build/objc103.log | head -10 || echo '(无警告/错误行)'
