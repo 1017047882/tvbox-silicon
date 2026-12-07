@@ -1,0 +1,332 @@
+name: iOS 10.3 toolchain probe
+
+# 一次性探针：确认 GitHub Actions macOS runner 的新工具链能否产出
+# 可运行于 iOS 10.3（iPad mini 2）的二进制。手动触发。
+#
+# 探针项：
+#   A. Swift 编译器 (swiftc) -target arm64-apple-ios10.3 是否接受，
+#      以及产物真实记录的 minOS（可能被 clamp 到 Swift 支持下限）。
+#   B. 对照组：target ios12.0 编译，从编译器警告读出 supported range。
+#   C. Objective-C / clang -miphoneos-version-min=10.3 是否接受及产物 minOS。
+#   D. Swift availability 检查：新 SDK 中的 iOS 13+ API 无守卫应报错，
+#      #available 守卫应通过（保证新 SDK 下不误用旧系统不存在的 API）。
+#   E. vtool 改写产物 build version 到 10.3（低 target 兜底 hack）是否可行。
+#   F. 最老已安装 Xcode 对照编译（评估不同工具链差异）。
+#   G. 产物 otool -L：Swift 运行时依赖（iOS 10.3 无内置 Swift 5 ABI，
+#      需嵌入 SwiftSupport，真机验证项）。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe toolchain for arm64-apple-ios10.3
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Run probes and write report
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p probe-build
+          SUM="$GITHUB_STEP_SUMMARY"
+          SDK_PATH="$(xcrun -sdk iphoneos --show-sdk-path)"
+
+          {
+            echo '# iOS 10.3 工具链探针报告'
+            echo
+            echo '## 运行环境'
+            echo "- CPU: $(uname -m), macOS $(sw_vers -productVersion)"
+            echo "- 默认 Xcode: $(xcodebuild -version | tr '\n' ' ')"
+            echo "- iPhoneOS SDK: $(xcrun -sdk iphoneos --show-sdk-version) ($(xcodebuild -version | head -1 | awk '{print $2}'))"
+            echo
+            echo '## 已安装的 Xcode'
+            for x in /Applications/Xcode*.app; do
+              v="$(defaults read "$x/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null || echo '?')"
+              echo "- $(basename "$x") → Xcode $v"
+            done
+          } | tee -a "$SUM"
+
+          # ---- 探针 A：Swift @ ios10.3 ----
+          cat > probe-build/main.swift <<'SWIFT'
+          import UIKit
+          import AVKit
+
+          final class CatalogCell: UICollectionViewCell {
+              let titleLabel = UILabel()
+              override init(frame: CGRect) {
+                  super.init(frame: frame)
+                  titleLabel.frame = contentView.bounds
+                  titleLabel.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                  contentView.addSubview(titleLabel)
+              }
+              required init?(coder: NSCoder) { fatalError("unsupported") }
+          }
+
+          final class CatalogController: UICollectionViewController {
+              init() {
+                  super.init(collectionViewLayout: UICollectionViewFlowLayout())
+                  collectionView?.register(CatalogCell.self, forCellWithReuseIdentifier: "cell")
+              }
+              required init?(coder: NSCoder) { fatalError("unsupported") }
+              override func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { 12 }
+              override func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+                  let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "cell", for: indexPath) as! CatalogCell
+                  cell.titleLabel.text = "Item \(indexPath.item)"
+                  return cell
+              }
+          }
+
+          final class AppDelegate: UIResponder, UIApplicationDelegate {
+              var window: UIWindow?
+              func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+                  let task = URLSession(configuration: .default).dataTask(with: URL(string: "https://example.com/catalog.json")!) { _, _, _ in
+                      DispatchQueue.main.async {}
+                  }
+                  task.resume()
+                  let queue = OperationQueue()
+                  queue.maxConcurrentOperationCount = 2
+                  let player = AVPlayer(url: URL(string: "https://example.com/stream.m3u8")!)
+                  let playerController = AVPlayerViewController()
+                  playerController.player = player
+                  let window = UIWindow(frame: UIScreen.main.bounds)
+                  window.rootViewController = playerController
+                  window.makeKeyAndVisible()
+                  self.window = window
+                  return true
+              }
+          }
+
+          UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(AppDelegate.self))
+          SWIFT
+
+          rc_swift103=1
+          if xcrun -sdk iphoneos swiftc -O -target arm64-apple-ios10.3 -sdk "$SDK_PATH" probe-build/main.swift -o probe-build/probe103 > probe-build/swift103.log 2>&1; then
+            rc_swift103=0
+          fi
+          {
+            echo
+            echo '## 探针 A：Swift @ arm64-apple-ios10.3（默认 Xcode）'
+            if [ "$rc_swift103" -eq 0 ]; then
+              echo '- 结果：**编译通过**'
+            else
+              echo "- 结果：**编译失败**（exit $rc_swift103）"
+            fi
+            echo '```text'
+            grep -E 'error|warning|supported deployment' probe-build/swift103.log | head -15 || echo '(无警告/错误行)'
+            echo '```'
+          } | tee -a "$SUM"
+
+          if [ "$rc_swift103" -eq 0 ]; then
+            {
+              echo '### 探针 A 产物检查'
+              echo '```text'
+              echo '--- vtool -show (实际 minOS) ---'
+              vtool -show probe-build/probe103 2>&1 | head -14
+              echo '--- otool -L 关键依赖 ---'
+              otool -L probe-build/probe103 | grep -E 'swift|UIKit|AVFoundation|AVKit' | head -10
+              echo '```'
+            } | tee -a "$SUM"
+          fi
+
+          # ---- 探针 B：对照 target ios12.0，读 supported range ----
+          if xcrun -sdk iphoneos swiftc -O -target arm64-apple-ios12.0 -sdk "$SDK_PATH" probe-build/main.swift -o probe-build/probe120 > probe-build/swift120.log 2>&1; then
+            rc_swift120=0
+          else
+            rc_swift120=1
+          fi
+          {
+            echo
+            echo '## 探针 B：对照 Swift @ arm64-apple-ios12.0'
+            if [ "$rc_swift120" -eq 0 ]; then
+              echo '- 结果：**编译通过**'
+            else
+              echo "- 结果：**编译失败**（exit $rc_swift120）"
+            fi
+            echo '```text'
+            grep -E 'supported deployment|warning' probe-build/swift120.log | head -8 || echo '(无警告行)'
+            echo '```'
+          } | tee -a "$SUM"
+
+          # ---- 探针 C：Objective-C @ 10.3 ----
+          cat > probe-build/probe.m <<'OBJC'
+          #import <UIKit/UIKit.h>
+          #import <AVKit/AVKit.h>
+
+          @interface ProbeAppDelegate : UIResponder <UIApplicationDelegate>
+          @property (strong, nonatomic) UIWindow *window;
+          @end
+
+          @implementation ProbeAppDelegate
+          - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+              AVPlayerViewController *controller = [[AVPlayerViewController alloc] init];
+              controller.player = [AVPlayer playerWithURL:[NSURL URLWithString:@"https://example.com/stream.m3u8"]];
+              NSURLSession *session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration defaultSessionConfiguration]];
+              [[session dataTaskWithURL:[NSURL URLWithString:@"https://example.com/catalog.json"]] resume];
+              self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+              self.window.rootViewController = controller;
+              [self.window makeKeyAndVisible];
+              return YES;
+          }
+          @end
+
+          int main(int argc, char * argv[]) {
+              @autoreleasepool {
+                  return UIApplicationMain(argc, argv, nil, NSStringFromClass([ProbeAppDelegate class]));
+              }
+          }
+          OBJC
+
+          rc_objc=1
+          if xcrun -sdk iphoneos clang -fobjc-arc -miphoneos-version-min=10.3 -framework UIKit -framework AVKit -framework Foundation -lobjc probe-build/probe.m -o probe-build/probe_objc > probe-build/objc103.log 2>&1; then
+            rc_objc=0
+          fi
+          {
+            echo
+            echo '## 探针 C：Objective-C @ min 10.3（默认 Xcode）'
+            if [ "$rc_objc" -eq 0 ]; then
+              echo '- 结果：**编译通过**'
+            else
+              echo "- 结果：**编译失败**（exit $rc_objc）"
+            fi
+            echo '```text'
+            grep -E 'error|warning' probe-build/objc103.log | head -10 || echo '(无警告/错误行)'
+            echo '```'
+          } | tee -a "$SUM"
+
+          if [ "$rc_objc" -eq 0 ]; then
+            {
+              echo '### 探针 C 产物检查'
+              echo '```text'
+              vtool -show probe-build/probe_objc 2>&1 | head -14
+              echo '```'
+            } | tee -a "$SUM"
+          fi
+
+          # ---- 探针 D：unguarded availability ----
+          cat > probe-build/bad.swift <<'SWIFT'
+          import UIKit
+          func makeLayout() -> UICollectionViewLayout {
+              return UICollectionViewCompositionalLayout { _, _ in nil }
+          }
+          SWIFT
+          cat > probe-build/guarded.swift <<'SWIFT'
+          import UIKit
+          func makeLayout() -> UICollectionViewLayout {
+              if #available(iOS 13.0, *) {
+                  return UICollectionViewCompositionalLayout { _, _ in nil }
+              }
+              return UICollectionViewFlowLayout()
+          }
+          SWIFT
+          bad_rc=1; good_rc=1
+          xcrun -sdk iphoneos swiftc -target arm64-apple-ios10.3 -sdk "$SDK_PATH" -c probe-build/bad.swift -o probe-build/bad.o > probe-build/bad.log 2>&1 || bad_rc=0
+          xcrun -sdk iphoneos swiftc -target arm64-apple-ios10.3 -sdk "$SDK_PATH" -c probe-build/guarded.swift -o probe-build/good.o > probe-build/good.log 2>&1 || good_rc=0
+          # bad 预期失败(报错)，good 预期成功
+          {
+            echo
+            echo '## 探针 D：Swift availability 守卫检查'
+            if [ "$bad_rc" -eq 1 ]; then
+              echo '- iOS 13+ API 无守卫：**被拒绝** ✅（编译器会拦截误用新 API）'
+            else
+              echo '- iOS 13+ API 无守卫：**未被拦截** ❌（需要额外可用性检查手段）'
+            fi
+            if [ "$good_rc" -eq 0 ]; then
+              echo '- `#available` 守卫版本：**编译通过** ✅'
+            else
+              echo '- `#available` 守卫版本：**编译失败** ❌'
+              echo '```text'; grep -E 'error' probe-build/good.log | head -5; echo '```'
+            fi
+            echo '```text'
+            grep -E 'is only available|error' probe-build/bad.log | head -5 || echo '(无错误行)'
+            echo '```'
+          } | tee -a "$SUM"
+
+          # ---- 探针 E：vtool 改写 minOS ----
+          vtool_rc=1
+          if [ "$rc_swift103" -eq 0 ]; then
+            if vtool -set-build-version ios 10.3 18.1 -replace -input probe-build/probe103 -output probe-build/probe103_patched > probe-build/vtool.log 2>&1; then
+              vtool_rc=0
+            fi
+          elif [ "$rc_objc" -eq 0 ]; then
+            if vtool -set-build-version ios 10.3 18.1 -replace -input probe-build/probe_objc -output probe-build/probe_objc_patched > probe-build/vtool.log 2>&1; then
+              vtool_rc=0
+            fi
+          fi
+          {
+            echo
+            echo '## 探针 E：vtool 改写 build version 到 10.3（低 target 兜底）'
+            if [ "$vtool_rc" -eq 0 ]; then
+              echo '- 结果：**改写成功** ✅'
+              echo '```text'
+              vtool -show probe-build/probe103_patched 2>/dev/null || vtool -show probe-build/probe_objc_patched 2>&1 | head -14
+              echo '```'
+            else
+              echo '- 结果：**改写失败**（检查 vtool.log）'
+              echo '```text'; head -6 probe-build/vtool.log 2>/dev/null || true; echo '```'
+            fi
+          } | tee -a "$SUM"
+
+          # ---- 探针 F：最老已装 Xcode 对照 ----
+          OLD_XCODE="$(ls -d /Applications/Xcode*.app | sort -V | head -1)"
+          DEFAULT_XCODE="$(xcode-select -p)"
+          old_rc=1
+          if [ "$OLD_XCODE" != "$DEFAULT_XCODE" ]; then
+            if DEVELOPER_DIR="$OLD_XCODE/Contents/Developer" xcrun -sdk iphoneos swiftc -O -target arm64-apple-ios10.3 -sdk "$SDK_PATH" probe-build/main.swift -o probe-build/probe103_old > probe-build/swift103_old.log 2>&1; then
+              old_rc=0
+            fi
+            {
+              echo
+              echo "## 探针 F：最老已装 Xcode（$(basename "$OLD_XCODE")）@ ios10.3"
+              if [ "$old_rc" -eq 0 ]; then
+                echo '- 结果：**编译通过**'
+                echo '```text'
+                vtool -show probe-build/probe103_old 2>&1 | head -14
+                echo '```'
+              else
+                echo "- 结果：**编译失败**"
+                echo '```text'
+                grep -E 'error|supported deployment' probe-build/swift103_old.log | head -10 || true
+                echo '```'
+              fi
+            } | tee -a "$SUM"
+          else
+            {
+              echo
+              echo '## 探针 F：最老已装 Xcode'
+              echo '- Runner 只有一个 Xcode，跳过对照。'
+            } | tee -a "$SUM"
+          fi
+
+          # ---- 结论 ----
+          {
+            echo
+            echo '## 探针结论（自动摘要）'
+            {
+              if [ "$rc_swift103" -eq 0 ] && [ "$rc_objc" -eq 0 ]; then
+                echo '- Swift 与 ObjC 均接受 10.3 target：新 SDK 低 target 编译**初步可行**，产物 minOS 与 Swift 运行时依赖见上文（真机为最终裁决）。'
+              elif [ "$rc_objc" -eq 0 ]; then
+                echo '- Swift 编译器拒绝 10.3 target，ObjC 可行：客户端主体需 **Objective-C + vtool 改写** 或降级工具链；Swift 混编需进一步评估。'
+              elif [ "$rc_swift103" -eq 0 ]; then
+                echo '- Swift 接受 10.3 但 ObjC 失败：属异常组合，检查探针 C 日志。'
+              else
+                echo '- Swift 与 ObjC 均失败：新工具链无法直出 iOS 10.3，必须改用旧 Xcode/SDK（Actions runner 内不可得，需另寻工具链方案）。'
+              fi
+              echo '- 注意：以上为编译层结论。iOS 10.3 真机可运行还取决于：Swift 运行时是否需嵌入（otool -L 见探针 A）、dyld 弱链接行为、签名安装，均待真机验证。'
+            } | tee -a "$SUM"
+          } | tee -a "$SUM"
+
+      - name: Upload probe logs and binaries
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ios10-toolchain-probe-${{ github.run_number }}
+          path: probe-build/
+          if-no-files-found: warn
+          retention-days: 14
