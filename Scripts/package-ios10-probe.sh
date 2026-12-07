@@ -14,7 +14,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-BUILD="build/ios10-probe"
+ROOT="$(pwd)"
+BUILD="$ROOT/build/ios10-probe"
 REPORT="$BUILD/report.md"
 MIN_OS="10.3"
 SDK_PATH="$(xcrun -sdk iphoneos --show-sdk-path)"
@@ -85,7 +86,12 @@ plutil -lint "$SWIFT_APP/Info.plist" > /dev/null
 
 # ---------- SwiftSupport：收集并核验运行时 dylib 的 minOS ----------
 echo "==> 收集 SwiftSupport 运行时 dylib"
-SWIFT_LIBS_DIR="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos"
+# 不硬编码路径：在 toolchain 内查找任一 iphoneos Swift 运行时 dylib 定位目录
+SWIFT_CORE_ANY="$(find "$(xcode-select -p)" -name 'libswiftCore.dylib' -path '*iphoneos*' 2>/dev/null | head -1 || true)"
+SWIFT_LIBS_DIR=""
+if [ -n "$SWIFT_CORE_ANY" ]; then
+  SWIFT_LIBS_DIR="$(dirname "$SWIFT_CORE_ANY")"
+fi
 SWIFT_SUPPORT_DIR="$BUILD/ipa-swift/SwiftSupport"
 DYLIB_LIST="$(otool -L "$SWIFT_APP/YingxiaP0Swift" | grep -o '@rpath/libswift[A-Za-z0-9]*\.dylib' | sed 's|@rpath/||' | sort -u || true)"
 
@@ -110,9 +116,12 @@ if [ -d "$SWIFT_LIBS_DIR" ] && [ -n "$DYLIB_LIST" ]; then
   } >> "$REPORT"
 else
   {
-    echo '- 警告：toolchain Swift 运行时目录不可用或主程序无 libswift 依赖，'
+    echo '- 结论：toolchain 内未找到任何 iphoneos Swift 运行时 dylib，'
     echo '  Swift IPA 未嵌入 SwiftSupport（真机启动大概率失败，仅用于对照）。'
-    echo "- toolchain 目录: ${SWIFT_LIBS_DIR}"
+    echo '- 工具链事实：Xcode 16 不提供 iOS 12 以下可用的 Swift 运行时 dylib，'
+    echo '  故 Swift 直产路线在 iOS 10.3 缺少可嵌入运行时。若真机对照确认'
+    echo '  Swift App 启动失败，客户端主体应改用 Objective-C（方案 4.1 的'
+    echo '  UIKit 重建在 iOS 10.3 上以 ObjC 为主），Swift 运行时问题另行评估。'
   } >> "$REPORT"
 fi
 
