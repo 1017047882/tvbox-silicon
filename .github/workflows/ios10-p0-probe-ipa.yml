@@ -14,7 +14,9 @@ permissions:
 jobs:
   package:
     name: Build iOS 10.3 P0 probe IPAs
-    runs-on: macos-15
+    # macos-13 为 Intel 架构：macOS arm64（macos-14/15）runner 容量紧张，
+    # 高峰期 job 排队后常被平台取消；构建 arm64 目标是交叉编译，host 架构无关。
+    runs-on: macos-13
     timeout-minutes: 20
     steps:
       - name: Check out repository
