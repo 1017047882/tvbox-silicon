@@ -111,7 +111,7 @@ if [ -d "$SWIFT_LIBS_DIR" ] && [ -n "$DYLIB_LIST" ]; then
             echo "  收集: $lib (round $round)"
             ADDED=1
           else
-            echo "错误: toolchain 中缺少运行时 dylib: $lib（闭包无法闭合）" >&2
+            echo "错误: toolchain 中缺少运行时 dylib: ${lib} (closure incomplete)" >&2
             exit 1
           fi
         fi
