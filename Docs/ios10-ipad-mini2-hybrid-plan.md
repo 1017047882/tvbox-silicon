@@ -9,7 +9,9 @@
 
 ## 1. 总体决策 [Raven]
 
-采用“UIKit 旧版客户端 + 电脑/NAS 辅助服务”的结构。iPad 负责界面、媒体播放、阅读、本地数据和离线内容；辅助设备负责源运行时、重型解析和必要的媒体转换。
+采用"UIKit 旧版客户端 + 电脑/NAS 辅助服务"的结构。iPad 负责界面、媒体播放、阅读、本地数据和离线内容；辅助设备负责源运行时、重型解析和必要的媒体转换。
+
+客户端主体语言采用 **Objective-C**（见第 10 节决策记录）：ObjC 运行时为 iOS 10.3 系统内置、零额外依赖；Swift 路线需随 IPA 嵌入 SwiftSupport 运行时且传递依赖在旧系统上存在不确定性，经 P0 验证与成本评估后不采用。
 
 视频、直播、JS/drpy、JAR、Python、Node/CatPaw、音乐、漫画、小说、云盘等均纳入适配评估。验收范围以官方 1.8.43 已支持的功能和固定订阅样本为依据，逐项记录通过情况与限制。
 
@@ -24,7 +26,7 @@
 
 | 范围 | 上游现状 | 适配决策 |
 | --- | --- | --- |
-| 工程与语言 | iOS 17、Swift 6 | 建立独立旧版 target，先验证支持 iOS 10 的 Apple 工具链 |
+| 工程与语言 | iOS 17、Swift 6 | 客户端主体以 Objective-C 重建；构建路线采用新 SDK + minOS 10.3 命令行编译（见第 10 节） |
 | 界面 | SwiftUI、Observation 等现代接口 | 使用 UIKit 重建页面，适配导航、布局、图标和生命周期 |
 | 并发 | 大量使用 async/await、actor | 客户端采用 URLSession 回调、GCD、OperationQueue |
 | 基础框架 | 使用 Network、CryptoKit 等新版系统能力 | 按实际需要替换为兼容实现 |
@@ -79,6 +81,7 @@ iPad mini 2 / iOS 10.3.3
 
 ### 4.1 UIKit 客户端
 
+界面与业务层语言为 Objective-C。
 - 使用 UITableView、UICollectionView 复用单元格，分页加载内容。
 - 采用兼容 iOS 10 的布局、导航和生命周期接口。
 - 图片解码、解析和排序在后台执行；界面状态回到主线程更新。
@@ -195,3 +198,17 @@ P0 是首个关键可行性门槛。工具链及真机播放链路通过后，�
 - 回归用例及对应执行结果。
 
 当前仅交付方案文档，尚未产生客户端、辅助服务或真机测试结果。
+
+## 10. 决策记录与 P0 验证结果
+
+### 10.1 P0 验证结果（2026-12-07/08，iPad mini 2 真机）
+
+- **构建路线验证通过**：GitHub Actions macos runner（Xcode 16.4 / iOS 18.5 SDK）命令行编译 `arm64-apple-ios10.3` 可行；产物 `LC_VERSION_MIN_IPHONEOS` 真实为 10.3，未被 clamp。工具链探针另确认 availability 守卫可靠、ObjC 同样可行。构建方式为命令行编译 + 手工组装 .app/IPA（绕开 Xcode 构建系统对低 deployment target 的 clamp 风险），脚本 `Scripts/package-ios10-probe.sh`。
+- **ObjC 版 P0 验证包真机通过**：安装、启动、设备信息核对、H.264 HLS 硬解播放全部通过（用户真机确认，2026-12-08）。**P0 门槛在 ObjC 路线闭合。**
+- Swift 版验证包真机卡缺 `libswiftCoreGraphics.dylib`（SwiftSupport 传递依赖未闭合），修复后因平台容量问题未完成构建。
+
+### 10.2 决策：客户端主体语言采用 Objective-C（2026-12-08）
+
+- **依据**：① ObjC 运行时为 iOS 10.3 系统内置，零额外依赖，无运行时兼容风险；Swift 需嵌入约 16 个 SwiftSupport dylib 且传递依赖在旧系统存在不确定性。② 功能覆盖等价：iOS 10.3 为 ObjC 一等公民时代，全部所需系统框架（UIKit/AVFoundation/AVKit/CoreData/MPRemoteCommandCenter 等）均有原生 ObjC API；FFmpeg/LibASS/QuickJS/DexRuntime 等 C 库桥接更直接。③ 工程成本：ObjC 路线客户端约 1.8–2.2 倍于 Swift，但全项目差距约 40–60%；权衡运行时风险后选择 ObjC。
+- **影响**：上游 Swift 代码（TVCore ~7.7 万行、App ~11.4 万行）作为逻辑参考转写；vendor 的 Swift 专属库（SMBClient 等）改用 C/ObjC 实现；测试用例按 ObjC 重写。Swift P0 验证包代码保留作对照，不再继续投入。
+- **基础设施**：构建走 GitHub Actions macos-13（Intel）runner——macOS arm64 runner 容量紧张（平台官方公告），Intel 容量较宽松；仓库为 public，Actions 免费无额度限制。
