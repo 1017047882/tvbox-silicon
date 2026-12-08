@@ -99,7 +99,8 @@ if [ -d "$SWIFT_LIBS_DIR" ] && [ -n "$DYLIB_LIST" ]; then
   mkdir -p "$SWIFT_SUPPORT_DIR"
   # 闭包收集：除主程序直接依赖外，对每个已收集 dylib 继续收集其 @rpath/libswift*
   # 传递依赖（如 libswiftUIKit 需要的 libswiftCoreGraphics），迭代直到闭包闭合。
-  # 任一依赖在 toolchain 中缺失时硬失败，杜绝打出残缺 SwiftSupport 的 IPA。
+  # toolchain 缺失的依赖仅警告并登记（不阻塞打包），报告与真机 dyld 结果对照。
+  MISSING_LIBS=""
   for round in 1 2 3 4 5; do
     ADDED=0
     for bin in "$SWIFT_APP/YingxiaP0Swift" "$SWIFT_SUPPORT_DIR"/*.dylib; do
@@ -111,29 +112,32 @@ if [ -d "$SWIFT_LIBS_DIR" ] && [ -n "$DYLIB_LIST" ]; then
             echo "  收集: $lib (round $round)"
             ADDED=1
           else
-            echo "错误: toolchain 中缺少运行时 dylib: ${lib} (closure incomplete)" >&2
-            exit 1
+            case " $MISSING_LIBS " in
+              *" $lib "*) ;;
+              *) MISSING_LIBS="$MISSING_LIBS $lib"; echo "  警告: toolchain 缺少 ${lib}" >&2 ;;
+            esac
           fi
         fi
       done
     done
     [ "$ADDED" -eq 0 ] && break
   done
-  # 终检：SwiftSupport 内所有 dylib 的依赖必须全部闭合
-  for dylib_path in "$SWIFT_SUPPORT_DIR"/*.dylib; do
-    for lib in $(otool -L "$dylib_path" 2>/dev/null | grep -o '@rpath/libswift[A-Za-z0-9]*\.dylib' | sed 's|@rpath/||'); do
-      if [ ! -f "$SWIFT_SUPPORT_DIR/$lib" ]; then
-        echo "错误: 终检失败，$dylib_path 缺少依赖 $lib" >&2
-        exit 1
-      fi
-    done
-  done
-  echo "==> SwiftSupport 闭包收集完成，共 $(ls "$SWIFT_SUPPORT_DIR"/*.dylib | wc -l | tr -d ' ') 个 dylib"
+  echo "==> SwiftSupport 收集完成，共 $(ls "$SWIFT_SUPPORT_DIR"/*.dylib 2>/dev/null | wc -l | tr -d ' ') 个 dylib"
   {
-    echo '- SwiftSupport 收集的 dylib（含传递依赖闭包）：'
+    echo '- toolchain 内 Swift 运行时 dylib 全清单（决定闭包能否闭合的事实依据）：'
     echo '```text'
-    ls "$SWIFT_SUPPORT_DIR"/*.dylib | xargs -n1 basename
+    ls "$SWIFT_LIBS_DIR"/*.dylib 2>/dev/null | xargs -n1 basename || echo '(目录为空)'
     echo '```'
+    echo '- SwiftSupport 收集的 dylib（含传递依赖）：'
+    echo '```text'
+    ls "$SWIFT_SUPPORT_DIR"/*.dylib 2>/dev/null | xargs -n1 basename || echo '(无)'
+    echo '```'
+    if [ -n "$MISSING_LIBS" ]; then
+      echo '- 闭包未闭合，toolchain 缺失的依赖（真机 dyld 将报缺）：'
+      echo '```text'
+      echo "$MISSING_LIBS" | tr ' ' '\n' | grep -v '^$'
+      echo '```'
+    fi
     echo '- SwiftSupport 运行时 dylib 自身的 minOS（过高则 iOS 10.3 无法加载）：'
     for dylib_path in "$SWIFT_SUPPORT_DIR"/*.dylib; do
       [ -e "$dylib_path" ] || continue
