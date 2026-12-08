@@ -97,14 +97,43 @@ DYLIB_LIST="$(otool -L "$SWIFT_APP/YingxiaP0Swift" | grep -o '@rpath/libswift[A-
 
 if [ -d "$SWIFT_LIBS_DIR" ] && [ -n "$DYLIB_LIST" ]; then
   mkdir -p "$SWIFT_SUPPORT_DIR"
-  for lib in $DYLIB_LIST; do
-    if [ -f "$SWIFT_LIBS_DIR/$lib" ]; then
-      cp "$SWIFT_LIBS_DIR/$lib" "$SWIFT_SUPPORT_DIR/$lib"
-    else
-      echo "警告: toolchain 中缺少运行时 dylib: $lib" >&2
-    fi
+  # 闭包收集：除主程序直接依赖外，对每个已收集 dylib 继续收集其 @rpath/libswift*
+  # 传递依赖（如 libswiftUIKit 需要的 libswiftCoreGraphics），迭代直到闭包闭合。
+  # 任一依赖在 toolchain 中缺失时硬失败，杜绝打出残缺 SwiftSupport 的 IPA。
+  for round in 1 2 3 4 5; do
+    ADDED=0
+    for bin in "$SWIFT_APP/YingxiaP0Swift" "$SWIFT_SUPPORT_DIR"/*.dylib; do
+      [ -e "$bin" ] || continue
+      for lib in $(otool -L "$bin" 2>/dev/null | grep -o '@rpath/libswift[A-Za-z0-9]*\.dylib' | sed 's|@rpath/||' | sort -u || true); do
+        if [ ! -f "$SWIFT_SUPPORT_DIR/$lib" ]; then
+          if [ -f "$SWIFT_LIBS_DIR/$lib" ]; then
+            cp "$SWIFT_LIBS_DIR/$lib" "$SWIFT_SUPPORT_DIR/$lib"
+            echo "  收集: $lib (round $round)"
+            ADDED=1
+          else
+            echo "错误: toolchain 中缺少运行时 dylib: $lib（闭包无法闭合）" >&2
+            exit 1
+          fi
+        fi
+      done
+    done
+    [ "$ADDED" -eq 0 ] && break
   done
+  # 终检：SwiftSupport 内所有 dylib 的依赖必须全部闭合
+  for dylib_path in "$SWIFT_SUPPORT_DIR"/*.dylib; do
+    for lib in $(otool -L "$dylib_path" 2>/dev/null | grep -o '@rpath/libswift[A-Za-z0-9]*\.dylib' | sed 's|@rpath/||'); do
+      if [ ! -f "$SWIFT_SUPPORT_DIR/$lib" ]; then
+        echo "错误: 终检失败，$dylib_path 缺少依赖 $lib" >&2
+        exit 1
+      fi
+    done
+  done
+  echo "==> SwiftSupport 闭包收集完成，共 $(ls "$SWIFT_SUPPORT_DIR"/*.dylib | wc -l | tr -d ' ') 个 dylib"
   {
+    echo '- SwiftSupport 收集的 dylib（含传递依赖闭包）：'
+    echo '```text'
+    ls "$SWIFT_SUPPORT_DIR"/*.dylib | xargs -n1 basename
+    echo '```'
     echo '- SwiftSupport 运行时 dylib 自身的 minOS（过高则 iOS 10.3 无法加载）：'
     for dylib_path in "$SWIFT_SUPPORT_DIR"/*.dylib; do
       [ -e "$dylib_path" ] || continue
@@ -118,10 +147,8 @@ else
   {
     echo '- 结论：toolchain 内未找到任何 iphoneos Swift 运行时 dylib，'
     echo '  Swift IPA 未嵌入 SwiftSupport（真机启动大概率失败，仅用于对照）。'
-    echo '- 工具链事实：Xcode 16 不提供 iOS 12 以下可用的 Swift 运行时 dylib，'
-    echo '  故 Swift 直产路线在 iOS 10.3 缺少可嵌入运行时。若真机对照确认'
-    echo '  Swift App 启动失败，客户端主体应改用 Objective-C（方案 4.1 的'
-    echo '  UIKit 重建在 iOS 10.3 上以 ObjC 为主），Swift 运行时问题另行评估。'
+    echo '- 若真机对照确认 Swift App 启动失败，客户端主体应改用 Objective-C'
+    echo '  （方案 4.1 的 UIKit 重建在 iOS 10.3 上以 ObjC 为主）。'
   } >> "$REPORT"
 fi
 
@@ -145,8 +172,8 @@ fi
   echo
   echo '## 交付物'
   echo '- Yingxia-P0-ObjC-ios10-unsigned.ipa：纯 ObjC，预期可在 iOS 10.3 启动并播放。'
-  echo '- Yingxia-P0-Swift-ios10-unsigned.ipa：Swift + SwiftSupport，若启动即崩，'
-  echo '  即为 Swift 运行时 minOS 过高风险项实锤，需登记兼容矩阵并评估替代路线。'
+  echo '- Yingxia-P0-Swift-ios10-unsigned.ipa：Swift + SwiftSupport（依赖闭包完整），'
+  echo '  用于实测 Swift 5 运行时在 iOS 10.3 真机的加载与播放。'
   echo
   echo '## 真机验证步骤（iPad mini 2 / iOS 10.3.3）'
   echo '1. 用 AltStore / Sideloadly / 爱思助手等对 IPA 重签并安装。'
