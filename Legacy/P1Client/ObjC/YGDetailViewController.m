@@ -92,7 +92,7 @@
 
     __weak UIImageView *wposter = poster;
     NSString *picURL = self.detail.pic;
-    [[YGImageStore sharedStore] fetchImageForURLString:picURL maxPixel:300 completion:^(UIImage *image) {
+    [[YGImageStore shared] fetchImageForURLString:picURL maxPixel:300 completion:^(UIImage *image) {
         if (image != nil && wposter != nil) wposter.image = image;
     }];
 }
