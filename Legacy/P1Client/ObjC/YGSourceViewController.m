@@ -138,7 +138,8 @@
     if (url == nil) { [self showNotice:@"订阅地址无效"]; return; }
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
     request.timeoutInterval = 15.0;
-    [[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    NSURLSession *session = [NSURLSession sharedSession];
+    NSURLSessionDataTask *task = [session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSString *message;
         if (error != nil) {
             message = [NSString stringWithFormat:@"订阅抓取失败: %@", error.localizedDescription];
@@ -153,7 +154,8 @@
             }
         }
         [self showNotice:message];
-    }] resume];
+    }];
+    [task resume];
 }
 
 - (void)showNotice:(NSString *)message {
