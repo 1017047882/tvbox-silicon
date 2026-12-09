@@ -14,6 +14,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 宿主回调：返回 nil = JS null；以 \x01 开头 = 向 JS 抛错
 typedef NSString * _Nullable (^YGScriptHostBlock)(NSString *operation, NSString *argument);
 
+@protocol YGScriptHostAnswer;
+@class YGScriptBridge;
+
 @interface YGScriptRuntime : NSObject
 
 /// memoryLimitMB：QuickJS 堆上限（1GB 设备建议 96–128）；stackLimitKB：栈上限（建议 1024）
@@ -21,6 +24,13 @@ typedef NSString * _Nullable (^YGScriptHostBlock)(NSString *operation, NSString 
                         memoryLimitMB:(NSUInteger)memoryLimitMB
                           stackLimitKB:(NSUInteger)stackLimitKB
                                 error:(NSString * _Nullable * _Nullable)error;
+
+/// 桥接初始化（批次 11a-2）：宿主回调转交 id<YGScriptHostAnswer>（YGScriptBridge 等），
+/// 行为契约与 initWithHost 完全一致。
+- (nullable instancetype)initWithBridge:(id<YGScriptHostAnswer>)bridge
+                          memoryLimitMB:(NSUInteger)memoryLimitMB
+                            stackLimitKB:(NSUInteger)stackLimitKB
+                                  error:(NSString * _Nullable * _Nullable)error;
 
 /// 以模块形式执行 source（支持 import/export，模块加载经宿主 resolve/module 操作）。
 /// 成功返回 YES；失败经 error 带回错误描述（含 JS 异常与栈）。

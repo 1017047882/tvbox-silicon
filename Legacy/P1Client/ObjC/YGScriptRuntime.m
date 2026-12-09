@@ -1,5 +1,6 @@
 // QuickJS 运行时 ObjC 包装实现
 #import "YGScriptRuntime.h"
+#import "YGScriptBridge.h"
 #include "TVScript.h"
 
 #import <stdio.h>
@@ -9,15 +10,20 @@
 @interface YGScriptRuntime ()
 @property (nonatomic, assign) TVScript *script;
 @property (nonatomic, copy) YGScriptHostBlock hostBlock;
+@property (nonatomic, strong) id<YGScriptHostAnswer> bridge;
 @end
 
-/// C 回调蹦床：TVScriptHost → ObjC block
+/// C 回调蹦床：TVScriptHost → ObjC block / 桥对象
 static char *yg_host_trampoline(void *opaque, const char *operation, const char *argument) {
     YGScriptRuntime *runtime = (__bridge YGScriptRuntime *)opaque;
-    if (runtime.hostBlock == nil) return NULL;
     NSString *op = operation ? [NSString stringWithUTF8String:operation] : @"";
     NSString *arg = argument ? [NSString stringWithUTF8String:argument] : @"";
-    NSString *answer = runtime.hostBlock(op, arg);
+    NSString *answer = nil;
+    if (runtime.bridge != nil) {
+        answer = [runtime.bridge answerOperation:op argument:arg];
+    } else if (runtime.hostBlock != nil) {
+        answer = runtime.hostBlock(op, arg);
+    }
     if (answer == nil) return NULL; // JS null
     const char *c = answer.UTF8String;
     if (c == NULL) return NULL;
@@ -32,9 +38,25 @@ static char *yg_host_trampoline(void *opaque, const char *operation, const char 
                         memoryLimitMB:(NSUInteger)memoryLimitMB
                           stackLimitKB:(NSUInteger)stackLimitKB
                                 error:(NSString **)error {
+    return [self initWithAnswerBlock:host bridge:nil memoryLimitMB:memoryLimitMB stackLimitKB:stackLimitKB error:error];
+}
+
+- (nullable instancetype)initWithBridge:(id<YGScriptHostAnswer>)bridge
+                          memoryLimitMB:(NSUInteger)memoryLimitMB
+                            stackLimitKB:(NSUInteger)stackLimitKB
+                                  error:(NSString **)error {
+    return [self initWithAnswerBlock:nil bridge:bridge memoryLimitMB:memoryLimitMB stackLimitKB:stackLimitKB error:error];
+}
+
+- (nullable instancetype)initWithAnswerBlock:(YGScriptHostBlock)host
+                                      bridge:(id<YGScriptHostAnswer>)bridge
+                               memoryLimitMB:(NSUInteger)memoryLimitMB
+                                stackLimitKB:(NSUInteger)stackLimitKB
+                                       error:(NSString **)error {
     self = [super init];
     if (self) {
         _hostBlock = [host copy];
+        _bridge = bridge;
         _script = tv_script_create((__bridge void *)self,
                                    yg_host_trampoline,
                                    memoryLimitMB * 1024 * 1024,
