@@ -64,21 +64,21 @@ static NSString *YGScriptAssetsRoot(void) {
     self.bridge = [[YGScriptBridge alloc] init];
     self.bridge.assetsRoot = YGScriptAssetsRoot();
 
-    NSError *initError = nil;
+    NSString *initError = nil;
     self.runtime = [[YGScriptRuntime alloc] initWithBridge:self.bridge
                                              memoryLimitMB:96   // 1GB 设备上限（堆 96MB）
                                               stackLimitKB:1024
                                                      error:&initError];
-    if (self.runtime == nil) return initError.localizedDescription ?: @"QuickJS 运行时创建失败";
+    if (self.runtime == nil) return initError ?: @"QuickJS 运行时创建失败";
 
     // prelude（与上游一致：模块名 assets://tvbox/prelude.js，60s 上限）
     NSString *preludePath = [YGScriptAssetsRoot() stringByAppendingPathComponent:@"tvbox/prelude.js"];
     NSString *prelude = [NSString stringWithContentsOfFile:preludePath encoding:NSUTF8StringEncoding error:NULL];
     if (prelude.length == 0) return @"内置脚本环境缺失（tvbox/prelude.js）";
-    NSError *evalError = nil;
+    NSString *evalError = nil;
     if (![self.runtime evalModuleNamed:@"assets://tvbox/prelude.js" source:prelude
                         timeoutSeconds:60 error:&evalError]) {
-        return [NSString stringWithFormat:@"脚本环境启动失败：%@", evalError.localizedDescription ?: @""];
+        return [NSString stringWithFormat:@"脚本环境启动失败：%@", evalError ?: @""];
     }
 
     // __tvbox.init({api, key, ext}) → {ready:true} 或 {error}

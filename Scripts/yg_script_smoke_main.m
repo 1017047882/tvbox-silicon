@@ -77,23 +77,23 @@ int main(int argc, char **argv) {
             @"  httpHasKey: ('code' in http),\n"
             @"};\n";
 
-        NSError *initError = nil;
+        NSString *initError = nil;
         YGScriptRuntime *runtime = [[YGScriptRuntime alloc] initWithBridge:bridge
                                                              memoryLimitMB:64
                                                               stackLimitKB:1024
                                                                      error:&initError];
         if (runtime == nil) {
-            printf("FAIL  runtime init: %s\n", initError.localizedDescription.UTF8String);
+            printf("FAIL  runtime init: %s\n", initError.UTF8String);
             return 1;
         }
 
-        NSError *evalError = nil;
+        NSString *evalError = nil;
         BOOL evaluated = [runtime evalModuleNamed:@"main"
                                            source:mainModule
                                    timeoutSeconds:30
                                             error:&evalError];
         check(evaluated, @"evalModule(main + import test://lib.js)",
-              evaluated ? @"" : (evalError.localizedDescription ?: @"(无错误描述)"));
+              evaluated ? @"" : (evalError ?: @"(无错误描述)"));
         if (!evaluated) return 1;
 
         NSString *callJSON = [runtime callExpression:@"JSON.stringify(globalThis.__result)"
@@ -132,7 +132,7 @@ int main(int argc, char **argv) {
                                    timeoutSeconds:60
                                             error:&evalError];
         check(preludeOK, @"evalModule 真实 prelude.js（TVBox 脚本环境）",
-              preludeOK ? @"" : (evalError.localizedDescription ?: @"(无错误描述)"));
+              preludeOK ? @"" : (evalError ?: @"(无错误描述)"));
 
         if (preludeOK) {
             NSString *callJSON2 = [runtime callExpression:@"__tvbox.call({})"
@@ -150,7 +150,7 @@ int main(int argc, char **argv) {
                                 timeoutSeconds:60
                                          error:&evalError];
         check(siteOK, @"evalModule 真站点 Auete.js（import ./_lite.js + 内置 lib 链路）",
-              siteOK ? @"" : (evalError.localizedDescription ?: @"(无错误描述)"));
+              siteOK ? @"" : (evalError ?: @"(无错误描述)"));
 
         printf("\n%d failure(s)\n", g_failures);
         return g_failures == 0 ? 0 : 1;
