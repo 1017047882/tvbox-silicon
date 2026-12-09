@@ -9,6 +9,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// 收藏/历史条目
+@class YGRefItem;
+
 @interface YGStore : NSObject
 
 /// 进程级单例
@@ -19,6 +22,35 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 直播源列表（M3U/TXT 文本地址，客户端直连解析）
 @property (nonatomic, strong) NSMutableArray<YGLiveSource *> *lives;
+
+/// 收藏（视频引用，含源快照）
+@property (nonatomic, strong) NSMutableArray<YGRefItem *> *favorites;
+
+/// 观看历史（最新在前，上限 kHistoryLimit 条）
+@property (nonatomic, strong) NSMutableArray<YGRefItem *> *history;
+
+FOUNDATION_EXPORT const NSUInteger kYGHistoryLimit;
+
+/// 是否已收藏（按源 key + itemId 判定）
+- (BOOL)isFavoritedSourceKey:(NSString *)sourceKey itemId:(NSString *)itemId;
+
+/// 收藏/取消收藏（返回收藏后的状态）
+- (BOOL)toggleFavoriteForSourceKey:(NSString *)sourceKey
+                        sourceName:(NSString *)sourceName
+                               api:(NSString *)api
+                              type:(NSInteger)type
+                            itemId:(NSString *)itemId
+                              name:(NSString *)name;
+
+/// 追加观看历史（按 itemId 去重，最新在前，超限裁剪）
+- (void)addHistoryForSourceKey:(NSString *)sourceKey
+                    sourceName:(NSString *)sourceName
+                           api:(NSString *)api
+                          type:(NSInteger)type
+                        itemId:(NSString *)itemId
+                          name:(NSString *)name
+                       episode:(NSString *)episode
+                           url:(NSString *)url;
 
 /// 辅助服务端地址（可选，如 http://192.168.1.10:8787）
 @property (nonatomic, copy, nullable) NSString *serverBaseURL;

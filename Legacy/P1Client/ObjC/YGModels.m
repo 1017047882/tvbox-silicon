@@ -34,6 +34,9 @@ NSError *YGError(YGErrorCode code, NSString *message) {
 @implementation YGListResult
 @end
 
+@implementation YGRefItem
+@end
+
 #pragma mark - 工具函数
 
 /// 去除首尾空白

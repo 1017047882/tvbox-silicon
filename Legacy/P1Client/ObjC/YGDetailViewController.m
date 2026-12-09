@@ -1,10 +1,14 @@
 // 详情页：信息 + 播放分组（每个来源一组剧集），点剧集进 AVPlayer 播放。
+// 收藏按钮（按源快照存储）；播放自动记观看历史（可从历史 Tab 续播）。
 // 播放地址为直链（m3u8/mp4 等，Tier 0 由客户端解析拿到），AVFoundation 系统硬解。
 
 #import <UIKit/UIKit.h>
 #import <AVKit/AVKit.h>
 #import "YGDetailViewController.h"
 #import "YGModels.h"
+#import "YGStore.h"
+
+NS_ASSUME_NONNULL_BEGIN
 
 @interface YGDetailViewController ()
 @property (nonatomic, strong) YGCmsClient *client;
@@ -26,7 +30,27 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    [self updateFavoriteButton];
     [self loadDetail];
+}
+
+/// 收藏按钮状态随当前收藏集变化
+- (void)updateFavoriteButton {
+    NSString *sourceKey = self.client.source.key ?: self.client.source.api;
+    BOOL fav = [[YGStore sharedStore] isFavoritedSourceKey:sourceKey itemId:self.itemId];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithTitle:fav ? @"已收藏" : @"收藏"
+        style:UIBarButtonItemStylePlain
+        target:self action:@selector(favoriteTapped)];
+}
+
+- (void)favoriteTapped {
+    YGSource *src = self.client.source;
+    NSString *sourceKey = src.key ?: src.api;
+    NSString *name = self.detail.name ?: self.title ?: @"";
+    BOOL nowFav = [[YGStore sharedStore] toggleFavoriteForSourceKey:sourceKey
+        sourceName:src.name api:src.api type:src.type itemId:self.itemId name:name];
+    self.navigationItem.rightBarButtonItem.title = nowFav ? @"已收藏" : @"收藏";
 }
 
 - (void)loadDetail {
@@ -123,6 +147,14 @@
         [self presentViewController:alert animated:YES completion:nil];
         return;
     }
+
+    // 记录观看历史（供历史 Tab 续播）
+    YGSource *src = self.client.source;
+    [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
+        sourceName:src.name api:src.api type:src.type
+        itemId:self.itemId name:self.detail.name ?: self.title ?: @""
+        episode:ep[0] url:ep[1]];
+
     AVPlayerViewController *player = [[AVPlayerViewController alloc] init];
     player.player = [AVPlayer playerWithURL:url];
     player.title = ep[0].length ? ep[0] : self.detail.name;
