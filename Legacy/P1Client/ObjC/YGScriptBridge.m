@@ -64,7 +64,7 @@ static NSString *YGJSONString(id object) {
         if ([operation isEqualToString:@"resolve"]) return [self opResolve:argument];
         if ([operation isEqualToString:@"module"])  return [self opModule:argument];
         if ([operation isEqualToString:@"http"])    return [self opHTTP:argument];
-        if ([operation isEqualToString:@"encode"])  return [argument dataUsingEncoding:NSUTF8StringEncoding].base64EncodedString;
+        if ([operation isEqualToString:@"encode"])  return [[argument dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
         if ([operation isEqualToString:@"decode"])  return [self opDecode:o];
         if ([operation isEqualToString:@"md5"])     return [self md5Hex:[argument dataUsingEncoding:NSUTF8StringEncoding]];
         if ([operation isEqualToString:@"crypto"])  return [self opCrypto:o];
@@ -163,7 +163,7 @@ static NSString *YGRetiredRedirect(NSString *address) {
 
     double timeoutMs = [o[@"timeout"] isKindOfClass:[NSNumber class]] ? [o[@"timeout"] doubleValue] : 20000;
     NSTimeInterval timeout = MIN(30.0, MAX(1.0, timeoutMs / 1000.0));
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url timeoutInterval:timeout];
+    NSMutableURLRequest *request = [[NSMutableURLRequest alloc] initWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:timeout];
     NSString *method = ([o[@"method"] isKindOfClass:[NSString class]] ? o[@"method"].uppercaseString : @"GET");
     if ([method isEqualToString:@"HEADER"]) method = @"HEAD";
     request.HTTPMethod = method;
@@ -175,7 +175,11 @@ static NSString *YGRetiredRedirect(NSString *address) {
             if ([value isKindOfClass:[NSString class]]) headers[field] = value;
         }
     }
-    if (!headers.allKeys.lowercaseString.containsObject(@"user-agent")) headers[@"User-Agent"] = @"Mozilla/5.0";
+    BOOL hasUserAgent = NO;
+    for (NSString *field in headers.allKeys) {
+        if ([field.lowercaseString isEqualToString:@"user-agent"]) { hasUserAgent = YES; break; }
+    }
+    if (!hasUserAgent) headers[@"User-Agent"] = @"Mozilla/5.0";
     for (NSString *field in headers) {
         NSString *value = headers[field];
         if ([field rangeOfString:@"\n"].location == NSNotFound && [value rangeOfString:@"\n"].location == NSNotFound) {
@@ -228,7 +232,7 @@ static NSString *YGRetiredRedirect(NSString *address) {
         NSData *body = data ?: [NSData data];
         BOOL binary = [o[@"binary"] isKindOfClass:[NSNumber class]] && o[@"binary"].boolValue;
         if (binary) {
-            answer[@"base64"] = body.base64EncodedString;
+            answer[@"base64"] = [body base64EncodedStringWithOptions:0];
         } else {
             NSString *encodingName = [o[@"encoding"] isKindOfClass:[NSString class]] ? o[@"encoding"] : @"utf-8";
             answer[@"content"] = [self textOfData:body encodingName:encodingName] ?: @"";
@@ -339,7 +343,7 @@ static NSString *YGRetiredRedirect(NSString *address) {
     NSString *outputMode = [o[@"output"] isKindOfClass:[NSString class]] ? o[@"output"] : @"base64";
     if ([outputMode isEqualToString:@"hex"]) return YGJSONString(@{ @"hex": [self hexOfData:output] });
     if ([outputMode isEqualToString:@"text"]) return YGJSONString(@{ @"text": [[NSString alloc] initWithData:output encoding:NSUTF8StringEncoding] ?: @"" });
-    return YGJSONString(@{ @"data": output.base64EncodedString });
+    return YGJSONString(@{ @"data": [output base64EncodedStringWithOptions:0] });
 }
 
 - (NSString *)cryptoHash:(NSDictionary *)o error:(NSString **)error {
@@ -380,7 +384,7 @@ static NSString *YGRetiredRedirect(NSString *address) {
     if (SecRandomCopyBytes(kSecRandomDefault, count, data.mutableBytes) != errSecSuccess) {
         return YGScriptError(@"random bytes unavailable");
     }
-    return YGJSONString(@{ @"data": data.base64EncodedString });
+    return YGJSONString(@{ @"data": [data base64EncodedStringWithOptions:0] });
 }
 
 /// zlib（默认）或 raw deflate 解压
@@ -417,7 +421,7 @@ static NSString *YGRetiredRedirect(NSString *address) {
     output.length = total;
     NSString *outputMode = [o[@"output"] isKindOfClass:[NSString class]] ? o[@"output"] : @"base64";
     if ([outputMode isEqualToString:@"hex"]) return YGJSONString(@{ @"hex": [self hexOfData:output] });
-    return YGJSONString(@{ @"data": output.base64EncodedString });
+    return YGJSONString(@{ @"data": [output base64EncodedStringWithOptions:0] });
 }
 
 #pragma mark - url
