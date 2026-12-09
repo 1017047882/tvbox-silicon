@@ -56,6 +56,24 @@ plutil -lint "$OBJC_APP/Info.plist" > /dev/null
   echo '```'
 } >> "$REPORT"
 
+# ---------- QuickJS 引擎（批次 11a：vendor 自上游 ef0c2bc，quickjs-ng v0.17.0） ----------
+QJS_DIR="Vendor/QuickJS"
+QJS_SOURCES="$QJS_DIR/quickjs.c $QJS_DIR/libregexp.c $QJS_DIR/libunicode.c $QJS_DIR/dtoa.c $QJS_DIR/TVScript.c"
+
+# iOS 交叉链接进 P1 客户端（YGScriptRuntime 引用 TVScript C 桥）
+# QuickJS 引擎冒烟（宿主原生编译运行，验证引擎与 C 桥端到端）
+echo "==> QuickJS 引擎冒烟（host 原生）"
+clang -IVendor/QuickJS Scripts/qjs_smoke_main.c $QJS_SOURCES -o "$BUILD/qjs_smoke"
+"$BUILD/qjs_smoke" >> "$BUILD/qjs_smoke.log" 2>&1 || true
+SMOKE_TAIL=$(tail -2 "$BUILD/qjs_smoke.log" | tr '\n' ' ')
+echo "  $SMOKE_TAIL"
+{
+  echo '## QuickJS 引擎冒烟（宿主原生，quickjs-ng v0.17.0）'
+  echo '```text'
+  cat "$BUILD/qjs_smoke.log"
+  echo '```'
+} >> "$REPORT"
+
 # ---------- P1 客户端（ObjC 骨架：内置 CMS 解析器 + 直连） ----------
 echo "==> 编译 P1 客户端"
 # 多文件编译：glob 展开 Legacy/P1Client/ObjC/*.m（含 main.m）
@@ -63,7 +81,8 @@ P1_SOURCES=$(ls Legacy/P1Client/ObjC/*.m)
 xcrun -sdk iphoneos clang -fobjc-arc -miphoneos-version-min="${MIN_OS}" \
   -framework UIKit -framework AVKit -framework AVFoundation -framework Foundation \
   -framework ImageIO -framework CoreGraphics \
-  ${P1_SOURCES} -o "$BUILD/YingxiaP1"
+  -IVendor/QuickJS -IVendor/QuickJS/include \
+  ${P1_SOURCES} $QJS_SOURCES -o "$BUILD/YingxiaP1"
 
 P1_APP="$BUILD/YingxiaP1.app"
 mkdir -p "$P1_APP"
