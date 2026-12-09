@@ -14,15 +14,10 @@ permissions:
 
 jobs:
   package:
-    # GitHub macOS 容量持续紧张（arm64/Intel 池都出现过长时间排队）：
-    # 三个 runner 标签并行赛跑，谁先拿到资源谁出产物，其余排队结果作废即可。
-    # public 仓库 Actions 免费，冗余无成本；artifact 按 runner 标签区分。
-    name: Build iOS 10.3 IPAs (P0 + P1) — ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, macos-14, macos-13]
-    runs-on: ${{ matrix.runner }}
+    # 单标签 macos-15（arm64）：唯一有成功记录的资源池（Xcode 16.4 + SDK 18.5）。
+    # 若高峰期再遇长排队，可临时回退为 macos-15/14/13 三标签 matrix 赛跑。
+    name: Build iOS 10.3 IPAs (P0 + P1)
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -41,7 +36,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: ios10-ipas-${{ matrix.runner }}-${{ github.run_number }}
+          name: ios10-ipas-${{ github.run_number }}
           path: |
             build/ios10-probe/*.ipa
             build/ios10-probe/report.md
