@@ -7,6 +7,7 @@ static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
 
 @interface YGPlayerViewController ()
 @property (nonatomic, assign) CGFloat speed;
+@property (nonatomic, assign) BOOL observing; ///< 是否已挂 KVO（dealloc 时按标志摘除）
 @end
 
 @implementation YGPlayerViewController
@@ -39,12 +40,14 @@ static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
     if (self.player != nil) {
         [self.player addObserver:self forKeyPath:@"timeControlStatus"
                          options:NSKeyValueObservingOptionNew context:NULL];
+        self.observing = YES;
     }
 }
 
 - (void)dealloc {
-    if (_player != nil) {
-        [_player removeObserver:self forKeyPath:@"timeControlStatus" context:NULL];
+    if (self.observing && self.player != nil) {
+        [self.player removeObserver:self forKeyPath:@"timeControlStatus" context:NULL];
+        _observing = NO;
     }
 }
 
