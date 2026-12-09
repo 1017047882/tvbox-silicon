@@ -24,7 +24,8 @@ mkdir -p "$BUILD"
 {
   echo '# iOS 10.3 验证包构建报告'
   echo
-  echo "- Xcode: $(xcodebuild -version | head -1)"
+  # head 关管道会让 xcodebuild 偶发 SIGPIPE 崩溃（runner 噪音），|| true 兜底 pipefail
+  echo "- Xcode: $(xcodebuild -version 2>/dev/null | head -1 || true)"
   echo "- iPhoneOS SDK: $(xcrun -sdk iphoneos --show-sdk-version)"
   echo "- 编译目标: arm64-apple-ios${MIN_OS}"
   echo
