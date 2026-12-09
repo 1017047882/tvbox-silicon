@@ -13,10 +13,15 @@ permissions:
 
 jobs:
   package:
-    name: Build iOS 10.3 IPAs (P0 + P1)
-    # macos-13 为 Intel 架构：macOS arm64（macos-14/15）runner 容量紧张，
-    # 高峰期 job 排队后常被平台取消；构建 arm64 目标是交叉编译，host 架构无关。
-    runs-on: macos-13
+    # GitHub macOS 容量持续紧张（arm64/Intel 池都出现过长时间排队）：
+    # 三个 runner 标签并行赛跑，谁先拿到资源谁出产物，其余排队结果作废即可。
+    # public 仓库 Actions 免费，冗余无成本；artifact 按 runner 标签区分。
+    name: Build iOS 10.3 IPAs (P0 + P1) — ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-14, macos-13]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -35,7 +40,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: ios10-ipas-${{ github.run_number }}
+          name: ios10-ipas-${{ matrix.runner }}-${{ github.run_number }}
           path: |
             build/ios10-probe/*.ipa
             build/ios10-probe/report.md
