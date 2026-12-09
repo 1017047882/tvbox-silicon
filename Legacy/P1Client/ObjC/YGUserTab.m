@@ -3,12 +3,12 @@
 // 均支持左滑删除。
 
 #import <UIKit/UIKit.h>
-#import <AVKit/AVKit.h>
 #import "YGUserTab.h"
 #import "YGModels.h"
 #import "YGCmsClient.h"
 #import "YGStore.h"
 #import "YGDetailViewController.h"
+#import "YGPlayback.h"
 
 #pragma mark - 收藏页
 
@@ -103,15 +103,13 @@
     return cell;
 }
 
-/// 续播：直接播放记录的集地址
+/// 续播：直接播放记录的集地址（倍速播放器）
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     YGRefItem *r = [YGStore sharedStore].history[indexPath.row];
-    NSURL *url = [NSURL URLWithString:r.url];
-    if (url == nil) { [self showNotice:@"记录的播放地址无效（可能来自旧配置）"]; return; }
-    AVPlayerViewController *player = [[AVPlayerViewController alloc] init];
-    player.player = [AVPlayer playerWithURL:url];
-    player.title = r.detail.length ? [NSString stringWithFormat:@"%@ - %@", r.name, r.detail] : r.name;
+    if (r.url.length == 0) { [self showNotice:@"记录的播放地址无效（可能来自旧配置）"]; return; }
+    YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:r.url
+        title:r.detail.length ? [NSString stringWithFormat:@"%@ - %@", r.name, r.detail] : r.name];
     [self.navigationController pushViewController:player animated:YES];
 }
 

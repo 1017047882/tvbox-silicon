@@ -223,6 +223,13 @@ static YGRefItem *RefFromDict(id raw) {
     [self save];
 }
 
+- (YGRefItem *)historyForSourceKey:(NSString *)sourceKey itemId:(NSString *)itemId {
+    for (YGRefItem *r in self.history) {
+        if ([r.itemId isEqualToString:itemId] && [r.sourceKey isEqualToString:sourceKey]) return r;
+    }
+    return nil;
+}
+
 #pragma mark - 订阅导入
 
 - (NSInteger)importConfigData:(NSData *)data directCount:(NSInteger *)directCount error:(NSError **)error {

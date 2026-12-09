@@ -7,11 +7,13 @@
 #import "YGDetailViewController.h"
 #import "YGModels.h"
 #import "YGStore.h"
+#import "YGPlayback.h"
 
 @interface YGDetailViewController ()
 @property (nonatomic, strong) YGCmsClient *client;
 @property (nonatomic, copy) NSString *itemId;
 @property (nonatomic, strong, nullable) YGVideoDetail *detail;
+@property (nonatomic, strong, nullable) YGRefItem *resumeItem; ///< 上次播放记录（续播行）
 @end
 
 @implementation YGDetailViewController
@@ -65,6 +67,10 @@
         }
         sself.detail = detail;
         sself.title = detail.name;
+        // 续播：查观看历史中本视频最近一次记录
+        YGSource *src = sself.client.source;
+        sself.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api
+                                                               itemId:sself.itemId];
         [sself.tableView reloadData];
     }];
 }
@@ -85,7 +91,7 @@
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (self.detail == nil) return 1;
-    if (section == 0) return 4; // 简介 / 演员 / 导演 / 年份
+    if (section == 0) return (self.resumeItem != nil ? 5 : 4); // [上次播放] 简介 / 演员 / 导演 / 年份
     return self.detail.playGroups[section - 1].episodes.count;
 }
 
@@ -97,6 +103,20 @@
         return cell;
     }
     if (indexPath.section == 0) {
+        // 续播行：有历史记录时占位第 0 行
+        if (self.resumeItem != nil && indexPath.row == 0) {
+            UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"resume"];
+            if (cell == nil) {
+                cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"resume"];
+                cell.textLabel.font = [UIFont systemFontOfSize:15.0];
+                cell.textLabel.textColor = [UIColor colorWithRed:0.1 green:0.5 blue:0.3 alpha:1.0];
+            }
+            cell.textLabel.text = [NSString stringWithFormat:@"续播：%@（%@）",
+                                   self.resumeItem.detail ?: @"上集", self.resumeItem.sourceName ?: @""];
+            cell.textLabel.numberOfLines = 1;
+            return cell;
+        }
+        NSInteger row = indexPath.row - (self.resumeItem != nil ? 1 : 0);
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"info"];
         if (cell == nil) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"info"];
@@ -104,7 +124,7 @@
             cell.textLabel.numberOfLines = 0;
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
         }
-        switch (indexPath.row) {
+        switch (row) {
             case 0:  cell.textLabel.text = [NSString stringWithFormat:@"简介：%@", self.detail.summary ?: @"-"]; break;
             case 1:  cell.textLabel.text = [NSString stringWithFormat:@"演员：%@", self.detail.actor ?: @"-"]; break;
             case 2:  cell.textLabel.text = [NSString stringWithFormat:@"导演：%@", self.detail.director ?: @"-"]; break;
@@ -124,27 +144,26 @@
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (self.detail != nil && indexPath.section == 0 && indexPath.row == 0) {
-        // 简介行自适应：给一个较大的估算高度，SystemLayout 自动裁剪
-        return 90.0;
+    if (self.detail != nil && indexPath.section == 0) {
+        if (self.resumeItem != nil && indexPath.row == 0) return 40.0; // 续播行
+        if (indexPath.row == (self.resumeItem != nil ? 1 : 0)) {
+            return 90.0; // 简介行自适应：给一个较大的估算高度，SystemLayout 自动裁剪
+        }
     }
     return UITableViewAutomaticDimension;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (self.detail == nil || indexPath.section == 0) return;
-    NSArray<NSString *> *ep = self.detail.playGroups[indexPath.section - 1].episodes[indexPath.row];
-    if (ep.count < 2 || ep[1].length == 0) return;
-
-    NSURL *url = [NSURL URLWithString:ep[1]];
-    if (url == nil) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"无法播放"
-            message:@"播放地址无效" preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
+    if (self.detail == nil || indexPath.section == 0) {
+        // 续播行
+        if (self.detail != nil && indexPath.section == 0 && self.resumeItem != nil && indexPath.row == 0) {
+            [self playResumeItem];
+        }
         return;
     }
+    NSArray<NSString *> *ep = self.detail.playGroups[indexPath.section - 1].episodes[indexPath.row];
+    if (ep.count < 2 || ep[1].length == 0) return;
 
     // 记录观看历史（供历史 Tab 续播）
     YGSource *src = self.client.source;
@@ -152,10 +171,23 @@
         sourceName:src.name api:src.api type:src.type
         itemId:self.itemId name:self.detail.name ?: self.title ?: @""
         episode:ep[0] url:ep[1]];
+    self.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api itemId:self.itemId];
 
-    AVPlayerViewController *player = [[AVPlayerViewController alloc] init];
-    player.player = [AVPlayer playerWithURL:url];
-    player.title = ep[0].length ? ep[0] : self.detail.name;
+    YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:ep[1]
+        title:ep[0].length ? ep[0] : self.detail.name];
+    [self.navigationController pushViewController:player animated:YES];
+}
+
+/// 续播上次记录的集（重记历史刷新时间戳）
+- (void)playResumeItem {
+    if (self.resumeItem.url.length == 0) return;
+    YGSource *src = self.client.source;
+    [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
+        sourceName:src.name api:src.api type:src.type
+        itemId:self.itemId name:self.resumeItem.name ?: (self.detail.name ?: @"")
+        episode:self.resumeItem.detail ?: @"" url:self.resumeItem.url];
+    YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:self.resumeItem.url
+        title:[NSString stringWithFormat:@"%@ - %@", self.resumeItem.name ?: @"", self.resumeItem.detail ?: @"续播"]];
     [self.navigationController pushViewController:player animated:YES];
 }
 
