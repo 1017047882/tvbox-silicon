@@ -5,6 +5,8 @@
 #import <Foundation/Foundation.h>
 #import "YGModels.h"
 
+@class YGLiveSource;
+
 NS_ASSUME_NONNULL_BEGIN
 
 @interface YGStore : NSObject
@@ -14,6 +16,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 已保存的源（含 Tier 1 类型，仅登记不可直连）
 @property (nonatomic, strong) NSMutableArray<YGSource *> *sources;
+
+/// 直播源列表（M3U/TXT 文本地址，客户端直连解析）
+@property (nonatomic, strong) NSMutableArray<YGLiveSource *> *lives;
 
 /// 辅助服务端地址（可选，如 http://192.168.1.10:8787）
 @property (nonatomic, copy, nullable) NSString *serverBaseURL;
@@ -25,10 +30,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)save;
 
 /// TVBox 订阅 JSON 导入（{"sites":[{"key","name","type","api"}]} 或直接站点数组）。
-/// 返回导入/更新的源数量；directCount 非空时带回其中 type 0/1（可直连）的数量。
+/// 同时导入 config["lives"] 直播源；directCount 非空时带回 type 0/1（可直连）源数量。
 - (NSInteger)importConfigData:(NSData *)data
                   directCount:(nullable NSInteger *)directCount
                         error:(NSError **)error;
+
+/// 订阅导入产生的直播源数量（importConfigData 内更新，供 UI 提示读取）
+@property (nonatomic, assign) NSInteger lastImportedLives;
 
 @end
 

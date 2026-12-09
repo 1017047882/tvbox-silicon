@@ -161,8 +161,11 @@
                 }
                 message = [NSString stringWithFormat:@"订阅解析失败: %@%@", perr.localizedDescription, snippet];
             } else {
-                message = [NSString stringWithFormat:@"导入完成：%ld 个源（可直连 %ld，待服务端 P2 %ld）",
-                           (long)count, (long)directCount, (long)(count - directCount)];
+                NSString *livesPart = [YGStore sharedStore].lastImportedLives > 0
+                    ? [NSString stringWithFormat:@"，直播源 %ld 个", (long)[YGStore sharedStore].lastImportedLives]
+                    : @"";
+                message = [NSString stringWithFormat:@"导入完成：%ld 个源（可直连 %ld，待服务端 P2 %ld）%@",
+                           (long)count, (long)directCount, (long)(count - directCount), livesPart];
                 dispatch_async(dispatch_get_main_queue(), ^{ [self.tableView reloadData]; });
             }
         }
@@ -204,7 +207,31 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = self.source.name;
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"搜索" style:UIBarButtonItemStylePlain
+        target:self action:@selector(searchTapped)];
     [self loadHome];
+}
+
+/// 站内搜索：输入关键词 → 复用视频列表页的搜索模式
+- (void)searchTapped {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"站内搜索"
+        message:[NSString stringWithFormat:@"在「%@」内搜索", self.source.name]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"关键词";
+        tf.clearButtonMode = UITextFieldViewModeAlways;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"搜索" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *kw = [alert.textFields[0].text stringByTrimmingCharactersInSet:
+                        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (kw.length == 0) return;
+        YGVideoListViewController *list = [[YGVideoListViewController alloc] initWithClient:self.client
+            title:[NSString stringWithFormat:@"搜索: %@", kw] category:nil search:kw];
+        [self.navigationController pushViewController:list animated:YES];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)loadHome {

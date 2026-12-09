@@ -9,6 +9,7 @@
 #import "YGSourceViewController.h"
 #import "YGSettingsViewController.h"
 #import "YGStore.h"
+#import "YGLiveViewController.h"
 
 #pragma mark - 应用代理
 
@@ -32,9 +33,13 @@
     UINavigationController *settingsNav = [[UINavigationController alloc] initWithRootViewController:settings];
     settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"设置" image:nil tag:1];
 
+    YGLiveViewController *live = [[YGLiveViewController alloc] initWithStyle:UITableViewStylePlain];
+    UINavigationController *liveNav = [[UINavigationController alloc] initWithRootViewController:live];
+    liveNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"直播" image:nil tag:2];
+
     UITabBarController *tabs = [[UITabBarController alloc] init];
-    tabs.viewControllers = @[sourcesNav, settingsNav];
-    tabs.title = @"Yingxia P1";
+    tabs.viewControllers = @[sourcesNav, liveNav, settingsNav];
+    tabs.title = @"kp映匣";
 
     self.window.rootViewController = tabs;
     [self.window makeKeyAndVisible];
