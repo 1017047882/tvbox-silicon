@@ -1,0 +1,16 @@
+{
+  "name": "yingxia-assist-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Yingxia iOS 10 辅助服务：为旧版客户端提供源适配执行（订阅导入、CMS 采集源归一接口）",
+  "main": "src/index.js",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "express": "4.21.2",
+    "fast-xml-parser": "4.5.1",
+    "cheerio": "1.0.0"
+  }
+}
