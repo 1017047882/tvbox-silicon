@@ -1,5 +1,6 @@
 // 本地存储实现
 #import "YGStore.h"
+#import "YGLiveSource.h"
 
 static NSString * const kConfigFileName = @"yingxia-config.json";
 
@@ -29,6 +30,7 @@ static NSString * const kConfigFileName = @"yingxia-config.json";
     self = [super init];
     if (self) {
         _sources = [NSMutableArray array];
+        _lives = [NSMutableArray array];
     }
     return self;
 }
@@ -56,6 +58,17 @@ static NSString * const kConfigFileName = @"yingxia-config.json";
     }
     id server = root[@"server"];
     if ([server isKindOfClass:[NSString class]]) self.serverBaseURL = server;
+
+    id rawLives = root[@"lives"];
+    if ([rawLives isKindOfClass:[NSArray class]]) {
+        for (id l in rawLives) {
+            if (![l isKindOfClass:[NSDictionary class]]) continue;
+            YGLiveSource *ls = [[YGLiveSource alloc] init];
+            ls.name = [l[@"name"] isKindOfClass:[NSString class]] ? l[@"name"] : @"";
+            ls.url  = [l[@"url"] isKindOfClass:[NSString class]] ? l[@"url"] : @"";
+            if (ls.url.length) [self.lives addObject:ls];
+        }
+    }
 }
 
 - (void)save {
@@ -68,9 +81,14 @@ static NSString * const kConfigFileName = @"yingxia-config.json";
             @"api":  s.api ?: @"",
         }];
     }
+    NSMutableArray<NSDictionary *> *liveArr = [NSMutableArray array];
+    for (YGLiveSource *l in self.lives) {
+        [liveArr addObject:@{ @"name": l.name ?: @"", @"url": l.url ?: @"" }];
+    }
     NSMutableDictionary *root = [NSMutableDictionary dictionary];
     if (self.serverBaseURL.length) root[@"server"] = self.serverBaseURL;
     root[@"sources"] = arr;
+    root[@"lives"] = liveArr;
     NSData *data = [NSJSONSerialization dataWithJSONObject:root options:NSJSONWritingPrettyPrinted error:NULL];
     if (data != nil) [data writeToFile:self.configFilePath atomically:YES];
 }
@@ -136,6 +154,28 @@ static NSString * const kConfigFileName = @"yingxia-config.json";
         imported++;
         if (src.type == 0 || src.type == 1) direct++;
     }
+
+    // 直播源导入：config["lives"] = [{"name","type","url"}]；同 name+url 去重
+    self.lastImportedLives = 0;
+    id rawLives = [root isKindOfClass:[NSDictionary class]] ? root[@"lives"] : nil;
+    if ([rawLives isKindOfClass:[NSArray class]]) {
+        for (id l in rawLives) {
+            if (![l isKindOfClass:[NSDictionary class]]) continue;
+            YGLiveSource *ls = [[YGLiveSource alloc] init];
+            ls.name = [l[@"name"] isKindOfClass:[NSString class]] ? l[@"name"] : @"直播";
+            ls.url  = [l[@"url"] isKindOfClass:[NSString class]] ? l[@"url"] : @"";
+            if (!ls.url.length) continue;
+            BOOL exists = NO;
+            for (YGLiveSource *e in self.lives) {
+                if ([e.url isEqualToString:ls.url]) { exists = YES; break; }
+            }
+            if (!exists) {
+                [self.lives addObject:ls];
+                self.lastImportedLives++;
+            }
+        }
+    }
+
     if (directCount != NULL) *directCount = direct;
     [self save];
     return imported;
