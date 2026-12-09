@@ -426,7 +426,7 @@
     cell.thumbView.image = nil;
     if (item.pic.length) {
         __weak YGVideoCell *wcell = cell;
-        [[YGImageStore sharedStore] fetchImageForURLString:item.pic maxPixel:160 completion:^(UIImage *image) {
+        [[YGImageStore shared] fetchImageForURLString:item.pic maxPixel:160 completion:^(UIImage *image) {
             if (image != nil && wcell != nil && [wcell.imageURL isEqualToString:item.pic]) {
                 wcell.thumbView.image = image;
             }

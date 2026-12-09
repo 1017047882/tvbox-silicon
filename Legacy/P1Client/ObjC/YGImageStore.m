@@ -26,7 +26,7 @@ static NSString * const kYGFetchUserAgent = @"okhttp/3.15";    // 部分图床�
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _cache = [NSCache cache];
+        _cache = [[NSCache alloc] init];
         _cache.countLimit = kYGCacheCountLimit;
         _cache.totalCostLimit = kYGCacheBytesLimit;
         _inflight = [NSMutableDictionary dictionary];
