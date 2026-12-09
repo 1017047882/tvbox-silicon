@@ -4,33 +4,9 @@
 //   - 视频列表分页加载（加载更多行），避免一次拉全量列表
 
 #import <UIKit/UIKit.h>
-#import "YGModels.h"
-#import "YGCmsClient.h"
-#import "YGStore.h"
+#import "YGSourceViewController.h"
 #import "YGDetailViewController.h"
-
-NS_ASSUME_NONNULL_BEGIN
-
-/// 源管理页：列出/添加/删除源，支持 TVBox 订阅 JSON 直连导入
-@interface YGSourceViewController : UITableViewController
-@end
-
-/// 分类浏览页：展示某源的全部分类
-@interface YGBrowseViewController : UITableViewController
-- (instancetype)initWithSource:(YGSource *)source NS_DESIGNATED_INITIALIZER;
-- (instancetype)init NS_UNAVAILABLE;
-@end
-
-/// 视频列表页：分类列表或搜索结果（分页）
-@interface YGVideoListViewController : UITableViewController
-- (instancetype)initWithClient:(YGCmsClient *)client
-                         title:(NSString *)title
-                      category:(nullable NSString *)typeId
-                        search:(nullable NSString *)keyword NS_DESIGNATED_INITIALIZER;
-- (instancetype)init NS_UNAVAILABLE;
-@end
-
-NS_ASSUME_NONNULL_END
+#import "YGStore.h"
 
 #pragma mark - 源管理页
 
@@ -49,7 +25,6 @@ NS_ASSUME_NONNULL_END
     UIBarButtonItem *sub = [[UIBarButtonItem alloc] initWithTitle:@"订阅导入" style:UIBarButtonItemStylePlain target:self action:@selector(importSubscriptionTapped)];
     toolbar.items = @[flex, sub, flex];
     self.tableView.tableFooterView = toolbar;
-    [self store].loaded = NO; // 每次进入强制重读（简化，量小开销可忽略）
     [[self store] loadIfNeeded];
 }
 
@@ -163,7 +138,7 @@ NS_ASSUME_NONNULL_END
     if (url == nil) { [self showNotice:@"订阅地址无效"]; return; }
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
     request.timeoutInterval = 15.0;
-    [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    [[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSString *message;
         if (error != nil) {
             message = [NSString stringWithFormat:@"订阅抓取失败: %@", error.localizedDescription];
@@ -292,7 +267,7 @@ NS_ASSUME_NONNULL_END
         _typeId = [typeId copy];
         _keyword = [keyword copy];
         _videos = [NSMutableArray array];
-        _title = title ?: @"列表";
+        self.title = title ?: @"列表";
     }
     return self;
 }
