@@ -62,6 +62,7 @@ echo "==> 编译 P1 客户端"
 P1_SOURCES=$(ls Legacy/P1Client/ObjC/*.m)
 xcrun -sdk iphoneos clang -fobjc-arc -miphoneos-version-min="${MIN_OS}" \
   -framework UIKit -framework AVKit -framework AVFoundation -framework Foundation \
+  -framework ImageIO -framework CoreGraphics \
   ${P1_SOURCES} -o "$BUILD/YingxiaP1"
 
 P1_APP="$BUILD/YingxiaP1.app"
