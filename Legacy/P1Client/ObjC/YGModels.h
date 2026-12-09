@@ -1,0 +1,88 @@
+// Yingxia P1 归一化媒体模型与 CMS 解析器
+// 与 AssistServer 服务端共用同一套归一化数据形状：
+//   classes / list(videos) / detail.play_groups
+// 支持两种客户端直连（Tier 0）源类型：
+//   type 0 = CMS XML（maccms 标准接口）
+//   type 1 = CMS JSON（maccms 标准 JSON 接口）
+// 其余类型（JS/JAR/Python/Node）属 Tier 1，需辅助服务端，本版不做直连。
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+#pragma mark - 归一化模型
+
+/// 源定义：一个站点/仓库
+@interface YGSource : NSObject
+@property (nonatomic, copy) NSString *key;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, assign) NSInteger type;   ///< 0=XML / 1=JSON（Tier 0 直连）；其他值仅登记，P2 走服务端
+@property (nonatomic, copy) NSString *api;      ///< CMS 基础 API 地址（如 http://host/api.php/provide/vod/）
+@end
+
+/// 分类
+@interface YGCategory : NSObject
+@property (nonatomic, copy) NSString *typeId;
+@property (nonatomic, copy) NSString *name;
+@end
+
+/// 视频条目（列表行）
+@interface YGVideoItem : NSObject
+@property (nonatomic, copy) NSString *itemId;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, copy) NSString *pic;
+@property (nonatomic, copy) NSString *remark;
+@end
+
+/// 播放分组：一个播放来源（如 ffm3u8）下的一组剧集
+@interface YGPlayGroup : NSObject
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, strong) NSArray<NSArray<NSString *> *> *episodes; ///< 每集 @[名称, 播放地址]
+@end
+
+/// 视频详情：含播放分组
+@interface YGVideoDetail : NSObject
+@property (nonatomic, copy) NSString *itemId;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, copy) NSString *pic;
+@property (nonatomic, copy) NSString *remark;
+@property (nonatomic, copy) NSString *summary;
+@property (nonatomic, copy) NSString *actor;
+@property (nonatomic, copy) NSString *director;
+@property (nonatomic, copy) NSString *year;
+@property (nonatomic, strong) NSArray<YGPlayGroup *> *playGroups;
+@end
+
+/// 列表结果（首页 / 分类 / 搜索共用）
+@interface YGListResult : NSObject
+@property (nonatomic, strong) NSArray<YGCategory *> *classes;
+@property (nonatomic, strong) NSArray<YGVideoItem *> *videos;
+@property (nonatomic, assign) NSInteger page;
+@property (nonatomic, assign) NSInteger pageCount;
+@end
+
+#pragma mark - 解析器
+
+/// CMS 解析器：JSON(type 1) 与 XML(type 0) → 归一化模型
+@interface YGCmsParser : NSObject
++ (nullable YGListResult *)parseListFromJSONData:(NSData *)data error:(NSError **)error;
++ (nullable YGListResult *)parseListFromXMLData:(NSData *)data error:(NSError **)error;
++ (nullable YGVideoDetail *)parseDetailFromJSONData:(NSData *)data error:(NSError **)error;
++ (nullable YGVideoDetail *)parseDetailFromXMLData:(NSData *)data error:(NSError **)error;
+@end
+
+#pragma mark - 错误约定
+
+FOUNDATION_EXPORT NSString * const YGErrorDomain;
+
+typedef NS_ENUM(NSInteger, YGErrorCode) {
+    YGErrorCodeParse       = 1,  ///< 上游返回内容无法解析
+    YGErrorCodeNetwork     = 2,  ///< 网络请求失败（超时/断连）
+    YGErrorCodeUpstream    = 3,  ///< 上游 HTTP 状态非 2xx
+    YGErrorCodeUnsupported = 4,  ///< 源类型不支持直连（Tier 1）
+};
+
+/// 构造带可读信息的 NSError（domain 固定为 YGErrorDomain）
+NSError *YGError(YGErrorCode code, NSString *message);
+
+NS_ASSUME_NONNULL_END
