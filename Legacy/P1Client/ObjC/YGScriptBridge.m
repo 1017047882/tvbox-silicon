@@ -122,17 +122,20 @@ static NSString *YGRetiredRedirect(NSString *address) {
     if ([name hasPrefix:@"assets://"] || [name hasPrefix:@"http://"] ||
         [name hasPrefix:@"https://"] || [name hasPrefix:@"data:"]) return YGRetiredRedirect(name) ?: name;
     if ([base hasPrefix:@"assets://"]) {
-        // 相对路径归一化（支持 ../ 与 ./）
-        NSRange slash = [base rangeOfString:@"/" options:NSBackwardsSearch];
-        NSString *dir = slash.location == NSNotFound ? @"assets://" : [base substringToIndex:slash.location + 1];
-        NSMutableArray<NSString *> *stack = [NSMutableArray array];
-        for (NSString *seg in [[dir stringByAppendingString:name] pathComponents]) {
-            if ([seg isEqualToString:@"."] || seg.length == 0) continue;
-            if ([seg isEqualToString:@".."]) { if (stack.count > 1) [stack removeLastObject]; continue; }
-            [stack addObject:seg];
+        // 相对路径归一化（支持 ./ 与 ../）：先剥 scheme 取目录段，逐段合并后拼回
+        NSString *path = [base substringFromIndex:@"assets://".length];
+        NSMutableArray<NSString *> *segs = [NSMutableArray array];
+        for (NSString *seg in [path componentsSeparatedByString:@"/"]) {
+            if (seg.length == 0) continue;
+            if ([segs count] > 0 || [seg isEqualToString:@"assets:"] == NO) [segs addObject:seg];
         }
-        NSString *resolved = [@"assets://" stringByAppendingString:[[stack componentsJoinedByString:@"/"] stringByReplacingOccurrencesOfString:@"assets://" withString:@""]];
-        return YGRetiredRedirect(resolved) ?: resolved;
+        if (segs.count) [segs removeLastObject]; // 去掉文件名，留目录
+        for (NSString *seg in [name componentsSeparatedByString:@"/"]) {
+            if (seg.length == 0 || [seg isEqualToString:@"."]) continue;
+            if ([seg isEqualToString:@".."]) { if (segs.count) [segs removeLastObject]; continue; }
+            [segs addObject:seg];
+        }
+        return [@"assets://" stringByAppendingString:[segs componentsJoinedByString:@"/"]];
     }
     NSURL *resolved = [NSURL URLWithString:name relativeToURL:[NSURL URLWithString:base]];
     if (resolved == nil) return YGScriptError(@"invalid module specifier");
