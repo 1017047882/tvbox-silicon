@@ -1,0 +1,76 @@
+name: Assist server CI
+
+# P1 辅助服务冒烟：语法检查 + 启动 /health + 导入订阅 + CMS 归一接口冒烟。
+# ubuntu runner（容量宽松，1x 计费）；push 触发（仅 AssistServer 变更时）+ 手动。
+
+on:
+  push:
+    paths:
+      - 'AssistServer/**'
+      - '.github/workflows/assist-server-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Syntax check and smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: AssistServer
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Syntax check all sources
+        run: for f in src/*.js; do node --check "$f"; done
+
+      - name: Start server
+        run: |
+          node src/index.js > server.log 2>&1 &
+          echo $! > server.pid
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:8787/health > /tmp/health.json; then break; fi
+            sleep 0.5
+          done
+          cat /tmp/health.json
+          grep -q '"ok":true' /tmp/health.json
+
+      - name: Smoke test with a local fixture subscription
+        run: |
+          # 本地起一个假 CMS JSON 站点作为上游，验证 归一接口 → 播放地址 全链路
+          node smoke/fixture-cms.js > fixture.log 2>&1 &
+          FIXPID=$!
+          sleep 1
+          curl -sf -X POST http://127.0.0.1:8787/api/subscriptions \
+            -H 'Content-Type: application/json' \
+            -d '{"url":"http://127.0.0.1:8799/box.json"}' | tee /tmp/import.json
+          grep -q '"imported":1' /tmp/import.json
+          SITES=$(curl -sf http://127.0.0.1:8787/api/sites)
+          echo "$SITES"; echo "$SITES" | grep -q '"key":"fixture"'
+          curl -sf "http://127.0.0.1:8787/api/sites/fixture/home" | tee /tmp/home.json
+          grep -q '"type_id":"1"' /tmp/home.json
+          curl -sf "http://127.0.0.1:8787/api/sites/fixture/category?tid=1&pg=1" | tee /tmp/cat.json
+          grep -q '"id":"101"' /tmp/cat.json
+          curl -sf "http://127.0.0.1:8787/api/sites/fixture/detail?ids=101" | tee /tmp/detail.json
+          grep -q 'fixture-vod.example.com' /tmp/detail.json
+          curl -sf "http://127.0.0.1:8787/api/sites/fixture/search?wd=test" | grep -q '"id":"101"'
+          # 错误约定：不存在的源 → 404 + retryable:false
+          code=$(curl -s -o /tmp/err.json -w "%{http_code}" "http://127.0.0.1:8787/api/sites/none/home")
+          [ "$code" = "404" ] && grep -q '"retryable":false' /tmp/err.json
+          kill $FIXPID || true
+
+      - name: Print server log
+        if: always()
+        run: cat server.log fixture.log 2>/dev/null || true

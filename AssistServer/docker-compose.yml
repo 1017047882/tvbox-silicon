@@ -1,0 +1,16 @@
+# 飞牛 NAS / Windows Docker Desktop 通用部署。
+# 飞牛 fnOS：Docker → Compose → 导入本文件；Windows：docker compose up -d。
+services:
+  yingxia-assist:
+    build: .
+    image: yingxia-assist:0.1.0
+    container_name: yingxia-assist
+    ports:
+      - "8787:8787"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    environment:
+      - UPSTREAM_TIMEOUT_MS=10000
+      - PER_SITE_CONCURRENCY=2
+      - PER_SITE_QUEUE_MAX=8
