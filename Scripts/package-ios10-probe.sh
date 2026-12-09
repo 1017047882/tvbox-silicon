@@ -74,13 +74,30 @@ echo "  $SMOKE_TAIL"
   echo '```'
 } >> "$REPORT"
 
+# ---------- ObjC 桥接冒烟（批次 11a-2：YGScriptRuntime + YGScriptBridge 端到端） ----------
+echo "==> ObjC 桥接冒烟（宿主原生）"
+clang -fobjc-arc -framework Foundation -framework Security -lz \
+  -IVendor/QuickJS -IVendor/QuickJS/include -ILegacy/P1Client/ObjC \
+  Scripts/yg_script_smoke_main.m \
+  Legacy/P1Client/ObjC/YGScriptRuntime.m Legacy/P1Client/ObjC/YGScriptBridge.m \
+  $QJS_SOURCES -o "$BUILD/yg_script_smoke"
+"$BUILD/yg_script_smoke" >> "$BUILD/yg_script_smoke.log" 2>&1 || true
+SMOKE2_TAIL=$(tail -2 "$BUILD/yg_script_smoke.log" | tr '\n' ' ')
+echo "  $SMOKE2_TAIL"
+{
+  echo '## ObjC 桥接冒烟（YGScriptRuntime + YGScriptBridge，端到端）'
+  echo '```text'
+  cat "$BUILD/yg_script_smoke.log"
+  echo '```'
+} >> "$REPORT"
+
 # ---------- P1 客户端（ObjC 骨架：内置 CMS 解析器 + 直连） ----------
 echo "==> 编译 P1 客户端"
 # 多文件编译：glob 展开 Legacy/P1Client/ObjC/*.m（含 main.m）
 P1_SOURCES=$(ls Legacy/P1Client/ObjC/*.m)
 xcrun -sdk iphoneos clang -fobjc-arc -miphoneos-version-min="${MIN_OS}" \
   -framework UIKit -framework AVKit -framework AVFoundation -framework Foundation \
-  -framework ImageIO -framework CoreGraphics \
+  -framework ImageIO -framework CoreGraphics -framework Security -lz \
   -IVendor/QuickJS -IVendor/QuickJS/include \
   ${P1_SOURCES} $QJS_SOURCES -o "$BUILD/YingxiaP1"
 
