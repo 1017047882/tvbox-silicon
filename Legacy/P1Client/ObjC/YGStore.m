@@ -4,6 +4,8 @@
 
 static NSString * const kConfigFileName = @"yingxia-config.json";
 
+const NSUInteger kYGHistoryLimit = 50;
+
 @interface YGStore ()
 @property (nonatomic, assign) BOOL loaded; ///< 防止「源为空」被误判为未加载
 @end
@@ -31,6 +33,8 @@ static NSString * const kConfigFileName = @"yingxia-config.json";
     if (self) {
         _sources = [NSMutableArray array];
         _lives = [NSMutableArray array];
+        _favorites = [NSMutableArray array];
+        _history = [NSMutableArray array];
     }
     return self;
 }
@@ -69,6 +73,21 @@ static NSString * const kConfigFileName = @"yingxia-config.json";
             if (ls.url.length) [self.lives addObject:ls];
         }
     }
+
+    id rawFav = root[@"favorites"];
+    if ([rawFav isKindOfClass:[NSArray class]]) {
+        for (id r in rawFav) {
+            YGRefItem *item = RefFromDict(r);
+            if (item != nil) [self.favorites addObject:item];
+        }
+    }
+    id rawHist = root[@"history"];
+    if ([rawHist isKindOfClass:[NSArray class]]) {
+        for (id r in rawHist) {
+            YGRefItem *item = RefFromDict(r);
+            if (item != nil) [self.history addObject:item];
+        }
+    }
 }
 
 - (void)save {
@@ -89,8 +108,119 @@ static NSString * const kConfigFileName = @"yingxia-config.json";
     if (self.serverBaseURL.length) root[@"server"] = self.serverBaseURL;
     root[@"sources"] = arr;
     root[@"lives"] = liveArr;
+    root[@"favorites"] = [self refsToArrays:self.favorites];
+    root[@"history"] = [self refsToArrays:self.history];
     NSData *data = [NSJSONSerialization dataWithJSONObject:root options:NSJSONWritingPrettyPrinted error:NULL];
     if (data != nil) [data writeToFile:self.configFilePath atomically:YES];
+}
+
+/// YGRefItem → 字典（时间戳取 epoch 秒）
+- (NSArray<NSDictionary *> *)refsToArrays:(NSArray<YGRefItem *> *)refs {
+    NSMutableArray<NSDictionary *> *arr = [NSMutableArray array];
+    for (YGRefItem *r in refs) {
+        [arr addObject:@{
+            @"sourceKey":  r.sourceKey ?: @"",
+            @"sourceName": r.sourceName ?: @"",
+            @"api":        r.api ?: @"",
+            @"type":       @(r.type),
+            @"itemId":     r.itemId ?: @"",
+            @"name":       r.name ?: @"",
+            @"detail":     r.detail ?: @"",
+            @"url":        r.url ?: @"",
+            @"ts":         @([r.updatedAt timeIntervalSince1970]),
+        }];
+    }
+    return arr;
+}
+
+#pragma mark - 收藏 / 历史
+
+/// 字典 → YGRefItem（字段缺失返回 nil）
+static YGRefItem *RefFromDict(id raw) {
+    if (![raw isKindOfClass:[NSDictionary class]]) return nil;
+    YGRefItem *r = [[YGRefItem alloc] init];
+    r.sourceKey  = [raw[@"sourceKey"] isKindOfClass:[NSString class]] ? raw[@"sourceKey"] : @"";
+    r.sourceName = [raw[@"sourceName"] isKindOfClass:[NSString class]] ? raw[@"sourceName"] : @"";
+    r.api        = [raw[@"api"] isKindOfClass:[NSString class]] ? raw[@"api"] : @"";
+    r.type       = [raw[@"type"] isKindOfClass:[NSNumber class]] ? [raw[@"type"] integerValue] : -1;
+    r.itemId     = [raw[@"itemId"] isKindOfClass:[NSString class]] ? raw[@"itemId"] : @"";
+    r.name       = [raw[@"name"] isKindOfClass:[NSString class]] ? raw[@"name"] : @"";
+    r.detail     = [raw[@"detail"] isKindOfClass:[NSString class]] ? raw[@"detail"] : @"";
+    r.url        = [raw[@"url"] isKindOfClass:[NSString class]] ? raw[@"url"] : @"";
+    NSNumber *ts = [raw[@"ts"] isKindOfClass:[NSNumber class]] ? raw[@"ts"] : nil;
+    r.updatedAt  = ts != nil ? [NSDate dateWithTimeIntervalSince1970:ts.doubleValue] : [NSDate date];
+    if (r.api.length == 0 || r.itemId.length == 0) return nil;
+    return r;
+}
+
+- (BOOL)isFavoritedSourceKey:(NSString *)sourceKey itemId:(NSString *)itemId {
+    for (YGRefItem *r in self.favorites) {
+        if ([r.itemId isEqualToString:itemId] && [r.sourceKey isEqualToString:sourceKey]) return YES;
+    }
+    return NO;
+}
+
+- (BOOL)toggleFavoriteForSourceKey:(NSString *)sourceKey
+                        sourceName:(NSString *)sourceName
+                               api:(NSString *)api
+                              type:(NSInteger)type
+                            itemId:(NSString *)itemId
+                              name:(NSString *)name {
+    BOOL found = NO;
+    for (NSUInteger i = 0; i < self.favorites.count; i++) {
+        YGRefItem *r = self.favorites[i];
+        if ([r.itemId isEqualToString:itemId] && [r.sourceKey isEqualToString:sourceKey]) {
+            [self.favorites removeObjectAtIndex:i];
+            found = YES;
+            break;
+        }
+    }
+    if (!found) {
+        YGRefItem *r = [[YGRefItem alloc] init];
+        r.sourceKey = sourceKey ?: @"";
+        r.sourceName = sourceName ?: @"";
+        r.api = api ?: @"";
+        r.type = type;
+        r.itemId = itemId ?: @"";
+        r.name = name ?: @"";
+        r.updatedAt = [NSDate date];
+        [self.favorites insertObject:r atIndex:0];
+    }
+    [self save];
+    return !found;
+}
+
+- (void)addHistoryForSourceKey:(NSString *)sourceKey
+                    sourceName:(NSString *)sourceName
+                           api:(NSString *)api
+                          type:(NSInteger)type
+                        itemId:(NSString *)itemId
+                          name:(NSString *)name
+                       episode:(NSString *)episode
+                           url:(NSString *)url {
+    // 按 源key+itemId 去重：已存在则上移更新
+    for (NSUInteger i = 0; i < self.history.count; i++) {
+        YGRefItem *r = self.history[i];
+        if ([r.itemId isEqualToString:itemId] && [r.sourceKey isEqualToString:sourceKey]) {
+            [self.history removeObjectAtIndex:i];
+            break;
+        }
+    }
+    YGRefItem *r = [[YGRefItem alloc] init];
+    r.sourceKey = sourceKey ?: @"";
+    r.sourceName = sourceName ?: @"";
+    r.api = api ?: @"";
+    r.type = type;
+    r.itemId = itemId ?: @"";
+    r.name = name ?: @"";
+    r.detail = episode ?: @"";
+    r.url = url ?: @"";
+    r.updatedAt = [NSDate date];
+    [self.history insertObject:r atIndex:0];
+    if (self.history.count > kYGHistoryLimit) {
+        [self.history removeObjectsInRange:NSMakeRange(kYGHistoryLimit, self.history.count - kYGHistoryLimit)];
+    }
+    [self save];
 }
 
 #pragma mark - 订阅导入

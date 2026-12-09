@@ -15,6 +15,9 @@ typedef void (^YGDetailHandler)(YGVideoDetail * _Nullable detail, NSError * _Nul
 
 @interface YGCmsClient : NSObject
 
+/// 当前源（只读，供收藏/历史记录源快照）
+@property (nonatomic, strong, readonly) YGSource *source;
+
 /// 指定源初始化（type 0/1 才支持直连）
 - (instancetype)initWithSource:(YGSource *)source NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;

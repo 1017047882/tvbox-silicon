@@ -10,6 +10,7 @@
 #import "YGSettingsViewController.h"
 #import "YGStore.h"
 #import "YGLiveViewController.h"
+#import "YGUserTab.h"
 
 #pragma mark - 应用代理
 
@@ -37,8 +38,16 @@
     UINavigationController *liveNav = [[UINavigationController alloc] initWithRootViewController:live];
     liveNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"直播" image:nil tag:2];
 
+    YGFavoritesViewController *favorites = [[YGFavoritesViewController alloc] initWithStyle:UITableViewStylePlain];
+    UINavigationController *favNav = [[UINavigationController alloc] initWithRootViewController:favorites];
+    favNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"收藏" image:nil tag:3];
+
+    YGHistoryViewController *history = [[YGHistoryViewController alloc] initWithStyle:UITableViewStylePlain];
+    UINavigationController *histNav = [[UINavigationController alloc] initWithRootViewController:history];
+    histNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"历史" image:nil tag:4];
+
     UITabBarController *tabs = [[UITabBarController alloc] init];
-    tabs.viewControllers = @[sourcesNav, liveNav, settingsNav];
+    tabs.viewControllers = @[sourcesNav, favNav, histNav, liveNav, settingsNav];
     tabs.title = @"kp映匣";
 
     self.window.rootViewController = tabs;

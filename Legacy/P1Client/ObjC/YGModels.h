@@ -61,6 +61,20 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) NSInteger pageCount;
 @end
 
+/// 轻量引用条目（收藏 / 观看历史共用）
+/// 持有源快照（api/type），源列表刷新或删除后仍可重建直连客户端
+@interface YGRefItem : NSObject
+@property (nonatomic, copy) NSString *sourceKey;
+@property (nonatomic, copy) NSString *sourceName;
+@property (nonatomic, copy) NSString *api;
+@property (nonatomic, assign) NSInteger type;
+@property (nonatomic, copy) NSString *itemId;
+@property (nonatomic, copy) NSString *name;     ///< 视频名
+@property (nonatomic, copy) NSString *detail;   ///< 集名（历史用）
+@property (nonatomic, copy) NSString *url;      ///< 播放地址（历史用）
+@property (nonatomic, strong) NSDate *updatedAt;
+@end
+
 #pragma mark - 解析器
 
 /// CMS 解析器：JSON(type 1) 与 XML(type 0) → 归一化模型
