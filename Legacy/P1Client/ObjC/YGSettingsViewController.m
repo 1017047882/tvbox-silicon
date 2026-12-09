@@ -113,26 +113,41 @@
     } else if (indexPath.section == 0 && indexPath.row == 1) {
         [self testConnectionTapped];
     } else if (indexPath.section == 1) {
+        // case 体统一加花括号：ARC 下块捕获变量的作用域隔离，避免跨 case 跳转报错
         switch (indexPath.row) {
-            case 0: [self confirmTitle:@"清图片缓存" message:@"清空已下载的海报/缩略图内存缓存，浏览时重新下载。" handler:^{
-                [[YGImageStore shared] clearCache];
-                [self showNotice:@"图片缓存已清空"];
-            }] ; break;
-            case 1: [self confirmTitle:@"清观看历史" message:[NSString stringWithFormat:@"删除全部 %lu 条观看历史，不可恢复。",
-                     (unsigned long)[YGStore sharedStore].history.count] handler:^{
-                [[YGStore sharedStore].history removeAllObjects];
-                [[YGStore sharedStore] save];
-                [self showNotice:@"观看历史已清空"];
-            }]; break;
-            case 2: [self confirmTitle:@"清收藏" message:[NSString stringWithFormat:@"删除全部 %lu 条收藏，不可恢复。",
-                     (unsigned long)[YGStore sharedStore].favorites.count] handler:^{
-                [[YGStore sharedStore].favorites removeAllObjects];
-                [[YGStore sharedStore] save];
-                [self showNotice:@"收藏已清空"];
-            }]; break;
-            default: [self confirmTitle:@"重置全部配置" message:@"⚠️ 将删除全部源、直播源、收藏、历史与服务端地址，恢复出厂状态。请确认已备份订阅地址。" handler:^{
-                [self resetAll];
-            }]; break;
+            case 0: {
+                [self confirmTitle:@"清图片缓存" message:@"清空已下载的海报/缩略图内存缓存，浏览时重新下载。" handler:^{
+                    [[YGImageStore shared] clearCache];
+                    [self showNotice:@"图片缓存已清空"];
+                }];
+                break;
+            }
+            case 1: {
+                NSString *msg = [NSString stringWithFormat:@"删除全部 %lu 条观看历史，不可恢复。",
+                                 (unsigned long)[YGStore sharedStore].history.count];
+                [self confirmTitle:@"清观看历史" message:msg handler:^{
+                    [[YGStore sharedStore].history removeAllObjects];
+                    [[YGStore sharedStore] save];
+                    [self showNotice:@"观看历史已清空"];
+                }];
+                break;
+            }
+            case 2: {
+                NSString *msg = [NSString stringWithFormat:@"删除全部 %lu 条收藏，不可恢复。",
+                                 (unsigned long)[YGStore sharedStore].favorites.count];
+                [self confirmTitle:@"清收藏" message:msg handler:^{
+                    [[YGStore sharedStore].favorites removeAllObjects];
+                    [[YGStore sharedStore] save];
+                    [self showNotice:@"收藏已清空"];
+                }];
+                break;
+            }
+            default: {
+                [self confirmTitle:@"重置全部配置" message:@"⚠️ 将删除全部源、直播源、收藏、历史与服务端地址，恢复出厂状态。请确认已备份订阅地址。" handler:^{
+                    [self resetAll];
+                }];
+                break;
+            }
         }
     }
     // section 2（关于）与 section 3（说明）无交互
