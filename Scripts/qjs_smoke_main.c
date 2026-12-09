@@ -43,7 +43,8 @@ int main(void) {
     if (json == NULL) { printf("SMOKE FAIL: call returned null\n"); tv_script_free(script); return 1; }
     printf("SMOKE RESULT: %s\n", json);
 
-    int pass = strstr(json, "\"ok\":42") != NULL &&
+    // call 返回的 JSON 会把内层结果作为字符串嵌入（引号转义为 \"），按转义形态匹配
+    int pass = strstr(json, "\\\"ok\\\":42") != NULL &&
                strstr(json, "kp-yingxia-quickjs-smoke") != NULL;
     free(json);
     tv_script_free(script);
