@@ -1,6 +1,9 @@
 // 脚本宿主桥实现（上游 ScriptBridge / ScriptHTTP / ScriptURL / ScriptCrypto 的 ObjC 转写）
 #import "YGScriptBridge.h"
-#import <CommonCrypto/CommonCrypto.h>
+// macOS 主机编译（原生冒烟）时 CommonCrypto umbrella 不完整，显式引子头（iOS SDK 两者皆可）
+#include <CommonCrypto/CommonDigest.h>
+#include <CommonCrypto/CommonCryptor.h>
+#include <CommonCrypto/CommonHMAC.h>
 #import <zlib.h>
 #import <Security/Security.h>
 
@@ -69,7 +72,7 @@ static NSString *YGJSONString(id object) {
         if ([operation isEqualToString:@"md5"])     return [self md5Hex:[argument dataUsingEncoding:NSUTF8StringEncoding]];
         if ([operation isEqualToString:@"crypto"])  return [self opCrypto:o];
         if ([operation isEqualToString:@"url"])     return [self opURL:o];
-        if ([operation isEqualToString:@"local"])   return [self opLocal:o];
+        if ([operation isEqualToString:@"local"])   return [self opLocal:argument];
         return YGScriptError([NSString stringWithFormat:@"unsupported host operation %@", operation]);
     } @catch (NSException *exception) {
         return YGScriptError(exception.reason ?: exception.name);
@@ -164,7 +167,7 @@ static NSString *YGRetiredRedirect(NSString *address) {
     double timeoutMs = [o[@"timeout"] isKindOfClass:[NSNumber class]] ? [o[@"timeout"] doubleValue] : 20000;
     NSTimeInterval timeout = MIN(30.0, MAX(1.0, timeoutMs / 1000.0));
     NSMutableURLRequest *request = [[NSMutableURLRequest alloc] initWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:timeout];
-    NSString *method = ([o[@"method"] isKindOfClass:[NSString class]] ? o[@"method"].uppercaseString : @"GET");
+    NSString *method = ([o[@"method"] isKindOfClass:[NSString class]] ? [(NSString *)o[@"method"] uppercaseString] : @"GET");
     if ([method isEqualToString:@"HEADER"]) method = @"HEAD";
     request.HTTPMethod = method;
 
@@ -195,10 +198,10 @@ static NSString *YGRetiredRedirect(NSString *address) {
             request.HTTPBody = [o[@"body"] dataUsingEncoding:NSUTF8StringEncoding];
         }
     }
-    if ([o[@"cookies"] isKindOfClass:[NSNumber class]] && o[@"cookies"].boolValue == NO) {
+    if ([o[@"cookies"] isKindOfClass:[NSNumber class]] && [(NSNumber *)o[@"cookies"] boolValue] == NO) {
         request.HTTPShouldHandleCookies = NO;
     }
-    BOOL stopsRedirects = [o[@"redirect"] isKindOfClass:[NSNumber class]] && o[@"redirect"].boolValue == NO;
+    BOOL stopsRedirects = [o[@"redirect"] isKindOfClass:[NSNumber class]] && [(NSNumber *)o[@"redirect"] boolValue] == NO;
 
     __block NSData *data = nil;
     __block NSURLResponse *response = nil;
@@ -230,7 +233,7 @@ static NSString *YGRetiredRedirect(NSString *address) {
         }
         answer[@"headers"] = fields;
         NSData *body = data ?: [NSData data];
-        BOOL binary = [o[@"binary"] isKindOfClass:[NSNumber class]] && o[@"binary"].boolValue;
+        BOOL binary = [o[@"binary"] isKindOfClass:[NSNumber class]] && [(NSNumber *)o[@"binary"] boolValue];
         if (binary) {
             answer[@"base64"] = [body base64EncodedStringWithOptions:0];
         } else {
@@ -319,9 +322,9 @@ static NSString *YGRetiredRedirect(NSString *address) {
     NSData *key = [self bytesNamed:@"key" from:o];
     NSData *iv = [self bytesNamed:@"iv" from:o];
     NSData *data = [self bytesNamed:@"data" from:o];
-    BOOL encrypt = [o[@"encrypt"] isKindOfClass:[NSNumber class]] && o[@"encrypt"].boolValue;
-    BOOL ecb = [[o[@"mode"] isKindOfClass:[NSString class]] ? o[@"mode"].uppercaseString : @"" isEqualToString:@"ECB"];
-    BOOL padding = ![o[@"padding"] isKindOfClass:[NSNumber class]] || o[@"padding"].boolValue;
+    BOOL encrypt = [o[@"encrypt"] isKindOfClass:[NSNumber class]] && [(NSNumber *)o[@"encrypt"] boolValue];
+    BOOL ecb = [[o[@"mode"] isKindOfClass:[NSString class]] ? [(NSString *)o[@"mode"] uppercaseString] : @"" isEqualToString:@"ECB"];
+    BOOL padding = ![o[@"padding"] isKindOfClass:[NSNumber class]] || [(NSNumber *)o[@"padding"] boolValue];
     size_t keySize = key.length;
     if (keySize != kCCKeySizeAES128 && keySize != kCCKeySizeAES192 && keySize != kCCKeySizeAES256) {
         return YGScriptError(@"crypto aes key size invalid");
@@ -348,7 +351,7 @@ static NSString *YGRetiredRedirect(NSString *address) {
 
 - (NSString *)cryptoHash:(NSDictionary *)o error:(NSString **)error {
     NSData *data = [self bytesNamed:@"data" from:o];
-    NSString *alg = [o[@"alg"] isKindOfClass:[NSString class]] ? o[@"alg"].lowercaseString : @"";
+    NSString *alg = [o[@"alg"] isKindOfClass:[NSString class]] ? [(NSString *)o[@"alg"] lowercaseString] : @"";
     unsigned char digest[kCCSHA512DigestLength];
     NSUInteger length = 0;
     if ([alg isEqualToString:@"md5"])    { CC_MD5(data.bytes, (CC_LONG)data.length, digest); length = kCCMD5DigestLength; }
@@ -363,7 +366,7 @@ static NSString *YGRetiredRedirect(NSString *address) {
 - (NSString *)cryptoHMAC:(NSDictionary *)o error:(NSString **)error {
     NSData *key = [self bytesNamed:@"key" from:o];
     NSData *data = [self bytesNamed:@"data" from:o];
-    NSString *alg = [o[@"alg"] isKindOfClass:[NSString class]] ? o[@"alg"].lowercaseString : @"";
+    NSString *alg = [o[@"alg"] isKindOfClass:[NSString class]] ? [(NSString *)o[@"alg"] lowercaseString] : @"";
     CCHmacAlgorithm ccAlg;
     NSUInteger digestLength = 0;
     if ([alg isEqualToString:@"md5"])    { ccAlg = kCCHmacAlgMD5;    digestLength = kCCMD5DigestLength; }
@@ -378,7 +381,7 @@ static NSString *YGRetiredRedirect(NSString *address) {
 }
 
 - (NSString *)cryptoRandom:(NSDictionary *)o error:(NSString **)error {
-    NSInteger count = [o[@"count"] isKindOfClass:[NSNumber class]] ? o[@"count"].integerValue : 0;
+    NSInteger count = [o[@"count"] isKindOfClass:[NSNumber class]] ? [(NSNumber *)o[@"count"] integerValue] : 0;
     if (count < 1 || count > 1024) return YGScriptError(@"invalid random byte count");
     NSMutableData *data = [NSMutableData dataWithLength:count];
     if (SecRandomCopyBytes(kSecRandomDefault, count, data.mutableBytes) != errSecSuccess) {
@@ -390,7 +393,7 @@ static NSString *YGRetiredRedirect(NSString *address) {
 /// zlib（默认）或 raw deflate 解压
 - (NSString *)cryptoInflate:(NSDictionary *)o error:(NSString **)error {
     NSData *input = [self bytesNamed:@"data" from:o];
-    BOOL raw = [o[@"raw"] isKindOfClass:[NSNumber class]] && o[@"raw"].boolValue;
+    BOOL raw = [o[@"raw"] isKindOfClass:[NSNumber class]] && [(NSNumber *)o[@"raw"] boolValue];
     if (input.length == 0) return YGJSONString(@{ @"data": @"" });
     z_stream stream = {0};
     // raw=true: -15（raw deflate）；false: 15（zlib 包头）——上游是去 2 字节包头后裸解码，等价
