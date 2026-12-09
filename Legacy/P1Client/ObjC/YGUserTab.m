@@ -48,7 +48,7 @@
     YGRefItem *r = [YGStore sharedStore].favorites[indexPath.row];
     YGSource *src = [[YGSource alloc] init];
     src.key = r.sourceKey; src.name = r.sourceName; src.api = r.api; src.type = r.type;
-    src.ext = [YGStore sharedStore].extForSourceKey:src.key;
+    src.ext = [[YGStore sharedStore] extForSourceKey:src.key];
     id<YGMediaClient> client = YGClientForSource(src);
     if (client == nil) {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil

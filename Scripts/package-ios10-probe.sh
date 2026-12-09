@@ -83,8 +83,8 @@ clang -fobjc-arc -framework Foundation -framework Security -lz \
   Legacy/P1Client/ObjC/YGScriptRuntime.m Legacy/P1Client/ObjC/YGScriptBridge.m \
   $QJS_SOURCES -o "$BUILD/yg_script_smoke"
 "$BUILD/yg_script_smoke" >> "$BUILD/yg_script_smoke.log" 2>&1 || true
-SMOKE2_TAIL=$(tail -2 "$BUILD/yg_script_smoke.log" | tr '\n' ' ')
-echo "  $SMOKE2_TAIL"
+echo "  SMOKE2 结果（完整日志）:"
+sed 's/^/    /' "$BUILD/yg_script_smoke.log"
 {
   echo '## ObjC 桥接冒烟（YGScriptRuntime + YGScriptBridge，端到端）'
   echo '```text'
