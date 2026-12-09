@@ -4,6 +4,19 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <CommonCrypto/CommonCryptor.h>
 #include <CommonCrypto/CommonHMAC.h>
+// macOS SDK 的 CommonDigest.h 无 iOS 的 kCC*DigestLength 枚举，此处统一兼容（数字=摘要字节长度）
+#ifndef kCCMD5DigestLength
+#define kCCMD5DigestLength 16
+#endif
+#ifndef kCCSHA1DigestLength
+#define kCCSHA1DigestLength 20
+#endif
+#ifndef kCCSHA256DigestLength
+#define kCCSHA256DigestLength 32
+#endif
+#ifndef kCCSHA512DigestLength
+#define kCCSHA512DigestLength 64
+#endif
 #import <zlib.h>
 #import <Security/Security.h>
 
