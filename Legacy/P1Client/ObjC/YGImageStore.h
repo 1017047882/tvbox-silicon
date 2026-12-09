@@ -22,4 +22,6 @@ NS_ASSUME_NONNULL_BEGIN
 /// 手动清空内存缓存（设置页「清缓存」用）
 - (void)clearCache;
 
+@end
+
 NS_ASSUME_NONNULL_END
