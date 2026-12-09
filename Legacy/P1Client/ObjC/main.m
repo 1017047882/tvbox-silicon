@@ -1,0 +1,49 @@
+// Yingxia P1 客户端骨架（Objective-C）
+// 目标设备：iPad mini 2 / iOS 10.3.3（A7 / 1GB）
+// 结构：Tab 1 = 源管理（订阅导入 / 添加源 / 分类 / 详情 / 播放）
+//       Tab 2 = 设置（辅助服务端地址 + 连接测试，服务端可选）
+// 架构：Tier 0 直连——CMS XML/JSON 源由客户端内置解析器直接解析，
+//       辅助服务端（AssistServer）关闭时全部核心功能可用。
+
+#import <UIKit/UIKit.h>
+#import "YGSourceViewController.h"
+#import "YGSettingsViewController.h"
+
+#pragma mark - 应用代理
+
+@interface P1AppDelegate : UIResponder <UIApplicationDelegate>
+@property (strong, nonatomic) UIWindow *window;
+@end
+
+@implementation P1AppDelegate
+
+- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+    // 预热本地存储（读配置文件）
+    [[YGStore sharedStore] loadIfNeeded];
+
+    self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+
+    YGSourceViewController *sources = [[YGSourceViewController alloc] initWithStyle:UITableViewStylePlain];
+    UINavigationController *sourcesNav = [[UINavigationController alloc] initWithRootViewController:sources];
+    sourcesNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"源" image:nil tag:0];
+
+    YGSettingsViewController *settings = [[YGSettingsViewController alloc] initWithStyle:UITableViewStyleGrouped];
+    UINavigationController *settingsNav = [[UINavigationController alloc] initWithRootViewController:settings];
+    settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"设置" image:nil tag:1];
+
+    UITabBarController *tabs = [[UITabBarController alloc] init];
+    tabs.viewControllers = @[sourcesNav, settingsNav];
+    tabs.title = @"Yingxia P1";
+
+    self.window.rootViewController = tabs;
+    [self.window makeKeyAndVisible];
+    return YES;
+}
+
+@end
+
+int main(int argc, char * argv[]) {
+    @autoreleasepool {
+        return UIApplicationMain(argc, argv, nil, NSStringFromClass([P1AppDelegate class]));
+    }
+}

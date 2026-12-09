@@ -1,8 +1,8 @@
-name: iOS 10 P0 probe IPA
+name: iOS 10 IPA build (P0 probe + P1 client)
 
-# P0 交付：构建两个 iOS 10.3 最小 UIKit 验证包（未签名 IPA）。
-#   - ObjC 版：无 Swift 运行时依赖，验证「安装、启动、H.264 硬解播放」链路。
-#   - Swift 版：嵌入 SwiftSupport 运行时，实测 Swift 产物在 iOS 10.3 的加载风险。
+# iOS 10.3 交付物构建（未签名 IPA）：
+#   - P0 probe：ObjC/Swift 最小验证包（真机门槛已闭合，保留作回归对照）
+#   - P1 client：YingxiaP1 客户端骨架（内置 CMS XML/JSON 解析器，Tier 0 直连）
 # 手动触发；产物与构建报告见 Actions artifacts。
 
 on:
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   package:
-    name: Build iOS 10.3 P0 probe IPAs
+    name: Build iOS 10.3 IPAs (P0 + P1)
     # macos-13 为 Intel 架构：macOS arm64（macos-14/15）runner 容量紧张，
     # 高峰期 job 排队后常被平台取消；构建 arm64 目标是交叉编译，host 架构无关。
     runs-on: macos-13
@@ -22,20 +22,20 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Build and package P0 probe IPAs
+      - name: Build and package IPAs
         shell: bash
         run: bash Scripts/package-ios10-probe.sh
 
       - name: Publish build report
         if: always()
         shell: bash
-        run: cat build/ios10-probe/report.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo '(报告缺失，检查构建步骤日志)'
+        run: cat build/ios10-probe/report.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo '(report missing, check build logs)'
 
       - name: Upload IPAs and report
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: ios10-p0-probe-ipas-${{ github.run_number }}
+          name: ios10-ipas-${{ github.run_number }}
           path: |
             build/ios10-probe/*.ipa
             build/ios10-probe/report.md
