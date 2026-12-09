@@ -6,6 +6,7 @@
 #import "YGModels.h"
 
 @class YGLiveSource;
+@class YGLiveChannel;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -22,6 +23,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 直播源列表（M3U/TXT 文本地址，客户端直连解析）
 @property (nonatomic, strong) NSMutableArray<YGLiveSource *> *lives;
+
+/// 常用直播频道（频道页置顶展示）
+@property (nonatomic, strong) NSMutableArray<YGLiveChannel *> *liveFavs;
 
 /// 收藏（视频引用，含源快照）
 @property (nonatomic, strong) NSMutableArray<YGRefItem *> *favorites;
@@ -54,6 +58,12 @@ FOUNDATION_EXPORT const NSUInteger kYGHistoryLimit;
 
 /// 查找观看历史（详情页「上次播放」续播用）；无则返回 nil
 - (nullable YGRefItem *)historyForSourceKey:(NSString *)sourceKey itemId:(NSString *)itemId;
+
+/// 频道是否已加入常用（按频道名 + 主地址判定）
+- (BOOL)isLiveFavoritedChannel:(YGLiveChannel *)channel;
+
+/// 加入/移出常用（返回操作后的状态：YES=已加入）
+- (BOOL)toggleLiveFavorite:(YGLiveChannel *)channel;
 
 /// 辅助服务端地址（可选，如 http://192.168.1.10:8787）
 @property (nonatomic, copy, nullable) NSString *serverBaseURL;

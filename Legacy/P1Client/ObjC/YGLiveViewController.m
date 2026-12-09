@@ -93,6 +93,7 @@
 @interface YGLiveChannelsController ()
 @property (nonatomic, strong) YGLiveSource *live;
 @property (nonatomic, strong) NSArray<YGLiveGroup *> *groups;
+@property (nonatomic, copy) NSString *searchText;   ///< 非空时仅显示搜索结果
 @property (nonatomic, assign) BOOL loaded;
 @end
 
@@ -109,7 +110,34 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"搜索" style:UIBarButtonItemStylePlain
+        target:self action:@selector(searchTapped)];
     [self loadChannels];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData]; // 常用频道集合可能已在子页变化
+}
+
+/// 站内频道搜索：过滤所有分组的频道名
+- (void)searchTapped {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"频道搜索"
+        message:@"按频道名过滤（置空恢复全部）" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"关键词，如 CCTV";
+        tf.text = self.searchText ?: @"";
+        tf.clearButtonMode = UITextFieldViewModeAlways;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *kw = [alert.textFields[0].text stringByTrimmingCharactersInSet:
+                        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        self.searchText = kw.length ? kw : nil;
+        [self.tableView reloadData];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 /// 直连抓取直播文本（UA 分流对策与订阅一致）并解析
@@ -151,20 +179,63 @@
 }
 
 #pragma mark 数据源
+// 布局：搜索态 = 单一「搜索结果」section；
+// 普通态 = [常用(如有)] + 各分组；分组多时右侧索引条按序号快速跳转。
+
+/// 是否处于搜索态
+- (BOOL)isSearching {
+    return self.searchText.length > 0 && self.loaded;
+}
+
+/// 常用 section 的行集合（引用 store.liveFavs，取收藏动作即时生效）
+- (NSArray<YGLiveChannel *> *)favChannels {
+    return [YGStore sharedStore].liveFavs;
+}
+
+/// 搜索结果集合（扁平化所有分组，按名称过滤）
+- (NSArray<YGLiveChannel *> *)searchResults {
+    if (!self.isSearching) return @[];
+    NSMutableArray<YGLiveChannel *> *result = [NSMutableArray array];
+    for (YGLiveGroup *g in self.groups) {
+        for (YGLiveChannel *ch in g.channels) {
+            if ([ch.name localizedCaseInsensitiveContainsString:self.searchText]) [result addObject:ch];
+        }
+    }
+    return result;
+}
+
+/// section → 频道集合（搜索态 / 常用态 / 分组态统一取数）
+- (NSArray<YGLiveChannel *> *)channelsInSection:(NSInteger)section {
+    if (self.isSearching) return self.searchResults;
+    if (self.favChannels.count > 0) {
+        return section == 0 ? self.favChannels : self.groups[section - 1].channels;
+    }
+    return self.groups[section].channels;
+}
+
+/// 频道当前是否已被收藏（用于星标显示）
+- (BOOL)channelIsFav:(YGLiveChannel *)ch {
+    return [[YGStore sharedStore] isLiveFavoritedChannel:ch];
+}
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     if (!self.loaded) return 1;
-    return self.groups.count;
+    if (self.isSearching) return 1;
+    return self.groups.count + (self.favChannels.count > 0 ? 1 : 0);
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (!self.loaded) return nil;
+    if (self.isSearching) return [NSString stringWithFormat:@"搜索结果（%lu）", (unsigned long)self.searchResults.count];
+    if (self.favChannels.count > 0) {
+        return section == 0 ? @"★ 常用" : self.groups[section - 1].name;
+    }
     return self.groups[section].name;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (!self.loaded) return 1;
-    return self.groups[section].channels.count;
+    return [self channelsInSection:section].count;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -175,19 +246,31 @@
     }
     if (!self.loaded) {
         cell.textLabel.text = @"加载中…";
-    } else {
-        YGLiveChannel *ch = self.groups[indexPath.section].channels[indexPath.row];
-        cell.textLabel.text = ch.urls.count > 1
-            ? [NSString stringWithFormat:@"%@（%ld 源）", ch.name, (long)ch.urls.count]
-            : ch.name;
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        return cell;
     }
+    YGLiveChannel *ch = [self channelsInSection:indexPath.section][indexPath.row];
+    NSString *multi = ch.urls.count > 1 ? [NSString stringWithFormat:@"（%ld 源）", (unsigned long)ch.urls.count] : @"";
+    NSString *star = [self channelIsFav:ch] ? @"★ " : @"";
+    cell.textLabel.text = [NSString stringWithFormat:@"%@%@%@", star, ch.name, multi];
+    cell.accessoryType = UITableViewCellAccessoryDetailDisclosureButton; // ⓘ 按钮 = 收藏切换
     return cell;
+}
+
+/// ⓘ 按钮：加入/移出常用
+- (void)tableView:(UITableView *)tableView accessoryButtonTappedForRowWithIndexPath:(NSIndexPath *)indexPath {
+    if (!self.loaded) return;
+    YGLiveChannel *ch = [self channelsInSection:indexPath.section][indexPath.row];
+    BOOL added = [[YGStore sharedStore] toggleLiveFavorite:ch];
+    [self showNotice:added ? [NSString stringWithFormat:@"已加入常用：%@", ch.name]
+                           : [NSString stringWithFormat:@"已移出常用：%@", ch.name]];
+    [self.tableView reloadData];
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (!self.loaded) return;
-    YGLiveChannel *ch = self.groups[indexPath.section].channels[indexPath.row];
+    YGLiveChannel *ch = [self channelsInSection:indexPath.section][indexPath.row];
     if (ch.urls.count == 0) return;
 
     // 主源失败可长按换源；倍速播放器带导航栏倍速按钮
@@ -199,7 +282,7 @@
 // 长按换源：多源频道的候选地址依次切换
 - (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
     if (!self.loaded) return;
-    YGLiveChannel *ch = self.groups[indexPath.section].channels[indexPath.row];
+    YGLiveChannel *ch = [self channelsInSection:indexPath.section][indexPath.row];
     if (ch.urls.count <= 1) return;
     UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
         initWithTarget:self action:@selector(switchSource:)];
@@ -210,7 +293,7 @@
     UITableViewCell *cell = (UITableViewCell *)gr.view;
     NSIndexPath *indexPath = [self.tableView indexPathForCell:cell];
     if (indexPath == nil || !self.loaded) return;
-    YGLiveChannel *ch = self.groups[indexPath.section].channels[indexPath.row];
+    YGLiveChannel *ch = [self channelsInSection:indexPath.section][indexPath.row];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:ch.name
         message:@"选择播放源" preferredStyle:UIAlertControllerStyleAlert];
     for (NSUInteger i = 0; i < ch.urls.count && i < 6; i++) {
@@ -223,6 +306,21 @@
     }
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+#pragma mark 索引条（分组多时右侧数字快速跳转）
+
+- (NSArray<NSString *> *)sectionIndexTitlesForTableView:(UITableView *)tableView {
+    if (!self.loaded || self.isSearching) return nil;
+    NSInteger n = self.tableView.numberOfSections;
+    if (n < 8) return nil; // 分组少时索引条无意义
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
+    for (NSInteger i = 0; i < n; i++) [titles addObject:[NSString stringWithFormat:@"%ld", (long)(i + 1)]];
+    return titles;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView sectionForSectionIndexTitle:(NSString *)title atIndex:(NSInteger)index {
+    return index; // 索引与 section 一一对应
 }
 
 - (void)showNotice:(NSString *)message {
