@@ -13,6 +13,27 @@ NSError *YGError(YGErrorCode code, NSString *message) {
                            userInfo:@{NSLocalizedDescriptionKey: message ?: @"未知错误"}];
 }
 
+#pragma mark - 模型实现
+
+// 属性自动合成（Auto-synthesis）：默认生成 iVar 与存取器，无需手写。
+@implementation YGSource
+@end
+
+@implementation YGCategory
+@end
+
+@implementation YGVideoItem
+@end
+
+@implementation YGPlayGroup
+@end
+
+@implementation YGVideoDetail
+@end
+
+@implementation YGListResult
+@end
+
 #pragma mark - 工具函数
 
 /// 去除首尾空白
