@@ -5,7 +5,7 @@
 #import <UIKit/UIKit.h>
 #import "YGUserTab.h"
 #import "YGModels.h"
-#import "YGCmsClient.h"
+#import "YGMediaClient.h"
 #import "YGStore.h"
 #import "YGDetailViewController.h"
 #import "YGPlayback.h"
@@ -48,7 +48,15 @@
     YGRefItem *r = [YGStore sharedStore].favorites[indexPath.row];
     YGSource *src = [[YGSource alloc] init];
     src.key = r.sourceKey; src.name = r.sourceName; src.api = r.api; src.type = r.type;
-    YGCmsClient *client = [[YGCmsClient alloc] initWithSource:src];
+    src.ext = [YGStore sharedStore].extForSourceKey:src.key;
+    id<YGMediaClient> client = YGClientForSource(src);
+    if (client == nil) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil
+            message:@"该源暂不支持直连" preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
     YGDetailViewController *detail = [[YGDetailViewController alloc] initWithClient:client
         itemId:r.itemId title:r.name];
     [self.navigationController pushViewController:detail animated:YES];

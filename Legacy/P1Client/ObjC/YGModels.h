@@ -16,8 +16,9 @@ NS_ASSUME_NONNULL_BEGIN
 @interface YGSource : NSObject
 @property (nonatomic, copy) NSString *key;
 @property (nonatomic, copy) NSString *name;
-@property (nonatomic, assign) NSInteger type;   ///< 0=XML / 1=JSON（Tier 0 直连）；其他值仅登记，P2 走服务端
-@property (nonatomic, copy) NSString *api;      ///< CMS 基础 API 地址（如 http://host/api.php/provide/vod/）
+@property (nonatomic, assign) NSInteger type;   ///< 0=XML / 1=JSON（Tier 0 直连）；3=spider（有内置端口时走 QuickJS）
+@property (nonatomic, copy) NSString *api;      ///< CMS 基础 API 地址 / spider 类名（如 csp_AppRJ）
+@property (nonatomic, copy) NSString *ext;      ///< 站点扩展参数（字符串原样；对象经 JSON 序列化）
 @end
 
 /// 分类
@@ -71,7 +72,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *itemId;
 @property (nonatomic, copy) NSString *name;     ///< 视频名
 @property (nonatomic, copy) NSString *detail;   ///< 集名（历史用）
-@property (nonatomic, copy) NSString *url;      ///< 播放地址（历史用）
+@property (nonatomic, copy) NSString *url;      ///< 播放地址（历史用；type 3 记解析后的真实地址）
+@property (nonatomic, copy) NSString *flag;     ///< 播放线路名（type 3 备用，地址失效时可重 resolve）
 @property (nonatomic, strong) NSDate *updatedAt;
 @end
 

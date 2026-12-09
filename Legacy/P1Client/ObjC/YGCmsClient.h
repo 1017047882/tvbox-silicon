@@ -7,13 +7,11 @@
 
 #import <Foundation/Foundation.h>
 #import "YGModels.h"
+#import "YGMediaClient.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
-typedef void (^YGListHandler)(YGListResult * _Nullable result, NSError * _Nullable error);
-typedef void (^YGDetailHandler)(YGVideoDetail * _Nullable detail, NSError * _Nullable error);
-
-@interface YGCmsClient : NSObject
+@interface YGCmsClient : NSObject <YGMediaClient>
 
 /// 当前源（只读，供收藏/历史记录源快照）
 @property (nonatomic, strong, readonly) YGSource *source;

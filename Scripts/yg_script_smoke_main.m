@@ -27,6 +27,18 @@ static NSString *unwrapValue(NSString *callJSON) {
     return [value isKindOfClass:[NSString class]] ? value : nil;
 }
 
+/// call 信封的 value 可能是对象（如 __tvbox.call 的错误信封）或字符串，统一为 NSDictionary
+static NSDictionary *unwrapObject(NSString *callJSON) {
+    if (callJSON.length == 0) return nil;
+    NSDictionary *outer = [NSJSONSerialization JSONObjectWithData:[callJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
+    id value = outer[@"value"];
+    if ([value isKindOfClass:[NSDictionary class]]) return value;
+    if ([value isKindOfClass:[NSString class]]) {
+        return [NSJSONSerialization JSONObjectWithData:[value dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
+    }
+    return nil;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         YGScriptBridge *bridge = [[YGScriptBridge alloc] init];
@@ -108,6 +120,37 @@ int main(int argc, char **argv) {
         check([r[@"urlHash"] isEqualToString:@"#f"], @"url hash", r[@"urlHash"]);
         check([r[@"localGet"] isEqualToString:@"v1"], @"local set/get", r[@"localGet"]);
         check([r[@"httpHasKey"] boolValue], @"http 应答含 code 字段（形状契约，网络失败不判失败）", inner);
+
+        // ---------- 第二阶段：真内置资源（批次 11b）----------
+        // assetsRoot 指向仓库内置 ScriptAssets：加载 prelude + 带 import 链的真站点模块。
+        // 全部确定性断言（不发起真实站点请求；spider 生命周期真机验证）。
+        bridge.assetsRoot = @"Legacy/P1Client/Resources/ScriptAssets";
+
+        BOOL preludeOK = [runtime evalModuleNamed:@"assets://tvbox/prelude.js"
+                                           source:[NSString stringWithContentsOfFile:@"Legacy/P1Client/Resources/ScriptAssets/tvbox/prelude.js"
+                                                                            encoding:NSUTF8StringEncoding error:NULL]
+                                   timeoutSeconds:60
+                                            error:&evalError];
+        check(preludeOK, @"evalModule 真实 prelude.js（TVBox 脚本环境）",
+              preludeOK ? @"" : (evalError.localizedDescription ?: @"(无错误描述)"));
+
+        if (preludeOK) {
+            NSString *callJSON2 = [runtime callExpression:@"__tvbox.call({})"
+                                           timeoutSeconds:15];
+            NSDictionary *envelope = unwrapObject(callJSON2);
+            // spider 未 init → prelude 错误信封 {error, errorCode:'script_error'}
+            check(envelope[@"error"] != nil,
+                  @"__tvbox.call({}) 未 init 返回错误信封（prelude 生命周期契约）",
+                  callJSON2 ?: @"(nil)");
+        }
+
+        BOOL siteOK = [runtime evalModuleNamed:@"assets://sites/Auete.js"
+                                        source:[NSString stringWithContentsOfFile:@"Legacy/P1Client/Resources/ScriptAssets/sites/Auete.js"
+                                                                         encoding:NSUTF8StringEncoding error:NULL]
+                                timeoutSeconds:60
+                                         error:&evalError];
+        check(siteOK, @"evalModule 真站点 Auete.js（import ./_lite.js + 内置 lib 链路）",
+              siteOK ? @"" : (evalError.localizedDescription ?: @"(无错误描述)"));
 
         printf("\n%d failure(s)\n", g_failures);
         return g_failures == 0 ? 0 : 1;

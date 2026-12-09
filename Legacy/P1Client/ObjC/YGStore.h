@@ -46,18 +46,22 @@ FOUNDATION_EXPORT const NSUInteger kYGHistoryLimit;
                             itemId:(NSString *)itemId
                               name:(NSString *)name;
 
-/// 追加观看历史（按 itemId 去重，最新在前，超限裁剪）
+/// 追加观看历史（按 itemId 去重，最新在前，超限裁剪）；flag = 播放线路名（type 3 备用）
 - (void)addHistoryForSourceKey:(NSString *)sourceKey
                     sourceName:(NSString *)sourceName
                            api:(NSString *)api
                           type:(NSInteger)type
                         itemId:(NSString *)itemId
                           name:(NSString *)name
+                          flag:(NSString *)flag
                        episode:(NSString *)episode
                            url:(NSString *)url;
 
 /// 查找观看历史（详情页「上次播放」续播用）；无则返回 nil
 - (nullable YGRefItem *)historyForSourceKey:(NSString *)sourceKey itemId:(NSString *)itemId;
+
+/// 按源 key 取 ext 参数（收藏/历史重建 type 3 客户端用）；找不到返回空串
+- (NSString *)extForSourceKey:(NSString *)sourceKey;
 
 /// 频道是否已加入常用（按频道名 + 主地址判定）
 - (BOOL)isLiveFavoritedChannel:(YGLiveChannel *)channel;

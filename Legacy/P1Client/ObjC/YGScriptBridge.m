@@ -78,13 +78,33 @@ static NSString *YGJSONString(id object) {
 
 #pragma mark - 模块解析与加载
 
+/// drpy2 遗留库重定向（上游 ScriptAssets.retired：qu.ax 镜像已失效，映射到内置 lib 副本）
+static NSString *YGRetiredRedirect(NSString *address) {
+    static NSDictionary<NSString *, NSString *> *map;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        map = @{ @"cLFE.js": @"jsencrypt.js",
+                 @"kOUW.js": @"node-rsa.js",
+                 @"ucoN.js": @"pako.min.js",
+                 @"XUKQ.js": @"模板.js",
+                 @"wYCz.js": @"gbk.js" };
+    });
+    NSRange range = [address rangeOfString:@"/qu\\.ax/(\\w+\\.js)$" options:NSRegularExpressionSearch];
+    if (range.location == NSNotFound) return nil;
+    NSString *prefix = @"/qu.ax/";
+    NSString *name = [address substringWithRange:NSMakeRange(range.location + prefix.length, range.length - prefix.length)];
+    NSString *retired = map[name];
+    return retired ? [@"assets://js/lib/" stringByAppendingString:retired] : nil;
+}
+
 /// "base\nname" → 绝对地址（assets:// 目录内做相对路径归一化，其余 URL 拼接）
 - (NSString *)opResolve:(NSString *)argument {
     NSArray<NSString *> *parts = [argument componentsSeparatedByString:@"\n"];
     if (parts.count != 2) return YGScriptError(@"invalid module specifier");
     NSString *base = parts[0], *name = parts[1];
+    if ([name hasPrefix:@"lib/"]) return [@"assets://js/" stringByAppendingString:name]; // drpy2 内置库
     if ([name hasPrefix:@"assets://"] || [name hasPrefix:@"http://"] ||
-        [name hasPrefix:@"https://"] || [name hasPrefix:@"data:"]) return name;
+        [name hasPrefix:@"https://"] || [name hasPrefix:@"data:"]) return YGRetiredRedirect(name) ?: name;
     if ([base hasPrefix:@"assets://"]) {
         // 相对路径归一化（支持 ../ 与 ./）
         NSRange slash = [base rangeOfString:@"/" options:NSBackwardsSearch];
@@ -95,10 +115,12 @@ static NSString *YGJSONString(id object) {
             if ([seg isEqualToString:@".."]) { if (stack.count > 1) [stack removeLastObject]; continue; }
             [stack addObject:seg];
         }
-        return [@"assets://" stringByAppendingString:[[stack componentsJoinedByString:@"/"] stringByReplacingOccurrencesOfString:@"assets://" withString:@""]];
+        NSString *resolved = [@"assets://" stringByAppendingString:[[stack componentsJoinedByString:@"/"] stringByReplacingOccurrencesOfString:@"assets://" withString:@""]];
+        return YGRetiredRedirect(resolved) ?: resolved;
     }
     NSURL *resolved = [NSURL URLWithString:name relativeToURL:[NSURL URLWithString:base]];
-    return resolved.absoluteString ?: YGScriptError(@"invalid module specifier");
+    if (resolved == nil) return YGScriptError(@"invalid module specifier");
+    return YGRetiredRedirect(resolved.absoluteString) ?: resolved.absoluteString;
 }
 
 /// 模块源码：预置 → assets:// → http 下载（内存缓存）
