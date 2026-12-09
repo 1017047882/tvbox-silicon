@@ -35,6 +35,7 @@ const NSUInteger kYGHistoryLimit = 50;
         _lives = [NSMutableArray array];
         _favorites = [NSMutableArray array];
         _history = [NSMutableArray array];
+        _liveFavs = [NSMutableArray array];
     }
     return self;
 }
@@ -88,6 +89,20 @@ const NSUInteger kYGHistoryLimit = 50;
             if (item != nil) [self.history addObject:item];
         }
     }
+
+    id rawLiveFav = root[@"liveFav"];
+    if ([rawLiveFav isKindOfClass:[NSArray class]]) {
+        for (id c in rawLiveFav) {
+            if (![c isKindOfClass:[NSDictionary class]]) continue;
+            YGLiveChannel *ch = [[YGLiveChannel alloc] init];
+            ch.name = [c[@"name"] isKindOfClass:[NSString class]] ? c[@"name"] : @"";
+            id urls = c[@"urls"];
+            if ([urls isKindOfClass:[NSArray class]]) {
+                ch.urls = [urls isKindOfClass:[NSArray class]] ? urls : @[];
+            }
+            if (ch.name.length && ch.urls.count) [self.liveFavs addObject:ch];
+        }
+    }
 }
 
 - (void)save {
@@ -110,6 +125,12 @@ const NSUInteger kYGHistoryLimit = 50;
     root[@"lives"] = liveArr;
     root[@"favorites"] = [self refsToArrays:self.favorites];
     root[@"history"] = [self refsToArrays:self.history];
+
+    NSMutableArray<NSDictionary *> *liveFavArr = [NSMutableArray array];
+    for (YGLiveChannel *ch in self.liveFavs) {
+        [liveFavArr addObject:@{ @"name": ch.name ?: @"", @"urls": ch.urls ?: @[] }];
+    }
+    root[@"liveFav"] = liveFavArr;
     NSData *data = [NSJSONSerialization dataWithJSONObject:root options:NSJSONWritingPrettyPrinted error:NULL];
     if (data != nil) [data writeToFile:self.configFilePath atomically:YES];
 }
@@ -228,6 +249,32 @@ static YGRefItem *RefFromDict(id raw) {
         if ([r.itemId isEqualToString:itemId] && [r.sourceKey isEqualToString:sourceKey]) return r;
     }
     return nil;
+}
+
+- (BOOL)isLiveFavoritedChannel:(YGLiveChannel *)channel {
+    for (YGLiveChannel *c in self.liveFavs) {
+        if ([c.name isEqualToString:channel.name] &&
+            [c.urls.firstObject isEqualToString:channel.urls.firstObject]) return YES;
+    }
+    return NO;
+}
+
+- (BOOL)toggleLiveFavorite:(YGLiveChannel *)channel {
+    BOOL found = NO;
+    for (NSUInteger i = 0; i < self.liveFavs.count; i++) {
+        YGLiveChannel *c = self.liveFavs[i];
+        if ([c.name isEqualToString:channel.name] &&
+            [c.urls.firstObject isEqualToString:channel.urls.firstObject]) {
+            [self.liveFavs removeObjectAtIndex:i];
+            found = YES;
+            break;
+        }
+    }
+    if (!found) {
+        [self.liveFavs addObject:channel];
+    }
+    [self save];
+    return !found;
 }
 
 #pragma mark - 订阅导入
