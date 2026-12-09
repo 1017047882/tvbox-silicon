@@ -108,6 +108,8 @@ cp Legacy/P1Client/ObjC/Info.plist "$P1_APP/Info.plist"
 printf 'APPL????' > "$P1_APP/PkgInfo"
 # 应用图标（cfbundleIcons 声明的扁平 PNG，系统自动圆角遮罩）
 cp Legacy/P1Client/ObjC/Icons/*.png "$P1_APP/"
+# 内置脚本资源（批次 11b：上游 LiteSites 站点脚本 + tvbox prelude + js/lib，运行时 assetsRoot 指向此处）
+cp -R Legacy/P1Client/Resources/ScriptAssets "$P1_APP/ScriptAssets"
 plutil -lint "$P1_APP/Info.plist" > /dev/null
 
 {

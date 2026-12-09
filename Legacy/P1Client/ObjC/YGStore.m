@@ -58,6 +58,7 @@ const NSUInteger kYGHistoryLimit = 50;
             src.name = [s[@"name"] isKindOfClass:[NSString class]] ? s[@"name"] : @"";
             src.type = [s[@"type"] isKindOfClass:[NSNumber class]] ? [s[@"type"] integerValue] : -1;
             src.api  = [s[@"api"] isKindOfClass:[NSString class]] ? s[@"api"] : @"";
+            src.ext  = [s[@"ext"] isKindOfClass:[NSString class]] ? s[@"ext"] : @"";
             if (src.api.length) [self.sources addObject:src];
         }
     }
@@ -113,6 +114,7 @@ const NSUInteger kYGHistoryLimit = 50;
             @"name": s.name ?: @"",
             @"type": @(s.type),
             @"api":  s.api ?: @"",
+            @"ext":  s.ext ?: @"",
         }];
     }
     NSMutableArray<NSDictionary *> *liveArr = [NSMutableArray array];
@@ -148,6 +150,7 @@ const NSUInteger kYGHistoryLimit = 50;
             @"name":       r.name ?: @"",
             @"detail":     r.detail ?: @"",
             @"url":        r.url ?: @"",
+            @"flag":       r.flag ?: @"",
             @"ts":         @([r.updatedAt timeIntervalSince1970]),
         }];
     }
@@ -168,6 +171,7 @@ static YGRefItem *RefFromDict(id raw) {
     r.name       = [raw[@"name"] isKindOfClass:[NSString class]] ? raw[@"name"] : @"";
     r.detail     = [raw[@"detail"] isKindOfClass:[NSString class]] ? raw[@"detail"] : @"";
     r.url        = [raw[@"url"] isKindOfClass:[NSString class]] ? raw[@"url"] : @"";
+    r.flag       = [raw[@"flag"] isKindOfClass:[NSString class]] ? raw[@"flag"] : @"";
     NSNumber *ts = [raw[@"ts"] isKindOfClass:[NSNumber class]] ? raw[@"ts"] : nil;
     r.updatedAt  = ts != nil ? [NSDate dateWithTimeIntervalSince1970:ts.doubleValue] : [NSDate date];
     if (r.api.length == 0 || r.itemId.length == 0) return nil;
@@ -217,6 +221,7 @@ static YGRefItem *RefFromDict(id raw) {
                           type:(NSInteger)type
                         itemId:(NSString *)itemId
                           name:(NSString *)name
+                          flag:(NSString *)flag
                        episode:(NSString *)episode
                            url:(NSString *)url {
     // 按 源key+itemId 去重：已存在则上移更新
@@ -234,6 +239,7 @@ static YGRefItem *RefFromDict(id raw) {
     r.type = type;
     r.itemId = itemId ?: @"";
     r.name = name ?: @"";
+    r.flag = flag ?: @"";
     r.detail = episode ?: @"";
     r.url = url ?: @"";
     r.updatedAt = [NSDate date];
@@ -249,6 +255,13 @@ static YGRefItem *RefFromDict(id raw) {
         if ([r.itemId isEqualToString:itemId] && [r.sourceKey isEqualToString:sourceKey]) return r;
     }
     return nil;
+}
+
+- (NSString *)extForSourceKey:(NSString *)sourceKey {
+    for (YGSource *s in self.sources) {
+        if ([s.key isEqualToString:sourceKey]) return s.ext ?: @"";
+    }
+    return @"";
 }
 
 - (BOOL)isLiveFavoritedChannel:(YGLiveChannel *)channel {
@@ -322,6 +335,16 @@ static YGRefItem *RefFromDict(id raw) {
         src.name = [raw[@"name"] isKindOfClass:[NSString class]] ? raw[@"name"] : @"";
         src.type = [raw[@"type"] isKindOfClass:[NSNumber class]] ? [raw[@"type"] integerValue] : -1;
         src.api  = [raw[@"api"] isKindOfClass:[NSString class]] ? raw[@"api"] : @"";
+        // ext：字符串原样；对象（部分订阅给 JSON 对象）→ 序列化为 JSON 字符串
+        id rawExt = raw[@"ext"];
+        if ([rawExt isKindOfClass:[NSString class]]) {
+            src.ext = rawExt;
+        } else if ([rawExt isKindOfClass:[NSDictionary class]]) {
+            NSData *extData = [NSJSONSerialization dataWithJSONObject:rawExt options:0 error:NULL];
+            src.ext = extData ? [[NSString alloc] initWithData:extData encoding:NSUTF8StringEncoding] : @"";
+        } else {
+            src.ext = @"";
+        }
         if (!src.api.length || !src.name.length) continue;
 
         // 同 key 覆盖，否则追加（重复导入订阅即刷新）

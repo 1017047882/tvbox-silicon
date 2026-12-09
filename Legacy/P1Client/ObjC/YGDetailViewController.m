@@ -9,9 +9,10 @@
 #import "YGStore.h"
 #import "YGPlayback.h"
 #import "YGImageStore.h"
+#import "YGSpiderClient.h"
 
 @interface YGDetailViewController ()
-@property (nonatomic, strong) YGCmsClient *client;
+@property (nonatomic, strong) id<YGMediaClient> client;
 @property (nonatomic, copy) NSString *itemId;
 @property (nonatomic, strong, nullable) YGVideoDetail *detail;
 @property (nonatomic, strong, nullable) YGRefItem *resumeItem; ///< 上次播放记录（续播行）
@@ -19,7 +20,7 @@
 
 @implementation YGDetailViewController
 
-- (instancetype)initWithClient:(YGCmsClient *)client itemId:(NSString *)itemId title:(NSString *)title {
+- (instancetype)initWithClient:(id<YGMediaClient>)client itemId:(NSString *)itemId title:(NSString *)title {
     self = [super initWithStyle:UITableViewStyleGrouped];
     if (self) {
         _client = client;
@@ -186,18 +187,75 @@
     }
     NSArray<NSString *> *ep = self.detail.playGroups[indexPath.section - 1].episodes[indexPath.row];
     if (ep.count < 2 || ep[1].length == 0) return;
+    NSString *flag = self.detail.playGroups[indexPath.section - 1].name ?: @"";
+
+    // type 3（脚本端口）：ep[1] 是剧集标识，先经 spider 解析真实播放地址
+    YGSource *src = self.client.source;
+    if (src.type == 3) {
+        [self playSpiderEpisode:src flag:flag mark:ep[0] mark2:ep[1]];
+        return;
+    }
 
     // 记录观看历史（供历史 Tab 续播）
-    YGSource *src = self.client.source;
     [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
         sourceName:src.name api:src.api type:src.type
         itemId:self.itemId name:self.detail.name ?: self.title ?: @""
-        episode:ep[0] url:ep[1]];
+        flag:flag episode:ep[0] url:ep[1]];
     self.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api itemId:self.itemId];
 
     YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:ep[1]
         title:ep[0].length ? ep[0] : self.detail.name];
     [self.navigationController pushViewController:player animated:YES];
+}
+
+/// type 3 播放：resolvePlay → 记历史（真实地址）→ 播放；parse=1 的嗅探播放本版不支持
+- (void)playSpiderEpisode:(YGSource *)src flag:(NSString *)flag mark:(NSString *)epName mark2:(NSString *)epMark {
+    [self showBusy:YES];
+    __weak typeof(self) wself = self;
+    [YGSpiderClient resolvePlayForSource:src flag:flag play:epMark
+        handler:^(NSString *url, BOOL needsParse, NSDictionary *headers, NSError *error) {
+        __strong typeof(wself) sself = wself;
+        if (sself == nil) return;
+        [sself showBusy:NO];
+        if (error != nil || (url.length == 0 && !needsParse)) {
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"播放解析失败"
+                message:error.localizedDescription ?: @"未取得播放地址" preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [sself presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+        if (needsParse) {
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"暂不支持"
+                message:@"该线路返回的是待嗅探地址（parse=1），后续版本支持" preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [sself presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+        // 记录观看历史（真实地址，历史 Tab 直接续播）
+        [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
+            sourceName:src.name api:src.api type:src.type
+            itemId:sself.itemId name:sself.detail.name ?: sself.title ?: @""
+            flag:flag episode:epName url:url];
+        sself.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api itemId:sself.itemId];
+
+        YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:url
+            title:epName.length ? epName : sself.detail.name];
+        [sself.navigationController pushViewController:player animated:YES];
+    }];
+}
+
+/// 菊花提示（resolve 期间）
+- (void)showBusy:(BOOL)busy {
+    if (busy) {
+        [self.view endEditing:YES];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil message:@"解析播放地址…"
+            preferredStyle:UIAlertControllerStyleAlert];
+        // 1GB 设备：仅文字提示，不加转轮动画
+        alert.view.tag = 0x5947; // 'YG'
+        [self presentViewController:alert animated:YES completion:nil];
+    } else {
+        [self.presentedViewController dismissViewControllerAnimated:YES completion:nil];
+    }
 }
 
 /// 续播上次记录的集（重记历史刷新时间戳）
@@ -207,6 +265,7 @@
     [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
         sourceName:src.name api:src.api type:src.type
         itemId:self.itemId name:self.resumeItem.name ?: (self.detail.name ?: @"")
+        flag:self.resumeItem.flag ?: @""
         episode:self.resumeItem.detail ?: @"" url:self.resumeItem.url];
     YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:self.resumeItem.url
         title:[NSString stringWithFormat:@"%@ - %@", self.resumeItem.name ?: @"", self.resumeItem.detail ?: @"续播"]];

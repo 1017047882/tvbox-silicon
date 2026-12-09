@@ -1,7 +1,7 @@
 // 源管理页 / 分类浏览页 / 视频列表页 公共接口
 #import <UIKit/UIKit.h>
 #import "YGModels.h"
-#import "YGCmsClient.h"
+#import "YGMediaClient.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -17,7 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 视频列表页：分类列表或搜索结果（分页）
 @interface YGVideoListViewController : UITableViewController
-- (instancetype)initWithClient:(YGCmsClient *)client
+- (instancetype)initWithClient:(id<YGMediaClient>)client
                          title:(nullable NSString *)title
                       category:(nullable NSString *)typeId
                         search:(nullable NSString *)keyword NS_DESIGNATED_INITIALIZER;

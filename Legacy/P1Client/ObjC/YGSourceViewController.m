@@ -8,6 +8,8 @@
 #import "YGDetailViewController.h"
 #import "YGStore.h"
 #import "YGImageStore.h"
+#import "YGCmsClient.h"
+#import "YGSpiderClient.h"
 
 #pragma mark - 视频列表 cell（含缩略图）
 
@@ -98,6 +100,10 @@
     NSString *typeDesc = @"其他（需服务端，P2）";
     if (source.type == 0) typeDesc = @"CMS XML · 直连";
     if (source.type == 1) typeDesc = @"CMS JSON · 直连";
+    if (source.type == 3) {
+        // 有内置端口的 csp_ 类走 QuickJS（批次 11b）；ext 为脚本的 drpy 加载器不适用
+        typeDesc = [YGSpiderClient supportsSource:source] ? @"Spider · 内置端口" : @"Spider · 无端口（P2）";
+    }
     cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ — %@", typeDesc, source.api];
     return cell;
 }
@@ -105,7 +111,7 @@
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     YGSource *source = [self store].sources[indexPath.row];
-    if (source.type != 0 && source.type != 1) {
+    if (source.type != 0 && source.type != 1 && ![YGSpiderClient supportsSource:source]) {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"暂不支持直连"
             message:@"该源类型（JS/JAR/Spider）需辅助服务端执行，将在 P2 接入。"
             preferredStyle:UIAlertControllerStyleAlert];
@@ -232,7 +238,7 @@
 
 @interface YGBrowseViewController ()
 @property (nonatomic, strong) YGSource *source;
-@property (nonatomic, strong) YGCmsClient *client;
+@property (nonatomic, strong) id<YGMediaClient> client;
 @property (nonatomic, strong) NSArray<YGCategory *> *classes;
 @property (nonatomic, assign) BOOL loaded;
 @end
@@ -243,7 +249,7 @@
     self = [super initWithStyle:UITableViewStylePlain];
     if (self) {
         _source = source;
-        _client = [[YGCmsClient alloc] initWithSource:source];
+        _client = YGClientForSource(source);
     }
     return self;
 }
@@ -279,6 +285,15 @@
 }
 
 - (void)loadHome {
+    if (self.client == nil) {
+        self.loaded = YES;
+        [self.tableView reloadData];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"暂不支持直连"
+            message:@"该源暂无可用的直连方式（未内置脚本端口，CMS 直连也不适用）" preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
     __weak typeof(self) wself = self;
     [self.client fetchHome:^(YGListResult *result, NSError *error) {
         __strong typeof(wself) sself = wself;
@@ -335,7 +350,7 @@
 #pragma mark - 视频列表页
 
 @interface YGVideoListViewController ()
-@property (nonatomic, strong) YGCmsClient *client;
+@property (nonatomic, strong) id<YGMediaClient> client;
 @property (nonatomic, copy, nullable) NSString *typeId;
 @property (nonatomic, copy, nullable) NSString *keyword;
 @property (nonatomic, strong) NSMutableArray<YGVideoItem *> *videos;
@@ -346,7 +361,7 @@
 
 @implementation YGVideoListViewController
 
-- (instancetype)initWithClient:(YGCmsClient *)client title:(NSString *)title category:(NSString *)typeId search:(NSString *)keyword {
+- (instancetype)initWithClient:(id<YGMediaClient>)client title:(NSString *)title category:(NSString *)typeId search:(NSString *)keyword {
     self = [super initWithStyle:UITableViewStylePlain];
     if (self) {
         _client = client;
