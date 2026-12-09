@@ -55,6 +55,8 @@ static const NSTimeInterval kYGRequestTimeout = 15.0;
 - (void)fetchListWithParams:(NSDictionary<NSString *, NSString *> *)params handler:(YGListHandler)handler {
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[self buildURLWithParams:params]];
     request.timeoutInterval = kYGRequestTimeout;
+    // 部分 CMS 站点按 UA 分流，统一带 TVBox 特征 UA
+    [request setValue:@"okhttp/3.15" forHTTPHeaderField:@"User-Agent"];
 
     [[self.session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *netError) {
         NSError *error = nil;
@@ -112,6 +114,7 @@ static const NSTimeInterval kYGRequestTimeout = 15.0;
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:
         [self buildURLWithParams:@{@"ac": @"videolist", @"ids": itemId ?: @""}]];
     request.timeoutInterval = kYGRequestTimeout;
+    [request setValue:@"okhttp/3.15" forHTTPHeaderField:@"User-Agent"];
 
     [[self.session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *netError) {
         NSError *error = nil;

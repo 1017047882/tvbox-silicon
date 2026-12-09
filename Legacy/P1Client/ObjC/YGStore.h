@@ -25,8 +25,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)save;
 
 /// TVBox 订阅 JSON 导入（{"sites":[{"key","name","type","api"}]} 或直接站点数组）。
-/// 返回导入/更新的源数量；type 0/1 可直连，其他类型仅登记备用。
-- (NSInteger)importConfigData:(NSData *)data error:(NSError **)error;
+/// 返回导入/更新的源数量；directCount 非空时带回其中 type 0/1（可直连）的数量。
+- (NSInteger)importConfigData:(NSData *)data
+                  directCount:(nullable NSInteger *)directCount
+                        error:(NSError **)error;
 
 @end
 

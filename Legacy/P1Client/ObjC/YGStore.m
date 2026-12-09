@@ -77,7 +77,8 @@ static NSString * const kConfigFileName = @"yingxia-config.json";
 
 #pragma mark - 订阅导入
 
-- (NSInteger)importConfigData:(NSData *)data error:(NSError **)error {
+- (NSInteger)importConfigData:(NSData *)data directCount:(NSInteger *)directCount error:(NSError **)error {
+    if (directCount != NULL) *directCount = 0;
     id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:error];
     if (error != nil && *error != nil) return 0;
 
@@ -111,6 +112,7 @@ static NSString * const kConfigFileName = @"yingxia-config.json";
     }
 
     NSInteger imported = 0;
+    NSInteger direct = 0;
     for (id raw in sites) {
         if (![raw isKindOfClass:[NSDictionary class]]) continue;
         YGSource *src = [[YGSource alloc] init];
@@ -132,7 +134,9 @@ static NSString * const kConfigFileName = @"yingxia-config.json";
             [self.sources addObject:src];
         }
         imported++;
+        if (src.type == 0 || src.type == 1) direct++;
     }
+    if (directCount != NULL) *directCount = direct;
     [self save];
     return imported;
 }

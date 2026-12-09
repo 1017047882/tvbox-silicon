@@ -138,6 +138,9 @@
     if (url == nil) { [self showNotice:@"订阅地址无效"]; return; }
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
     request.timeoutInterval = 15.0;
+    // 订阅站按 UA 分流：非 okhttp UA 会返回 HTML 网页而非配置 JSON
+    // （实测 iyouhun 等站：okhttp/* → JSON，其他 → <!doctype html>）
+    [request setValue:@"okhttp/3.15" forHTTPHeaderField:@"User-Agent"];
     NSURLSession *session = [NSURLSession sharedSession];
     NSURLSessionDataTask *task = [session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSString *message;
@@ -145,11 +148,21 @@
             message = [NSString stringWithFormat:@"订阅抓取失败: %@", error.localizedDescription];
         } else {
             NSError *perr = nil;
-            NSInteger count = [[YGStore sharedStore] importConfigData:data error:&perr];
+            NSInteger directCount = 0;
+            NSInteger count = [[YGStore sharedStore] importConfigData:data directCount:&directCount error:&perr];
             if (perr != nil) {
-                message = [NSString stringWithFormat:@"订阅解析失败: %@", perr.localizedDescription];
+                // 解析失败时附响应开头片段，便于判断（如拿到 HTML 说明 UA 分流）
+                NSString *snippet = @"";
+                if (data.length > 0) {
+                    NSData *head = [data subdataWithRange:NSMakeRange(0, MIN(100, data.length))];
+                    NSString *raw = [[NSString alloc] initWithData:head encoding:NSUTF8StringEncoding];
+                    raw = raw ?: @"(非 UTF-8 内容)";
+                    snippet = [NSString stringWithFormat:@"\n响应开头: %@", raw];
+                }
+                message = [NSString stringWithFormat:@"订阅解析失败: %@%@", perr.localizedDescription, snippet];
             } else {
-                message = [NSString stringWithFormat:@"导入完成：%ld 个源", (long)count];
+                message = [NSString stringWithFormat:@"导入完成：%ld 个源（可直连 %ld，待服务端 P2 %ld）",
+                           (long)count, (long)directCount, (long)(count - directCount)];
                 dispatch_async(dispatch_get_main_queue(), ^{ [self.tableView reloadData]; });
             }
         }
