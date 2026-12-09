@@ -1,8 +1,9 @@
 name: iOS 10 IPA build (P0 probe + P1 client)
 
 # iOS 10.3 交付物构建（未签名 IPA）：
-#   - P0 probe：ObjC/Swift 最小验证包（真机门槛已闭合，保留作回归对照）
+#   - P0 probe：ObjC 最小验证包（真机门槛已闭合，保留作回归对照）
 #   - P1 client：YingxiaP1 客户端骨架（内置 CMS XML/JSON 解析器，Tier 0 直连）
+# Swift 对照版已移除（ObjC 路线拍板后不再投入；历史实现见 git 历史）。
 # 手动触发；产物与构建报告见 Actions artifacts。
 
 on:
