@@ -8,8 +8,6 @@
 #import "YGModels.h"
 #import "YGStore.h"
 
-NS_ASSUME_NONNULL_BEGIN
-
 @interface YGDetailViewController ()
 @property (nonatomic, strong) YGCmsClient *client;
 @property (nonatomic, copy) NSString *itemId;
