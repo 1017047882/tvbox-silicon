@@ -164,9 +164,10 @@ static NSString *YGRetiredRedirect(NSString *address) {
 
 #pragma mark - HTTP
 
-/// 同步执行 HTTP（信号量阻塞 VM 线程，与上游一致）
+/// 同步执行 HTTP（信号量阻塞 VM 线程，与上游一致）；argument 为 JSON 请求字符串
 - (NSString *)opHTTP:(NSString *)argument {
-    return [self performHTTPJSON:argument error:NULL] ?: YGScriptError(@"invalid http request");
+    NSDictionary *o = argument.length ? [NSJSONSerialization JSONObjectWithData:[argument dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL] : nil;
+    return [self performHTTPJSON:o error:NULL] ?: YGScriptError(@"invalid http request");
 }
 
 - (nullable NSString *)performHTTPJSON:(id)optionsRef error:(NSError **)outError {
