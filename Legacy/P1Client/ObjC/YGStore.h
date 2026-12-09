@@ -52,6 +52,9 @@ FOUNDATION_EXPORT const NSUInteger kYGHistoryLimit;
                        episode:(NSString *)episode
                            url:(NSString *)url;
 
+/// 查找观看历史（详情页「上次播放」续播用）；无则返回 nil
+- (nullable YGRefItem *)historyForSourceKey:(NSString *)sourceKey itemId:(NSString *)itemId;
+
 /// 辅助服务端地址（可选，如 http://192.168.1.10:8787）
 @property (nonatomic, copy, nullable) NSString *serverBaseURL;
 

@@ -7,6 +7,7 @@
 #import "YGLiveViewController.h"
 #import "YGLiveSource.h"
 #import "YGStore.h"
+#import "YGPlayback.h"
 
 #pragma mark - 直播源页
 
@@ -189,11 +190,9 @@
     YGLiveChannel *ch = self.groups[indexPath.section].channels[indexPath.row];
     if (ch.urls.count == 0) return;
 
-    // 主源失败时依次尝试候选地址（iOS 10 无 AVPlayer 迁移回调，简化为直接播主源；
-    // 多源信息在行标题已提示，长按可换源）
-    AVPlayerViewController *player = [[AVPlayerViewController alloc] init];
-    player.player = [AVPlayer playerWithURL:[NSURL URLWithString:ch.urls[0]]];
-    player.title = ch.name;
+    // 主源失败可长按换源；倍速播放器带导航栏倍速按钮
+    YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:ch.urls[0]
+        title:ch.name];
     [self.navigationController pushViewController:player animated:YES];
 }
 
@@ -218,9 +217,7 @@
         NSString *u = ch.urls[i];
         NSString *label = [NSString stringWithFormat:@"源%lu: %@", (unsigned long)(i + 1), u];
         [alert addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            AVPlayerViewController *player = [[AVPlayerViewController alloc] init];
-            player.player = [AVPlayer playerWithURL:[NSURL URLWithString:u]];
-            player.title = ch.name;
+            YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:u title:ch.name];
             [self.navigationController pushViewController:player animated:YES];
         }]];
     }
