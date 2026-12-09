@@ -101,7 +101,7 @@
     self = [super initWithStyle:UITableViewStylePlain];
     if (self) {
         _live = source;
-        _title = source.name ?: @"频道";
+        self.title = source.name ?: @"频道";
     }
     return self;
 }
