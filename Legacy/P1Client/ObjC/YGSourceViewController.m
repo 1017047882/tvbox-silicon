@@ -7,6 +7,50 @@
 #import "YGSourceViewController.h"
 #import "YGDetailViewController.h"
 #import "YGStore.h"
+#import "YGImageStore.h"
+
+#pragma mark - 视频列表 cell（含缩略图）
+
+/// 列表 cell：左侧 60x80 缩略图 + 名称/备注（1GB 设备：缩略图限尺寸解码）
+@interface YGVideoCell : UITableViewCell
+@property (nonatomic, strong) UIImageView *thumbView;
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic, strong) UILabel *remarkLabel;
+@property (nonatomic, copy) NSString *imageURL; ///< 复用防串图：仅当仍匹配才贴图
+@end
+
+@implementation YGVideoCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (self) {
+        _thumbView = [[UIImageView alloc] initWithFrame:CGRectMake(6, 4, 60, 80)];
+        _thumbView.contentMode = UIViewContentModeScaleAspectFill;
+        _thumbView.clipsToBounds = YES;
+        _thumbView.backgroundColor = [UIColor colorWithWhite:0.92 alpha:1.0];
+        [self.contentView addSubview:_thumbView];
+
+        _nameLabel = [[UILabel alloc] initWithFrame:CGRectMake(74, 8, 200, 20)];
+        _nameLabel.font = [UIFont systemFontOfSize:17.0];
+        _nameLabel.numberOfLines = 1;
+        [self.contentView addSubview:_nameLabel];
+
+        _remarkLabel = [[UILabel alloc] initWithFrame:CGRectMake(74, 34, 200, 16)];
+        _remarkLabel.font = [UIFont systemFontOfSize:12.0];
+        _remarkLabel.textColor = [UIColor grayColor];
+        [self.contentView addSubview:_remarkLabel];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.contentView.bounds.size.width;
+    self.nameLabel.frame = CGRectMake(74, 8, w - 84, 20);
+    self.remarkLabel.frame = CGRectMake(74, 34, w - 84, 16);
+}
+
+@end
 
 #pragma mark - 源管理页
 
@@ -359,24 +403,40 @@
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     BOOL isMore = self.hasMore && indexPath.row == self.videos.count;
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:isMore ? @"more" : @"vid"];
-    if (cell == nil) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
-            reuseIdentifier:isMore ? @"more" : @"vid"];
-        cell.textLabel.font = [UIFont systemFontOfSize:17.0];
-        cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0];
-    }
     if (isMore) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"more"];
+        if (cell == nil) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"more"];
+            cell.textLabel.font = [UIFont systemFontOfSize:17.0];
+        }
         cell.textLabel.text = self.loading ? @"加载中…" : @"加载更多";
-        cell.detailTextLabel.text = nil;
         cell.accessoryType = UITableViewCellAccessoryNone;
-    } else {
-        YGVideoItem *item = self.videos[indexPath.row];
-        cell.textLabel.text = item.name;
-        cell.detailTextLabel.text = item.remark.length ? item.remark : nil;
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+
+    YGVideoCell *cell = [tableView dequeueReusableCellWithIdentifier:@"vid"];
+    if (cell == nil) cell = [[YGVideoCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"vid"];
+    YGVideoItem *item = self.videos[indexPath.row];
+    cell.nameLabel.text = item.name;
+    cell.remarkLabel.text = item.remark.length ? item.remark : nil;
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+
+    // 缩略图：占位 → 异步取图；复用后 URL 已变则丢弃结果
+    cell.imageURL = item.pic;
+    cell.thumbView.image = nil;
+    if (item.pic.length) {
+        __weak YGVideoCell *wcell = cell;
+        [[YGImageStore sharedStore] fetchImageForURLString:item.pic maxPixel:160 completion:^(UIImage *image) {
+            if (image != nil && wcell != nil && [wcell.imageURL isEqualToString:item.pic]) {
+                wcell.thumbView.image = image;
+            }
+        }];
     }
     return cell;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return 88.0;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
