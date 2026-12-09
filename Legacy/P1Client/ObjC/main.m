@@ -8,6 +8,7 @@
 #import <UIKit/UIKit.h>
 #import "YGSourceViewController.h"
 #import "YGSettingsViewController.h"
+#import "YGStore.h"
 
 #pragma mark - 应用代理
 

@@ -113,7 +113,8 @@
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
     request.timeoutInterval = 5.0;
     __weak typeof(self) wself = self;
-    [[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    NSURLSession *session = [NSURLSession sharedSession];
+    NSURLSessionDataTask *task = [session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         __strong typeof(wself) sself = wself;
         if (sself == nil) return;
         NSString *message;
@@ -134,7 +135,8 @@
         dispatch_async(dispatch_get_main_queue(), ^{
             [sself showNotice:message];
         });
-    }] resume];
+    }];
+    [task resume];
 }
 
 - (void)showNotice:(NSString *)message {
