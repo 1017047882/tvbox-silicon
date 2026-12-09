@@ -3,19 +3,8 @@
 
 #import <UIKit/UIKit.h>
 #import <AVKit/AVKit.h>
+#import "YGDetailViewController.h"
 #import "YGModels.h"
-#import "YGCmsClient.h"
-
-NS_ASSUME_NONNULL_BEGIN
-
-@interface YGDetailViewController : UITableViewController
-- (instancetype)initWithClient:(YGCmsClient *)client
-                        itemId:(NSString *)itemId
-                         title:(nullable NSString *)title NS_DESIGNATED_INITIALIZER;
-- (instancetype)init NS_UNAVAILABLE;
-@end
-
-NS_ASSUME_NONNULL_END
 
 @interface YGDetailViewController ()
 @property (nonatomic, strong) YGCmsClient *client;
@@ -30,7 +19,7 @@ NS_ASSUME_NONNULL_END
     if (self) {
         _client = client;
         _itemId = [itemId copy];
-        _title = title ?: @"详情";
+        self.title = title ?: @"详情";
     }
     return self;
 }

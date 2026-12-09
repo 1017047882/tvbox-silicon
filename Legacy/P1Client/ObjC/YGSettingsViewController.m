@@ -3,14 +3,8 @@
 // 服务端仅提供聚合搜索/缓存/TLS 兜底等加速能力（以及 P2 的 JS/JAR/Spider 源执行）。
 
 #import <UIKit/UIKit.h>
+#import "YGSettingsViewController.h"
 #import "YGStore.h"
-
-NS_ASSUME_NONNULL_BEGIN
-
-@interface YGSettingsViewController : UITableViewController
-@end
-
-NS_ASSUME_NONNULL_END
 
 @implementation YGSettingsViewController
 
@@ -119,7 +113,7 @@ NS_ASSUME_NONNULL_END
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
     request.timeoutInterval = 5.0;
     __weak typeof(self) wself = self;
-    [NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    [[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         __strong typeof(wself) sself = wself;
         if (sself == nil) return;
         NSString *message;
