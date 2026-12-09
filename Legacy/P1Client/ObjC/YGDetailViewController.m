@@ -8,6 +8,7 @@
 #import "YGModels.h"
 #import "YGStore.h"
 #import "YGPlayback.h"
+#import "YGImageStore.h"
 
 @interface YGDetailViewController ()
 @property (nonatomic, strong) YGCmsClient *client;
@@ -72,6 +73,27 @@
         sself.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api
                                                                itemId:sself.itemId];
         [sself.tableView reloadData];
+        [sself loadPosterIfNeeded];
+    }];
+}
+
+#pragma mark - 海报
+
+/// 表头海报：120x180 展示，解码限 300px 最长边（内存敏感）
+- (void)loadPosterIfNeeded {
+    if (self.detail.pic.length == 0 || self.tableView.tableHeaderView != nil) return;
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width, 196)];
+    UIImageView *poster = [[UIImageView alloc] initWithFrame:CGRectMake((header.bounds.size.width - 120) / 2.0, 8, 120, 180)];
+    poster.contentMode = UIViewContentModeScaleAspectFill;
+    poster.clipsToBounds = YES;
+    poster.backgroundColor = [UIColor colorWithWhite:0.92 alpha:1.0];
+    [header addSubview:poster];
+    self.tableView.tableHeaderView = header;
+
+    __weak UIImageView *wposter = poster;
+    NSString *picURL = self.detail.pic;
+    [[YGImageStore sharedStore] fetchImageForURLString:picURL maxPixel:300 completion:^(UIImage *image) {
+        if (image != nil && wposter != nil) wposter.image = image;
     }];
 }
 
