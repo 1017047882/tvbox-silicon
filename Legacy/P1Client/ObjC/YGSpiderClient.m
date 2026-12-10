@@ -2,6 +2,7 @@
 #import "YGSpiderClient.h"
 #import "YGScriptSpiderManager.h"
 #import "YGCmsClient.h"
+#import "YGBilibili.h"
 
 #pragma mark - CatVod JSON 字段工具
 
@@ -258,5 +259,6 @@ id<YGMediaClient> YGClientForSource(YGSource *source) {
     if (source == nil) return nil;
     if (source.type == 0 || source.type == 1) return [[YGCmsClient alloc] initWithSource:source];
     if ([YGSpiderClient supportsSource:source]) return [[YGSpiderClient alloc] initWithSource:source];
+    if ([YGBilibiliClient supportsSource:source]) return [[YGBilibiliClient alloc] initWithSource:source];
     return nil; // Tier 1 源（无端口的 type 3 等）暂不支持直连
 }

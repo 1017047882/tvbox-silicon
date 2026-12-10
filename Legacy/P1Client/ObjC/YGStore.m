@@ -104,6 +104,22 @@ const NSUInteger kYGHistoryLimit = 50;
             if (ch.name.length && ch.urls.count) [self.liveFavs addObject:ch];
         }
     }
+
+    // 内置源（批次 11c）：Bilibili 原生适配，无订阅也可用（同 key 不重复）
+    BOOL hasBili = NO;
+    for (YGSource *s in self.sources) {
+        if ([s.key isEqualToString:@"builtin.bilibili"]) { hasBili = YES; break; }
+    }
+    if (!hasBili) {
+        YGSource *bili = [[YGSource alloc] init];
+        bili.key  = @"builtin.bilibili";
+        bili.name = @"哔哩哔哩";
+        bili.type = 4;
+        bili.api  = @"builtin.bilibili";
+        bili.ext  = @"";
+        [self.sources insertObject:bili atIndex:0]; // 置顶便于发现
+        [self save];
+    }
 }
 
 - (void)save {
