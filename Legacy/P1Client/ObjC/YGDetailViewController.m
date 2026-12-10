@@ -273,15 +273,17 @@
     self.scrollView.contentSize = CGSizeMake(width, MAX(y, self.scrollView.bounds.size.height));
 }
 
-/// 海报贴图（解码限 300px 最长边，内存敏感）
+/// 海报贴图（解码限 300px 最长边，内存敏感）；取消隐藏后必须重排（否则 frame 仍为零不可见）
 - (void)loadPosterIfNeeded {
     if (self.detail.pic.length == 0 || self.posterView.image != nil) return;
+    BOOL wasHidden = self.posterView.hidden;
     self.posterView.hidden = NO;
     __weak UIImageView *wposter = self.posterView;
     NSString *picURL = self.detail.pic;
     [[YGImageStore shared] fetchImageForURLString:picURL maxPixel:300 completion:^(UIImage *image) {
         if (image != nil && wposter != nil) wposter.image = image;
     }];
+    if (wasHidden) [self relayoutContent];
 }
 
 - (void)viewWillLayoutSubviews {

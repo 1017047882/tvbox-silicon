@@ -101,4 +101,8 @@ typedef NS_ENUM(NSInteger, YGErrorCode) {
 /// 构造带可读信息的 NSError（domain 固定为 YGErrorDomain）
 NSError *YGError(YGErrorCode code, NSString *message);
 
+/// 暗色表格 cell 统一样式（12d：UIAppearance 对 UITableViewCell.textLabel 在 iOS 10
+/// 上不稳定，各表格页 cellForRow 显式调用本函数兜底）
+void YGStyleDarkCell(UITableViewCell *cell);
+
 NS_ASSUME_NONNULL_END

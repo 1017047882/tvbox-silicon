@@ -38,6 +38,7 @@
         cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     }
+    YGStyleDarkCell(cell);
     YGRefItem *r = [YGStore sharedStore].favorites[indexPath.row];
     cell.textLabel.text = r.name;
     cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@", r.sourceName ?: @"未知源", r.api];
@@ -102,6 +103,7 @@
         cell.accessoryType = UITableViewCellAccessoryNone;
     }
     YGRefItem *r = [YGStore sharedStore].history[indexPath.row];
+    YGStyleDarkCell(cell);
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
     fmt.dateFormat = @"MM-dd HH:mm";
     cell.textLabel.text = r.detail.length

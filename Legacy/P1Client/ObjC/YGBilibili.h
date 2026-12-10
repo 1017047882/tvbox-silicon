@@ -23,6 +23,9 @@ typedef void (^YGBiliPlayHandler)(NSString * _Nullable url, NSDictionary * _Null
 
 + (instancetype)shared;
 
+/// 启动预热：后台提前获取 buvid + mixinKey（均已持久化，进 B 站源时免串行等待）
+- (void)prewarm;
+
 /// 账号 cookie + 设备 buvid（匿名请求无 buvid 常被拒）；内部串行队列保护，可重入
 - (NSString *)cookieWithAccount:(NSString *)account;
 

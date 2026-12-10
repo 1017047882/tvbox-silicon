@@ -8,6 +8,7 @@
 #import "YGLiveSource.h"
 #import "YGStore.h"
 #import "YGPlayback.h"
+#import "YGModels.h"
 
 #pragma mark - 直播源页
 
@@ -40,6 +41,7 @@
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     }
     YGLiveSource *live = [YGStore sharedStore].lives[indexPath.row];
+    YGStyleDarkCell(cell);
     cell.textLabel.text = live.name;
     cell.detailTextLabel.text = live.url;
     return cell;
@@ -244,6 +246,7 @@
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"ch"];
         cell.textLabel.font = [UIFont systemFontOfSize:16.0];
     }
+    YGStyleDarkCell(cell);
     if (!self.loaded) {
         cell.textLabel.text = @"加载中…";
         cell.accessoryType = UITableViewCellAccessoryNone;

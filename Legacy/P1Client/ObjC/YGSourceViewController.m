@@ -106,6 +106,7 @@
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     }
     YGSource *source = [self store].sources[indexPath.row];
+    YGStyleDarkCell(cell);
     cell.textLabel.text = source.name;
     NSString *typeDesc = @"其他（需服务端，P2）";
     if (source.type == 0) typeDesc = @"CMS XML · 直连";
@@ -335,6 +336,7 @@
         cell.textLabel.font = [UIFont systemFontOfSize:17.0];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     }
+    YGStyleDarkCell(cell);
     if (!self.loaded) {
         cell.textLabel.text = @"加载中…";
         cell.accessoryType = UITableViewCellAccessoryNone;
