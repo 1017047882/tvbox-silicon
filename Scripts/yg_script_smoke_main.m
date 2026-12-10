@@ -5,6 +5,8 @@
 #import <Foundation/Foundation.h>
 #import "YGScriptBridge.h"
 #import "YGScriptRuntime.h"
+#import "YGBilibili.h"
+#import "YGModels.h"
 
 #import <stdio.h>
 #import <stdlib.h>
@@ -151,6 +153,29 @@ int main(int argc, char **argv) {
                                          error:&evalError];
         check(siteOK, @"evalModule 真站点 Auete.js（import ./_lite.js + 内置 lib 链路）",
               siteOK ? @"" : (evalError ?: @"(无错误描述)"));
+
+        // ---------- 第四阶段：Bilibili 签名器（批次 11c）----------
+        // 在线请求（nav/popular）视 CI 对 B 站可达性做软检查（失败仅 WARN 不计 failure）；
+        // 签名确定性由真机验证覆盖，此处验证 w_rid 形状与热门列表形状。
+        {
+            NSError *biliError = nil;
+            NSString *query = [[YGBilibiliSigner shared] signParameters:
+                @{ @"keyword": @"测试", @"page": @"1", @"search_type": @"video" } cookie:@"" error:&biliError];
+            if (query != nil && [query rangeOfString:@"w_rid="].location != NSNotFound &&
+                [query rangeOfString:@"wts="].location != NSNotFound) {
+                printf("PASS  WBI 签名（wts + w_rid，共 %lu 字符）\n", (unsigned long)query.length);
+            } else {
+                printf("WARN  WBI 签名不可用（CI 网络对 B 站受限？）%s\n", (biliError.localizedDescription ?: @"").UTF8String);
+            }
+            NSDictionary *popular = [[YGBilibiliSigner shared] jsonWithURLString:
+                @"https://api.bilibili.com/x/web-interface/popular?ps=5&pn=1" cookie:@"" error:&biliError];
+            if (popular != nil && [BiliDict(popular[@"data"])[@"list"] isKindOfClass:[NSArray class]]) {
+                printf("PASS  B 站热门形状（list 条目 %lu）\n",
+                       (unsigned long)[BiliDict(popular[@"data"])[@"list"] count]);
+            } else {
+                printf("WARN  B 站热门不可达（CI 网络）：%s\n", (biliError.localizedDescription ?: @"").UTF8String);
+            }
+        }
 
         printf("\n%d failure(s)\n", g_failures);
         return g_failures == 0 ? 0 : 1;

@@ -58,7 +58,14 @@ static NSString * const kYGFetchUserAgent = @"okhttp/3.15";    // 部分图床�
 
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlString]];
     request.timeoutInterval = 15.0;
-    [request setValue:kYGFetchUserAgent forHTTPHeaderField:@"User-Agent"];
+    // B 站图床（hdslb.com）对其 CDN 校验 Referer，缺省回 403
+    NSURL *fetchURL = [NSURL URLWithString:urlString];
+    if ([fetchURL.host.lowercaseString hasSuffix:@"hdslb.com"]) {
+        [request setValue:@"https://www.bilibili.com/" forHTTPHeaderField:@"Referer"];
+        [request setValue:@"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Safari/605.1.15" forHTTPHeaderField:@"User-Agent"];
+    } else {
+        [request setValue:kYGFetchUserAgent forHTTPHeaderField:@"User-Agent"];
+    }
 
     __weak typeof(self) wself = self;
     [[self.session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {

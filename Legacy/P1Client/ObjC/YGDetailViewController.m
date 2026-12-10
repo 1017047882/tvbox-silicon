@@ -190,9 +190,14 @@
     NSString *flag = self.detail.playGroups[indexPath.section - 1].name ?: @"";
 
     // type 3（脚本端口）：ep[1] 是剧集标识，先经 spider 解析真实播放地址
+    // type 4（Bilibili 原生源）：ep[1] 是 "<aid>_<cid>"，经 playurl 解析直链
     YGSource *src = self.client.source;
     if (src.type == 3) {
         [self playSpiderEpisode:src flag:flag mark:ep[0] mark2:ep[1]];
+        return;
+    }
+    if (src.type == 4) {
+        [self playBilibiliEpisode:src mark:ep[0] mark2:ep[1]];
         return;
     }
 
@@ -236,6 +241,35 @@
             sourceName:src.name api:src.api type:src.type
             itemId:sself.itemId name:sself.detail.name ?: sself.title ?: @""
             flag:flag episode:epName url:url];
+        sself.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api itemId:sself.itemId];
+
+        YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:url
+            title:epName.length ? epName : sself.detail.name];
+        [sself.navigationController pushViewController:player animated:YES];
+    }];
+}
+
+/// type 4 播放：playurl 解析直链 → 记历史 → 播放
+- (void)playBilibiliEpisode:(YGSource *)src mark:(NSString *)epName mark2:(NSString *)epMark {
+    [self showBusy:YES];
+    __weak typeof(self) wself = self;
+    [YGBilibiliClient resolvePlayForSource:src address:epMark
+        handler:^(NSString *url, NSDictionary *headers, NSError *error) {
+        __strong typeof(wself) sself = wself;
+        if (sself == nil) return;
+        [sself showBusy:NO];
+        if (error != nil || url.length == 0) {
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"播放解析失败"
+                message:error.localizedDescription ?: @"未取得播放地址" preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [sself presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+        // 记录观看历史（真实地址，历史 Tab 直接续播）
+        [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
+            sourceName:src.name api:src.api type:src.type
+            itemId:sself.itemId name:sself.detail.name ?: sself.title ?: @""
+            flag:@"B站" episode:epName url:url];
         sself.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api itemId:sself.itemId];
 
         YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:url

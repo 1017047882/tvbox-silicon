@@ -77,10 +77,11 @@ echo "  $SMOKE_TAIL"
 
 # ---------- ObjC 桥接冒烟（批次 11a-2：YGScriptRuntime + YGScriptBridge 端到端） ----------
 echo "==> ObjC 桥接冒烟（宿主原生）"
-clang -fobjc-arc -framework Foundation -framework Security -lz \
+clang -fobjc-arc -framework Foundation -framework Security -framework ImageIO -framework CoreGraphics -lz \
   -IVendor/QuickJS -IVendor/QuickJS/include -ILegacy/P1Client/ObjC \
   Scripts/yg_script_smoke_main.m \
   Legacy/P1Client/ObjC/YGScriptRuntime.m Legacy/P1Client/ObjC/YGScriptBridge.m \
+  Legacy/P1Client/ObjC/YGModels.m Legacy/P1Client/ObjC/YGBilibili.m \
   $QJS_SOURCES -o "$BUILD/yg_script_smoke"
 "$BUILD/yg_script_smoke" >> "$BUILD/yg_script_smoke.log" 2>&1 || true
 echo "  SMOKE2 结果（完整日志）:"

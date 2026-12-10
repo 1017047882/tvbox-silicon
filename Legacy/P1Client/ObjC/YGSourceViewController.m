@@ -10,6 +10,7 @@
 #import "YGImageStore.h"
 #import "YGCmsClient.h"
 #import "YGSpiderClient.h"
+#import "YGBilibili.h"
 
 #pragma mark - 视频列表 cell（含缩略图）
 
@@ -104,6 +105,7 @@
         // 有内置端口的 csp_ 类走 QuickJS（批次 11b）；ext 为脚本的 drpy 加载器不适用
         typeDesc = [YGSpiderClient supportsSource:source] ? @"Spider · 内置端口" : @"Spider · 无端口（P2）";
     }
+    if (source.type == 4) typeDesc = @"Bilibili · 内置";
     cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ — %@", typeDesc, source.api];
     return cell;
 }
@@ -111,7 +113,8 @@
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     YGSource *source = [self store].sources[indexPath.row];
-    if (source.type != 0 && source.type != 1 && ![YGSpiderClient supportsSource:source]) {
+    if (source.type != 0 && source.type != 1 &&
+        ![YGSpiderClient supportsSource:source] && ![YGBilibiliClient supportsSource:source]) {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"暂不支持直连"
             message:@"该源类型（JS/JAR/Spider）需辅助服务端执行，将在 P2 接入。"
             preferredStyle:UIAlertControllerStyleAlert];
