@@ -10,6 +10,7 @@
 #import "YGPlayback.h"
 #import "YGImageStore.h"
 #import "YGSpiderClient.h"
+#import "YGBilibili.h"
 
 @interface YGDetailViewController ()
 @property (nonatomic, strong) id<YGMediaClient> client;
