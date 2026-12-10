@@ -19,6 +19,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) NSInteger type;   ///< 0=XML / 1=JSON（Tier 0 直连）；3=spider（有内置端口时走 QuickJS）
 @property (nonatomic, copy) NSString *api;      ///< CMS 基础 API 地址 / spider 类名（如 csp_AppRJ）
 @property (nonatomic, copy) NSString *ext;      ///< 站点扩展参数（字符串原样；对象经 JSON 序列化）
+@property (nonatomic, copy) NSString *icon;     ///< 站点图标 URL（订阅 sites[].icon；空则显示名称首字符占位）
 @end
 
 /// 分类

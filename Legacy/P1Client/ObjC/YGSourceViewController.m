@@ -2,7 +2,7 @@
 // UI 策略（批次 12a：对齐上游 DiscoverBrowse 网格版式）：
 //   - 视频列表 = UICollectionView 深色海报网格（2:3 圆角卡，3/5 列自适应，滚动自动分页）
 //   - 缩略图限尺寸解码（YGImageStore maxPixel），复用防串图，1GB 设备内存红线
-//   - 源管理/分类页保持 UITableView 文字行（后续批次对齐源 UI 卡片）
+//   - 源管理页 = 卡片行（批次 12f：站点图标 + 类型彩色标签 + 卡片圆角底）
 
 #import <UIKit/UIKit.h>
 #import "YGSourceViewController.h"
@@ -65,6 +65,163 @@
 
 @end
 
+#pragma mark - 源管理卡片 cell（批次 12f：图标 + 类型标签）
+
+/// 源卡片：44×44 圆角图标（无图标 URL 时显示名称首字符占位）
+/// + 名称 15pt + 类型彩色胶囊标签 + API 副题 11pt 灰，卡片底圆角 12
+@interface YGSourceCardCell : UITableViewCell
+@property (nonatomic, strong) UIView *cardView;
+@property (nonatomic, strong) UIView *iconBackdrop;   ///< 占位底 + 首字符
+@property (nonatomic, strong) UILabel *placeholderLabel;
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic, strong) UILabel *tagLabel;
+@property (nonatomic, strong) UILabel *apiLabel;
+@property (nonatomic, copy) NSString *iconURL;        ///< 复用防串图
+@property (nonatomic, assign) NSInteger sourceType;   ///< 源类型（layoutSubviews 计算胶囊宽度用）
+@end
+
+@implementation YGSourceCardCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    if (self = [super initWithStyle:style reuseIdentifier:reuseIdentifier]) {
+        self.backgroundColor = [UIColor clearColor];
+        self.selectionStyle = UITableViewCellSelectionStyleGray;
+
+        _cardView = [[UIView alloc] init];
+        _cardView.backgroundColor = [UIColor colorWithWhite:0.10 alpha:1.0];
+        _cardView.layer.cornerRadius = 12.0;
+        [self.contentView addSubview:_cardView];
+
+        _iconBackdrop = [[UIView alloc] init];
+        _iconBackdrop.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1.0];
+        _iconBackdrop.layer.cornerRadius = 8.0;
+        _iconBackdrop.clipsToBounds = YES;
+        [_cardView addSubview:_iconBackdrop];
+
+        _placeholderLabel = [[UILabel alloc] init];
+        _placeholderLabel.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightMedium];
+        _placeholderLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.7];
+        _placeholderLabel.textAlignment = NSTextAlignmentCenter;
+        [_iconBackdrop addSubview:_placeholderLabel];
+
+        _iconView = [[UIImageView alloc] init];
+        _iconView.contentMode = UIViewContentModeScaleAspectFill;
+        _iconView.clipsToBounds = YES;
+        _iconView.hidden = YES;
+        [_iconBackdrop addSubview:_iconView];
+
+        _nameLabel = [[UILabel alloc] init];
+        _nameLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium];
+        _nameLabel.textColor = [UIColor whiteColor];
+        [self.cardView addSubview:_nameLabel];
+
+        _tagLabel = [[UILabel alloc] init];
+        _tagLabel.font = [UIFont boldSystemFontOfSize:10.0];
+        _tagLabel.textAlignment = NSTextAlignmentCenter;
+        _tagLabel.layer.cornerRadius = 6.0;
+        _tagLabel.clipsToBounds = YES;
+        [self.cardView addSubview:_tagLabel];
+
+        _apiLabel = [[UILabel alloc] init];
+        _apiLabel.font = [UIFont systemFontOfSize:11.0];
+        _apiLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.5];
+        [self.cardView addSubview:_apiLabel];
+
+        self.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    }
+    return self;
+}
+
+/// 按源类型返回标签配色与文案（胶囊底 = 颜色 18% alpha）
++ (UIColor *)tagColorForType:(NSInteger)type {
+    switch (type) {
+        case 0: return [UIColor colorWithRed:0.35 green:0.58 blue:1.0 alpha:1.0];  // CMS XML 蓝
+        case 1: return [UIColor colorWithRed:0.30 green:0.80 blue:0.50 alpha:1.0]; // CMS JSON 绿
+        case 3: return [UIColor colorWithRed:1.0 green:0.62 blue:0.20 alpha:1.0];  // Spider 橙
+        case 4: return [UIColor colorWithRed:0.95 green:0.42 blue:0.65 alpha:1.0]; // Bilibili 粉
+        default: return [UIColor colorWithWhite:0.62 alpha:1.0];                   // 待 P2 灰
+    }
+}
+
++ (NSString *)tagTextForType:(NSInteger)type {
+    switch (type) {
+        case 0: return @"CMS XML";
+        case 1: return @"CMS JSON";
+        case 3: return @"Spider";
+        case 4: return @"B站";
+        default: return @"待P2";
+    }
+}
+
+/// 按类型文字自适应胶囊宽度（左右各 5pt 内边距）
++ (CGSize)tagSizeForType:(NSInteger)type {
+    NSString *text = [self tagTextForType:type];
+    CGRect bounds = [text boundingRectWithSize:CGSizeMake(200.0, 14.0)
+        options:NSStringDrawingUsesLineFragmentOrigin
+        attributes:@{ NSFontAttributeName: [UIFont boldSystemFontOfSize:10.0] }
+        context:nil];
+    return CGSizeMake(ceil(bounds.size.width) + 10.0, 16.0);
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.contentView.bounds.size.width;
+    CGFloat h = self.contentView.bounds.size.height;
+    self.cardView.frame = CGRectMake(12.0, 4.0, w - 24.0, h - 8.0);
+    CGFloat cardW = w - 24.0;
+    self.iconBackdrop.frame = CGRectMake(10.0, 8.0, 44.0, 44.0);
+    self.placeholderLabel.frame = self.iconBackdrop.bounds;
+    self.iconView.frame = self.iconBackdrop.bounds;
+    CGSize tagSize = [YGSourceCardCell tagSizeForType:self.sourceType];
+    CGFloat textX = 10.0 + 44.0 + 12.0;
+    CGFloat textW = cardW - textX - 12.0;
+    self.nameLabel.frame = CGRectMake(textX, 11.0, textW - tagSize.width - 8.0, 18.0);
+    self.tagLabel.frame = CGRectMake(cardW - 12.0 - tagSize.width, 12.0, tagSize.width, tagSize.height);
+    self.apiLabel.frame = CGRectMake(textX, 32.0, textW, 14.0);
+}
+
+- (void)configureWithSource:(YGSource *)source {
+    self.sourceType = source.type;
+    self.nameLabel.text = source.name;
+    NSString *api = source.api ?: @"";
+    // 展示裁剪：过长 API 截中段，避免横向挤压（1GB 设备不做自动布局，固定 frame 为主）
+    if (api.length > 42) api = [[api substringToIndex:39] stringByAppendingString:@"…"];
+    self.apiLabel.text = api;
+
+    UIColor *color = [YGSourceCardCell tagColorForType:source.type];
+    self.tagLabel.text = [YGSourceCardCell tagTextForType:source.type];
+    self.tagLabel.textColor = color;
+    self.tagLabel.backgroundColor = [color colorWithAlphaComponent:0.18];
+
+    // 图标：有 URL → 异步取图；无 → 名称首字符占位（复用防串图）
+    self.iconView.hidden = YES;
+    NSString *url = source.icon;
+    self.iconURL = url;
+    if (url.length) {
+        self.placeholderLabel.text = @"";
+        __weak YGSourceCardCell *wself = self;
+        [[YGImageStore shared] fetchImageForURLString:url maxPixel:160 completion:^(UIImage *image) {
+            if (wself != nil && [wself.iconURL isEqualToString:url] && image != nil) {
+                wself.iconView.image = image;
+                wself.iconView.hidden = NO;
+            }
+        }];
+    } else {
+        NSString *name = source.name ?: @"";
+        // 首字符占位：用组合字符序列截取，避免 emoji 代理对被截半导致越界
+        NSString *initial = @"源";
+        if (name.length) {
+            NSRange r = [name rangeOfComposedCharacterSequenceAtIndex:0];
+            if (r.location != NSNotFound) initial = [name substringWithRange:r];
+        }
+        self.placeholderLabel.text = initial;
+        self.iconView.image = nil;
+    }
+}
+
+@end
+
 #pragma mark - 源管理页
 
 @implementation YGSourceViewController
@@ -98,26 +255,17 @@
     return [self store].sources.count;
 }
 
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return 68.0; // 卡片行高：44 图标 + 上下 4pt 卡片边距
+}
+
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"src"];
+    YGSourceCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"srcCard"];
     if (cell == nil) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"src"];
-        cell.textLabel.font = [UIFont systemFontOfSize:17.0];
-        cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0];
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell = [[YGSourceCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"srcCard"];
     }
     YGSource *source = [self store].sources[indexPath.row];
-    YGStyleDarkCell(cell);
-    cell.textLabel.text = source.name;
-    NSString *typeDesc = @"其他（需服务端，P2）";
-    if (source.type == 0) typeDesc = @"CMS XML · 直连";
-    if (source.type == 1) typeDesc = @"CMS JSON · 直连";
-    if (source.type == 3) {
-        // 有内置端口的 csp_ 类走 QuickJS（批次 11b）；ext 为脚本的 drpy 加载器不适用
-        typeDesc = [YGSpiderClient supportsSource:source] ? @"Spider · 内置端口" : @"Spider · 无端口（P2）";
-    }
-    if (source.type == 4) typeDesc = @"Bilibili · 内置";
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ — %@", typeDesc, source.api];
+    [cell configureWithSource:source];
     return cell;
 }
 
