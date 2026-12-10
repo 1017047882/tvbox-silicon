@@ -1,7 +1,8 @@
 // 源管理页 / 分类浏览页 / 视频列表页
-// UI 策略（1GB 设备约束）：
-//   - 全部 UITableView 文字行，不加载图片，不做复杂布局，内存占用极低
-//   - 视频列表分页加载（加载更多行），避免一次拉全量列表
+// UI 策略（批次 12a：对齐上游 DiscoverBrowse 网格版式）：
+//   - 视频列表 = UICollectionView 深色海报网格（2:3 圆角卡，3/5 列自适应，滚动自动分页）
+//   - 缩略图限尺寸解码（YGImageStore maxPixel），复用防串图，1GB 设备内存红线
+//   - 源管理/分类页保持 UITableView 文字行（后续批次对齐源 UI 卡片）
 
 #import <UIKit/UIKit.h>
 #import "YGSourceViewController.h"
@@ -12,35 +13,39 @@
 #import "YGSpiderClient.h"
 #import "YGBilibili.h"
 
-#pragma mark - 视频列表 cell（含缩略图）
+#pragma mark - 海报网格 cell（上游 DiscoverBrowse tile 版式）
 
-/// 列表 cell：左侧 60x80 缩略图 + 名称/备注（1GB 设备：缩略图限尺寸解码）
-@interface YGVideoCell : UITableViewCell
+/// 网格 cell：2:3 海报圆角 9 + 标题 12pt + 副题 11pt 灰（复用防串图）
+@interface YGPosterCell : UICollectionViewCell
 @property (nonatomic, strong) UIImageView *thumbView;
 @property (nonatomic, strong) UILabel *nameLabel;
 @property (nonatomic, strong) UILabel *remarkLabel;
 @property (nonatomic, copy) NSString *imageURL; ///< 复用防串图：仅当仍匹配才贴图
 @end
 
-@implementation YGVideoCell
+@implementation YGPosterCell
 
-- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
-    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
-    if (self) {
-        _thumbView = [[UIImageView alloc] initWithFrame:CGRectMake(6, 4, 60, 80)];
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (self = [super initWithFrame:frame]) {
+        _thumbView = [[UIImageView alloc] init];
         _thumbView.contentMode = UIViewContentModeScaleAspectFill;
         _thumbView.clipsToBounds = YES;
-        _thumbView.backgroundColor = [UIColor colorWithWhite:0.92 alpha:1.0];
+        _thumbView.layer.cornerRadius = 9.0;
+        _thumbView.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1.0];
         [self.contentView addSubview:_thumbView];
 
-        _nameLabel = [[UILabel alloc] initWithFrame:CGRectMake(74, 8, 200, 20)];
-        _nameLabel.font = [UIFont systemFontOfSize:17.0];
+        _nameLabel = [[UILabel alloc] init];
+        _nameLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
+        _nameLabel.textColor = [UIColor whiteColor];
         _nameLabel.numberOfLines = 1;
+        _nameLabel.textAlignment = NSTextAlignmentCenter;
         [self.contentView addSubview:_nameLabel];
 
-        _remarkLabel = [[UILabel alloc] initWithFrame:CGRectMake(74, 34, 200, 16)];
-        _remarkLabel.font = [UIFont systemFontOfSize:12.0];
-        _remarkLabel.textColor = [UIColor grayColor];
+        _remarkLabel = [[UILabel alloc] init];
+        _remarkLabel.font = [UIFont systemFontOfSize:11.0];
+        _remarkLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.55];
+        _remarkLabel.numberOfLines = 1;
+        _remarkLabel.textAlignment = NSTextAlignmentCenter;
         [self.contentView addSubview:_remarkLabel];
     }
     return self;
@@ -49,8 +54,12 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.contentView.bounds.size.width;
-    self.nameLabel.frame = CGRectMake(74, 8, w - 84, 20);
-    self.remarkLabel.frame = CGRectMake(74, 34, w - 84, 16);
+    CGFloat h = self.contentView.bounds.size.height;
+    CGFloat textBlock = 16.0 + 5.0 + 14.0; // 标题 + 间距 + 副题
+    CGFloat posterH = h - textBlock;
+    self.thumbView.frame = CGRectMake(0, 0, w, posterH);
+    self.nameLabel.frame = CGRectMake(0, posterH + 5.0, w, 16.0);
+    self.remarkLabel.frame = CGRectMake(0, posterH + 5.0 + 16.0, w, 14.0);
 }
 
 @end
@@ -360,12 +369,22 @@
 @property (nonatomic, assign) NSInteger page;
 @property (nonatomic, assign) NSInteger pageCount;
 @property (nonatomic, assign) BOOL loading;
+@property (nonatomic, strong, nullable) NSError *lastError; ///< 空态显示原因；点击重试
+@property (nonatomic, strong, nullable) UILabel *statusLabel; ///< 空态覆盖
 @end
+
+static CGFloat YGGridColumnsForWidth(CGFloat width) {
+    return width < 600.0 ? 3.0 : 5.0; // 上游 DiscoverBrowse 列数规则
+}
 
 @implementation YGVideoListViewController
 
-- (instancetype)initWithClient:(id<YGMediaClient>)client title:(NSString *)title category:(NSString *)typeId search:(NSString *)keyword {
-    self = [super initWithStyle:UITableViewStylePlain];
+- (instancetype)initWithClient:(id<YGMediaClient>)client
+                         title:(NSString *)title
+                      category:(NSString *)typeId
+                        search:(NSString *)keyword {
+    UICollectionViewFlowLayout *layout = [[UICollectionViewFlowLayout alloc] init];
+    self = [super initWithCollectionViewLayout:layout];
     if (self) {
         _client = client;
         _typeId = [typeId copy];
@@ -378,30 +397,57 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    // 深色主题（上游 Discover 强制 dark scheme）
+    self.collectionView.backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
+    self.collectionView.alwaysBounceVertical = YES;
+    [self.collectionView registerClass:[YGPosterCell class] forCellWithReuseIdentifier:@"poster"];
     [self loadPage:1];
 }
 
-/// 分页加载；page>1 追加到现有列表
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self applyGridMetrics];
+}
+
+/// 上游版式：3 列（宽 <600）或 5 列，列距 10 / 行距 14 / 边距 14；cell 高 = 海报(2:3) + 文字块
+- (void)applyGridMetrics {
+    UICollectionViewFlowLayout *layout = (UICollectionViewFlowLayout *)self.collectionViewLayout;
+    CGFloat width = self.collectionView.bounds.size.width;
+    if (width <= 0) width = self.view.bounds.size.width;
+    NSUInteger cols = (NSUInteger)YGGridColumnsForWidth(width);
+    CGFloat spacing = 10.0;
+    CGFloat inset = 14.0;
+    CGFloat posterW = floor((width - inset * 2 - spacing * (cols - 1)) / cols);
+    CGFloat posterH = posterW * 1.5;
+    CGFloat itemH = posterH + 5.0 + 16.0 + 14.0;
+    layout.itemSize = CGSizeMake(posterW, itemH);
+    layout.minimumInteritemSpacing = spacing;
+    layout.minimumLineSpacing = 14.0;
+    layout.sectionInset = UIEdgeInsetsMake(14.0, inset, 14.0, inset);
+}
+
+/// 分页加载；page>1 追加到现有网格（handler 由各客户端保证主线程回调）
 - (void)loadPage:(NSInteger)page {
     if (self.loading) return;
     self.loading = YES;
+    [self updateStatusLabel];
     __weak typeof(self) wself = self;
     void (^handle)(YGListResult *, NSError *) = ^(YGListResult *result, NSError *error) {
         __strong typeof(wself) sself = wself;
         if (sself == nil) return;
         sself.loading = NO;
         if (error == nil && result != nil) {
+            sself.lastError = nil;
             sself.page = result.page > 0 ? result.page : page;
             sself.pageCount = result.pageCount;
             if (page == 1) [sself.videos removeAllObjects];
             [sself.videos addObjectsFromArray:result.videos];
-            [sself.tableView reloadData];
-        } else if (error != nil) {
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"加载失败"
-                message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-            [sself presentViewController:alert animated:YES completion:nil];
+            [sself.collectionView reloadData];
+        } else {
+            sself.lastError = error ?: YGError(YGErrorCodeNetwork, @"加载失败");
+            [sself.collectionView reloadData];
         }
+        [sself updateStatusLabel];
     };
     if (self.keyword.length) {
         [self.client search:self.keyword handler:handle];
@@ -410,56 +456,56 @@
     }
 }
 
-/// 是否还有下一页（页脚「加载更多」行）
+/// 空态覆盖：加载中 / 暂无内容 / 失败（点击重试，对齐上游 EmptyResults）
+- (void)updateStatusLabel {
+    if (self.videos.count > 0) { [self.statusLabel removeFromSuperview]; return; }
+    if (self.statusLabel == nil) {
+        self.statusLabel = [[UILabel alloc] init];
+        self.statusLabel.font = [UIFont systemFontOfSize:14.0];
+        self.statusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.6];
+        self.statusLabel.textAlignment = NSTextAlignmentCenter;
+        self.statusLabel.numberOfLines = 2;
+        self.statusLabel.userInteractionEnabled = YES;
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(statusTapped)];
+        [self.statusLabel addGestureRecognizer:tap];
+    }
+    // 挂在 self.view（非 collectionView）：不随内容滚动，固定居中
+    if (self.statusLabel.superview == nil) [self.view addSubview:self.statusLabel];
+    CGRect frame = self.collectionView.frame;
+    self.statusLabel.frame = CGRectMake(frame.origin.x, frame.origin.y, frame.size.width, 120.0);
+    self.statusLabel.center = CGPointMake(frame.origin.x + frame.size.width / 2.0,
+                                          frame.origin.y + frame.size.height / 2.0);
+    if (self.loading) self.statusLabel.text = @"加载中…";
+    else if (self.lastError != nil)
+        self.statusLabel.text = [NSString stringWithFormat:@"加载失败：%@（点击重试）", self.lastError.localizedDescription];
+    else self.statusLabel.text = @"暂无内容";
+}
+
+- (void)statusTapped {
+    if (self.lastError != nil && !self.loading) [self loadPage:1];
+}
+
+/// 是否还有下一页（滚动到底自动加载，对齐上游 Load More + onAppear）
 - (BOOL)hasMore {
     return self.pageCount > 0 && self.page < self.pageCount;
 }
 
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    // 空态行：从未加载完成时显示「加载中…」，加载完成但无数据显示「暂无内容」
-    if (self.videos.count == 0 && !self.hasMore) return 1;
-    return self.videos.count + (self.hasMore ? 1 : 0);
+- (NSInteger)collectionView:(UICollectionView *)collectionView numberOfItemsInSection:(NSInteger)section {
+    return self.videos.count;
 }
 
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    // 空态行
-    if (self.videos.count == 0 && !self.hasMore) {
-        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"empty"];
-        if (cell == nil) {
-            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"empty"];
-            cell.textLabel.font = [UIFont systemFontOfSize:15.0];
-            cell.textLabel.textColor = [UIColor grayColor];
-            cell.textLabel.textAlignment = NSTextAlignmentCenter;
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        }
-        cell.textLabel.text = self.loading ? @"加载中…" : @"暂无内容";
-        return cell;
-    }
-    BOOL isMore = self.hasMore && indexPath.row == self.videos.count;
-    if (isMore) {
-        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"more"];
-        if (cell == nil) {
-            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"more"];
-            cell.textLabel.font = [UIFont systemFontOfSize:17.0];
-        }
-        cell.textLabel.text = self.loading ? @"加载中…" : @"加载更多";
-        cell.accessoryType = UITableViewCellAccessoryNone;
-        return cell;
-    }
-
-    YGVideoCell *cell = [tableView dequeueReusableCellWithIdentifier:@"vid"];
-    if (cell == nil) cell = [[YGVideoCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"vid"];
-    YGVideoItem *item = self.videos[indexPath.row];
+- (UICollectionViewCell *)collectionView:(UICollectionView *)collectionView cellForItemAtIndexPath:(NSIndexPath *)indexPath {
+    YGPosterCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"poster" forIndexPath:indexPath];
+    YGVideoItem *item = self.videos[indexPath.item];
     cell.nameLabel.text = item.name;
     cell.remarkLabel.text = item.remark.length ? item.remark : nil;
-    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
 
-    // 缩略图：占位 → 异步取图；复用后 URL 已变则丢弃结果
+    // 海报：占位 → 异步取图；复用后 URL 已变则丢弃结果（1GB 设备限尺寸解码）
     cell.imageURL = item.pic;
     cell.thumbView.image = nil;
     if (item.pic.length) {
-        __weak YGVideoCell *wcell = cell;
-        [[YGImageStore shared] fetchImageForURLString:item.pic maxPixel:160 completion:^(UIImage *image) {
+        __weak YGPosterCell *wcell = cell;
+        [[YGImageStore shared] fetchImageForURLString:item.pic maxPixel:400 completion:^(UIImage *image) {
             if (image != nil && wcell != nil && [wcell.imageURL isEqualToString:item.pic]) {
                 wcell.thumbView.image = image;
             }
@@ -468,21 +514,16 @@
     return cell;
 }
 
-- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (self.videos.count == 0 && !self.hasMore) return 60.0; // 空态行矮一点
-    return 88.0;
+/// 滚动到末尾前自动加载下一页（对齐上游 onAppear Load More）
+- (void)collectionView:(UICollectionView *)collectionView willDisplayCell:(UICollectionViewCell *)cell forItemAtIndexPath:(NSIndexPath *)indexPath {
+    if (self.hasMore && !self.loading && indexPath.item + 6 >= (NSInteger)self.videos.count) {
+        [self loadPage:self.page + 1];
+    }
 }
 
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    // 空态行不可点
-    if (self.videos.count == 0 && !self.hasMore) return;
-    BOOL isMore = self.hasMore && indexPath.row == self.videos.count;
-    if (isMore) {
-        [self loadPage:self.page + 1];
-        return;
-    }
-    YGVideoItem *item = self.videos[indexPath.row];
+- (void)collectionView:(UICollectionView *)collectionView didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.item >= (NSInteger)self.videos.count) return;
+    YGVideoItem *item = self.videos[indexPath.item];
     YGDetailViewController *detail = [[YGDetailViewController alloc] initWithClient:self.client
         itemId:item.itemId title:item.name];
     [self.navigationController pushViewController:detail animated:YES];
