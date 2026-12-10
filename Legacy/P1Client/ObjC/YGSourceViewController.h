@@ -15,8 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
-/// 视频列表页：分类列表或搜索结果（分页）
-@interface YGVideoListViewController : UITableViewController
+/// 视频列表页：分类列表或搜索结果（分页；上游 DiscoverBrowse 网格版式：深色 2:3 海报卡）
+@interface YGVideoListViewController : UICollectionViewController
 - (instancetype)initWithClient:(id<YGMediaClient>)client
                          title:(nullable NSString *)title
                       category:(nullable NSString *)typeId
