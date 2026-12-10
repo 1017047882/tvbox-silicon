@@ -59,6 +59,7 @@ const NSUInteger kYGHistoryLimit = 50;
             src.type = [s[@"type"] isKindOfClass:[NSNumber class]] ? [s[@"type"] integerValue] : -1;
             src.api  = [s[@"api"] isKindOfClass:[NSString class]] ? s[@"api"] : @"";
             src.ext  = [s[@"ext"] isKindOfClass:[NSString class]] ? s[@"ext"] : @"";
+            src.icon = [s[@"icon"] isKindOfClass:[NSString class]] ? s[@"icon"] : @"";
             if (src.api.length) [self.sources addObject:src];
         }
     }
@@ -131,6 +132,7 @@ const NSUInteger kYGHistoryLimit = 50;
             @"type": @(s.type),
             @"api":  s.api ?: @"",
             @"ext":  s.ext ?: @"",
+            @"icon": s.icon ?: @"",
         }];
     }
     NSMutableArray<NSDictionary *> *liveArr = [NSMutableArray array];
@@ -351,6 +353,7 @@ static YGRefItem *RefFromDict(id raw) {
         src.name = [raw[@"name"] isKindOfClass:[NSString class]] ? raw[@"name"] : @"";
         src.type = [raw[@"type"] isKindOfClass:[NSNumber class]] ? [raw[@"type"] integerValue] : -1;
         src.api  = [raw[@"api"] isKindOfClass:[NSString class]] ? raw[@"api"] : @"";
+        src.icon = [raw[@"icon"] isKindOfClass:[NSString class]] ? raw[@"icon"] : @"";
         // ext：字符串原样；对象（部分订阅给 JSON 对象）→ 序列化为 JSON 字符串
         id rawExt = raw[@"ext"];
         if ([rawExt isKindOfClass:[NSString class]]) {
