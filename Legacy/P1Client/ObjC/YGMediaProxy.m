@@ -140,7 +140,7 @@ static const NSUInteger YGProxyMaxConns = 8; ///< 并发上限（1GB 设备红�
 #define YGProxyMaxHeaderBytes 16384          ///< 请求头读取上限
 
 @interface YGMediaProxy ()
-@property (nonatomic, strong) dispatch_queue_t stateQueue; ///< 保护 port/started/key
+@property (nonatomic, strong) NSLock *stateLock; ///< 保护 port/started（避免 block 捕获 out-parameter）
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) NSUInteger port;
 @property (nonatomic, assign) int listenFD;
@@ -160,7 +160,7 @@ static const NSUInteger YGProxyMaxConns = 8; ///< 并发上限（1GB 设备红�
 
 - (instancetype)init {
     if (self = [super init]) {
-        _stateQueue = dispatch_queue_create("yg.mediaproxy.state", DISPATCH_QUEUE_SERIAL);
+        _stateLock = [[NSLock alloc] init];
         _listenFD = -1;
         uint8_t key[32];
         // 进程内 HMAC 密钥：SecRandomCopyBytes 取系统安全随机池
@@ -179,33 +179,29 @@ static const NSUInteger YGProxyMaxConns = 8; ///< 并发上限（1GB 设备红�
 
 - (NSString *)baseURL {
     [self ensureStarted:NULL];
-    __block NSString *base;
-    dispatch_sync(self.stateQueue, ^{
-        base = [NSString stringWithFormat:@"http://127.0.0.1:%lu", (unsigned long)self.port];
-    });
+    [self.stateLock lock];
+    NSString *base = [NSString stringWithFormat:@"http://127.0.0.1:%lu", (unsigned long)self.port];
+    [self.stateLock unlock];
     return base;
 }
 
 - (BOOL)startOnPort:(NSUInteger)port error:(NSError **)error {
-    return [self startWithPort:port error:error];
-}
-
-/// 幂等启动（生产路径 port 0 = 系统分配）
-- (BOOL)ensureStarted:(NSError **)error {
-    __block BOOL ok = YES;
-    // out-parameter 不能被 block 直接捕获（autoreleasing UAF），经 __autoreleasing 局部变量
-    // 中转：&localError 类型须与 startWithPort 的 NSError** __autoreleasing 参数匹配
-    __block BOOL ok = YES;
-    __autoreleasing NSError *localError = nil;
-    dispatch_sync(self.stateQueue, ^{
-        if (self.started) return;
-        ok = [self startWithPort:0 error:&localError];
-    });
-    if (error) *error = localError;
+    [self.stateLock lock];
+    BOOL ok = [self startWithPort:port error:error];
+    [self.stateLock unlock];
     return ok;
 }
 
-/// 内部启动（须持 stateQueue 调用；started 置位后 socket 生命周期交给 accept 线程）
+/// 幂等启动（生产路径 port 0 = 系统分配）；顺序代码直接传 out-parameter，无 block 捕获
+- (BOOL)ensureStarted:(NSError **)error {
+    [self.stateLock lock];
+    BOOL ok = YES;
+    if (!self.started) ok = [self startWithPort:0 error:error];
+    [self.stateLock unlock];
+    return ok;
+}
+
+/// 内部启动（须持 stateLock 调用；started 置位后 socket 生命周期交给 accept 线程）
 - (BOOL)startWithPort:(NSUInteger)port error:(NSError **)error {
     if (self.started) return YES;
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -424,10 +420,9 @@ static const NSUInteger YGProxyMaxConns = 8; ///< 并发上限（1GB 设备红�
         if (hData) h = YGB64URLEncode(hData);
     }
     NSString *sig = [self signatureForTarget:t headers:h];
-    __block NSString *base;
-    dispatch_sync(self.stateQueue, ^{
-        base = [NSString stringWithFormat:@"http://127.0.0.1:%lu", (unsigned long)self.port];
-    });
+    [self.stateLock lock];
+    NSString *base = [NSString stringWithFormat:@"http://127.0.0.1:%lu", (unsigned long)self.port];
+    [self.stateLock unlock];
     return [NSString stringWithFormat:@"%@/m?t=%@&h=%@&s=%@", base, t, h, sig];
 }
 
