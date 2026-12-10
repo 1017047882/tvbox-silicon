@@ -24,6 +24,28 @@
     // 预热本地存储（读配置文件）
     [[YGStore sharedStore] loadIfNeeded];
 
+    // 全局暗色主题（批次 12c：对齐上游深色版式；网格/详情页已是暗色，此处理顺导航/TabBar/表格页）
+    [UINavigationBar appearance].barStyle = UIBarStyleBlack;
+    [UINavigationBar appearance].barTintColor = [UIColor colorWithWhite:0.09 alpha:1.0];
+    [UINavigationBar appearance].translucent = NO;
+    [UITabBar appearance].barStyle = UIBarStyleBlack;
+    [UITabBar appearance].barTintColor = [UIColor colorWithWhite:0.09 alpha:1.0];
+    [UITabBar appearance].translucent = NO;
+    [UIToolbar appearance].barStyle = UIBarStyleBlack;
+    [UITabBarItem appearance].setTitleTextAttributes:@{
+        NSForegroundColorAttributeName : [UIColor colorWithWhite:1.0 alpha:0.55]
+    } forState:UIControlStateNormal;
+    [UITabBarItem appearance].setTitleTextAttributes:@{
+        NSForegroundColorAttributeName : [UIColor whiteColor]
+    } forState:UIControlStateSelected;
+    // 表格页（源管理/分类/设置/收藏/历史）暗色
+    [UITableView appearance].backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
+    [UITableViewCell appearance].backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
+    [UILabel appearanceWhenContainedIn:[UITableViewCell class], nil]
+        setTextColor:[UIColor colorWithWhite:0.92 alpha:1.0];
+    [UILabel appearanceWhenContainedIn:[UITableViewHeaderFooterView class], nil]
+        setTextColor:[UIColor colorWithWhite:0.6 alpha:1.0];
+
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
 
     YGSourceViewController *sources = [[YGSourceViewController alloc] initWithStyle:UITableViewStylePlain];
