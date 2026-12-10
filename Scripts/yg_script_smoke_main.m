@@ -291,9 +291,13 @@ int main(int argc, char **argv) {
             }
             NSDictionary *popular = [[YGBilibiliSigner shared] jsonWithURLString:
                 @"https://api.bilibili.com/x/web-interface/popular?ps=5&pn=1" cookie:@"" error:&biliError];
-            if (popular != nil && [BiliDict(popular[@"data"])[@"list"] isKindOfClass:[NSArray class]]) {
-                printf("PASS  B 站热门形状（list 条目 %lu）\n",
-                       (unsigned long)[BiliDict(popular[@"data"])[@"list"] count]);
+            // BiliDict 是 YGBilibili.m 私有 static，冒烟端自行判型
+            NSDictionary *pData = [popular[@"data"] isKindOfClass:[NSDictionary class]]
+                ? (NSDictionary *)popular[@"data"] : nil;
+            NSArray *plist = [pData[@"list"] isKindOfClass:[NSArray class]]
+                ? (NSArray *)pData[@"list"] : nil;
+            if (plist != nil) {
+                printf("PASS  B 站热门形状（list 条目 %lu）\n", (unsigned long)plist.count);
             } else {
                 printf("WARN  B 站热门不可达（CI 网络）：%s\n", (biliError.localizedDescription ?: @"").UTF8String);
             }
