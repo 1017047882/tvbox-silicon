@@ -17,22 +17,37 @@
 @property (nonatomic, copy) NSString *itemId;
 @property (nonatomic, strong, nullable) YGVideoDetail *detail;
 @property (nonatomic, strong, nullable) YGRefItem *resumeItem; ///< 上次播放记录（续播行）
+// 暗色版式（批次 12b：上游 DiscoverDetailView 风格）
+@property (nonatomic, strong) UIScrollView *scrollView;
+@property (nonatomic, strong) UIImageView *posterView;
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic, strong) UILabel *metaLabel;
+@property (nonatomic, strong) UIButton *resumeButton;
+@property (nonatomic, strong) UIButton *playButton;
+@property (nonatomic, strong) UILabel *summaryLabel;
+@property (nonatomic, strong) NSMutableArray<UIView *> *epGrids;    ///< 每播放分组一个 wrap 容器
+@property (nonatomic, strong) NSMutableArray<NSMutableArray<UIButton *> *> *epButtons; ///< 按组按钮
+@property (nonatomic, strong) NSMutableArray<UILabel *> *groupLabels;
 @end
 
 @implementation YGDetailViewController
 
 - (instancetype)initWithClient:(id<YGMediaClient>)client itemId:(NSString *)itemId title:(NSString *)title {
-    self = [super initWithStyle:UITableViewStyleGrouped];
+    self = [super init];
     if (self) {
         _client = client;
         _itemId = [itemId copy];
         self.title = title ?: @"详情";
+        _epGrids = [NSMutableArray array];
+        _epButtons = [NSMutableArray array];
+        _groupLabels = [NSMutableArray array];
     }
     return self;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    [self buildDarkUI];
     [self updateFavoriteButton];
     [self loadDetail];
 }
@@ -74,124 +89,231 @@
         YGSource *src = sself.client.source;
         sself.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api
                                                                itemId:sself.itemId];
-        [sself.tableView reloadData];
+        [sself fillContent];
         [sself loadPosterIfNeeded];
     }];
 }
 
-#pragma mark - 海报
+#pragma mark - 暗色版式（上游 DiscoverDetailView 风格）
 
-/// 表头海报：120x180 展示，解码限 300px 最长边（内存敏感）
+- (void)buildDarkUI {
+    self.view.backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
+    self.scrollView = [[UIScrollView alloc] initWithFrame:self.view.bounds];
+    self.scrollView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.scrollView.alwaysBounceVertical = YES;
+    [self.view addSubview:self.scrollView];
+
+    self.posterView = [[UIImageView alloc] init];
+    self.posterView.contentMode = UIViewContentModeScaleAspectFill;
+    self.posterView.clipsToBounds = YES;
+    self.posterView.layer.cornerRadius = 12.0;
+    self.posterView.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1.0];
+    self.posterView.hidden = YES;
+    [self.scrollView addSubview:self.posterView];
+
+    self.nameLabel = [[UILabel alloc] init];
+    self.nameLabel.font = [UIFont systemFontOfSize:28.0 weight:UIFontWeightSemibold];
+    self.nameLabel.textColor = [UIColor whiteColor];
+    self.nameLabel.textAlignment = NSTextAlignmentCenter;
+    self.nameLabel.numberOfLines = 0;
+    [self.scrollView addSubview:self.nameLabel];
+
+    self.metaLabel = [[UILabel alloc] init];
+    self.metaLabel.font = [UIFont systemFontOfSize:12.0];
+    self.metaLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.75];
+    self.metaLabel.textAlignment = NSTextAlignmentCenter;
+    self.metaLabel.numberOfLines = 2;
+    [self.scrollView addSubview:self.metaLabel];
+
+    self.resumeButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.resumeButton.layer.cornerRadius = 16.0;
+    self.resumeButton.layer.borderWidth = 1.0;
+    self.resumeButton.layer.borderColor = [UIColor colorWithRed:0.25 green:0.75 blue:0.45 alpha:1.0].CGColor;
+    self.resumeButton.titleLabel.font = [UIFont systemFontOfSize:13.0];
+    [self.resumeButton setTitleColor:[UIColor colorWithRed:0.4 green:0.9 blue:0.6 alpha:1.0] forState:UIControlStateNormal];
+    self.resumeButton.contentEdgeInsets = UIEdgeInsetsMake(6, 14, 6, 14);
+    [self.resumeButton addTarget:self action:@selector(playResumeItem) forControlEvents:UIControlEventTouchUpInside];
+    self.resumeButton.hidden = YES;
+    [self.scrollView addSubview:self.resumeButton];
+
+    self.playButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.playButton.layer.cornerRadius = 20.0;
+    self.playButton.backgroundColor = [UIColor colorWithRed:0.20 green:0.45 blue:0.95 alpha:1.0];
+    self.playButton.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    [self.playButton setTitle:@"播放" forState:UIControlStateNormal];
+    [self.playButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.playButton.contentEdgeInsets = UIEdgeInsetsMake(10, 28, 10, 28);
+    [self.playButton addTarget:self action:@selector(playFirstEpisode) forControlEvents:UIControlEventTouchUpInside];
+    self.playButton.hidden = YES;
+    [self.scrollView addSubview:self.playButton];
+
+    self.summaryLabel = [[UILabel alloc] init];
+    self.summaryLabel.font = [UIFont systemFontOfSize:12.0];
+    self.summaryLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.6];
+    self.summaryLabel.numberOfLines = 0;
+    [self.scrollView addSubview:self.summaryLabel];
+}
+
+/// 详情到达：填充文字 + 按播放分组构建选集 wrap 网格 + 重排
+- (void)fillContent {
+    YGVideoDetail *d = self.detail;
+    self.nameLabel.text = d.name ?: @"";
+    NSMutableArray<NSString *> *meta = [NSMutableArray array];
+    if (d.year.length) [meta addObject:d.year];
+    if (d.director.length) [meta addObject:[NSString stringWithFormat:@"导演：%@", d.director]];
+    if (d.actor.length) [meta addObject:[NSString stringWithFormat:@"演员：%@", d.actor]];
+    self.metaLabel.text = [meta componentsJoinedByString:@" · "];
+    self.summaryLabel.text = d.summary.length ? d.summary : @"暂无简介";
+    self.playButton.hidden = NO;
+    self.resumeButton.hidden = self.resumeItem == nil;
+    if (self.resumeItem != nil) {
+        [self.resumeButton setTitle:[NSString stringWithFormat:@"续播：%@", self.resumeItem.detail ?: @"上集"]
+                           forState:UIControlStateNormal];
+    }
+    // 清旧分组
+    for (UIView *v in self.epGrids) [v removeFromSuperview];
+    for (UILabel *l in self.groupLabels) [l removeFromSuperview];
+    [self.epGrids removeAllObjects];
+    [self.epButtons removeAllObjects];
+    [self.groupLabels removeAllObjects];
+    for (YGPlayGroup *group in d.playGroups) {
+        UILabel *title = [[UILabel alloc] init];
+        title.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+        title.textColor = [UIColor whiteColor];
+        title.text = group.name ?: @"播放";
+        [self.scrollView addSubview:title];
+        [self.groupLabels addObject:title];
+
+        UIView *grid = [[UIView alloc] init];
+        NSMutableArray<UIButton *> *buttons = [NSMutableArray array];
+        for (NSUInteger i = 0; i < group.episodes.count; i++) {
+            NSArray<NSString *> *ep = group.episodes[i];
+            UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+            btn.layer.cornerRadius = 8.0;
+            btn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+            btn.titleLabel.font = [UIFont systemFontOfSize:12.0];
+            [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            btn.contentEdgeInsets = UIEdgeInsetsMake(6, 10, 6, 10);
+            [btn setTitle:(ep[0].length ? ep[0] : ep[1]) forState:UIControlStateNormal];
+            btn.tag = i;
+            [btn addTarget:self action:@selector(episodeTapped:) forControlEvents:UIControlEventTouchUpInside];
+            [grid addSubview:btn];
+            [buttons addObject:btn];
+        }
+        [self.scrollView addSubview:grid];
+        [self.epGrids addObject:grid];
+        [self.epButtons addObject:buttons];
+    }
+    [self relayoutContent];
+}
+
+/// wrap 网格重排（旋转/首建共用）：海报头 → 信息 → 按钮 → 分组网格
+- (void)relayoutContent {
+    CGFloat width = self.view.bounds.size.width;
+    if (width <= 0) return;
+    CGFloat inset = 16.0;
+    CGFloat contentW = width - inset * 2;
+    CGFloat y = 16.0;
+    CGFloat posterW = MIN(160.0, contentW / 2.0);
+    if (!self.posterView.hidden) {
+        self.posterView.frame = CGRectMake((width - posterW) / 2.0, y, posterW, posterW * 1.5);
+        y = CGRectGetMaxY(self.posterView.frame) + 14.0;
+    }
+    self.nameLabel.frame = CGRectMake(inset, y, contentW, 1000);
+    [self.nameLabel sizeToFit];
+    {
+        CGRect f = self.nameLabel.frame;
+        self.nameLabel.frame = CGRectMake(inset, y, contentW, MAX(f.size.height, 34.0)); // 恢复全宽保证居中
+    }
+    y = CGRectGetMaxY(self.nameLabel.frame) + 6.0;
+    CGFloat metaH = [self.metaLabel.text boundingRectWithSize:CGSizeMake(contentW, CGFLOAT_MAX)
+        options:NSStringDrawingUsesLineFragmentOrigin
+        attributes:@{ NSFontAttributeName: self.metaLabel.font } context:nil].size.height + 2.0;
+    self.metaLabel.frame = CGRectMake(inset, y, contentW, MAX(metaH, 16.0));
+    y = CGRectGetMaxY(self.metaLabel.frame) + 12.0;
+    if (!self.resumeButton.hidden) {
+        [self.resumeButton sizeToFit];
+        self.resumeButton.frame = CGRectMake((width - CGRectGetWidth(self.resumeButton.frame)) / 2.0, y,
+                                             CGRectGetWidth(self.resumeButton.frame), CGRectGetHeight(self.resumeButton.frame) + 12.0);
+        y = CGRectGetMaxY(self.resumeButton.frame) + 10.0;
+    }
+    if (!self.playButton.hidden) {
+        [self.playButton sizeToFit];
+        self.playButton.frame = CGRectMake((width - CGRectGetWidth(self.playButton.frame)) / 2.0, y,
+                                           CGRectGetWidth(self.playButton.frame) + 20.0, CGRectGetHeight(self.playButton.frame) + 14.0);
+        y = CGRectGetMaxY(self.playButton.frame) + 14.0;
+    }
+    CGFloat summaryH = [self.summaryLabel.text boundingRectWithSize:CGSizeMake(contentW, CGFLOAT_MAX)
+        options:NSStringDrawingUsesLineFragmentOrigin
+        attributes:@{ NSFontAttributeName: self.summaryLabel.font } context:nil].size.height + 2.0;
+    self.summaryLabel.frame = CGRectMake(inset, y, contentW, MAX(summaryH, 16.0));
+    y = CGRectGetMaxY(self.summaryLabel.frame) + 18.0;
+    for (NSUInteger g = 0; g < self.epGrids.count; g++) {
+        UILabel *title = self.groupLabels[g];
+        title.frame = CGRectMake(inset, y, contentW, 20.0);
+        y = CGRectGetMaxY(title.frame) + 10.0;
+        UIView *grid = self.epGrids[g];
+        NSArray<UIButton *> *buttons = self.epButtons[g];
+        CGFloat x = 0.0, rowH = 0.0;
+        for (UIButton *btn in buttons) {
+            [btn sizeToFit];
+            CGSize size = btn.bounds.size;
+            size.width = MAX(size.width + 4.0, 64.0);
+            size.height = 30.0;
+            if (x > 0 && x + size.width > contentW) { x = 0.0; y += rowH + 8.0; rowH = 0.0; }
+            btn.frame = CGRectMake(x, 0, size.width, size.height);
+            x += size.width + 8.0;
+            rowH = MAX(rowH, size.height);
+        }
+        CGFloat gridH = rowH > 0 ? y + rowH - (CGRectGetMaxY(title.frame) + 10.0) : 0.0;
+        grid.frame = CGRectMake(inset, CGRectGetMaxY(title.frame) + 10.0, contentW, MAX(gridH, 0.0));
+        y = CGRectGetMaxY(grid.frame) + 18.0;
+    }
+    y += 40.0;
+    self.scrollView.contentSize = CGSizeMake(width, MAX(y, self.scrollView.bounds.size.height));
+}
+
+/// 海报贴图（解码限 300px 最长边，内存敏感）
 - (void)loadPosterIfNeeded {
-    if (self.detail.pic.length == 0 || self.tableView.tableHeaderView != nil) return;
-    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width, 196)];
-    UIImageView *poster = [[UIImageView alloc] initWithFrame:CGRectMake((header.bounds.size.width - 120) / 2.0, 8, 120, 180)];
-    poster.contentMode = UIViewContentModeScaleAspectFill;
-    poster.clipsToBounds = YES;
-    poster.backgroundColor = [UIColor colorWithWhite:0.92 alpha:1.0];
-    [header addSubview:poster];
-    self.tableView.tableHeaderView = header;
-
-    __weak UIImageView *wposter = poster;
+    if (self.detail.pic.length == 0 || self.posterView.image != nil) return;
+    self.posterView.hidden = NO;
+    __weak UIImageView *wposter = self.posterView;
     NSString *picURL = self.detail.pic;
     [[YGImageStore shared] fetchImageForURLString:picURL maxPixel:300 completion:^(UIImage *image) {
         if (image != nil && wposter != nil) wposter.image = image;
     }];
 }
 
-#pragma mark - 数据源
-// 布局：section 0 = 信息（简介/演员/导演/年份），每个播放分组一个 section
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    if (self.detail == nil) return 1;
-    return 1 + self.detail.playGroups.count;
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    self.scrollView.frame = self.view.bounds;
+    [self relayoutContent];
 }
 
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (self.detail == nil) return nil;
-    if (section == 0) return @"信息";
-    return self.detail.playGroups[section - 1].name ?: @"播放";
+#pragma mark - 播放入口
+
+/// 「播放」大按钮：第 1 分组第 1 集
+- (void)playFirstEpisode {
+    if (self.detail.playGroups.count == 0 || self.detail.playGroups[0].episodes.count == 0) return;
+    [self playEpisodeAtGroup:0 episode:0];
 }
 
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (self.detail == nil) return 1;
-    if (section == 0) return (self.resumeItem != nil ? 5 : 4); // [上次播放] 简介 / 演员 / 导演 / 年份
-    return self.detail.playGroups[section - 1].episodes.count;
+/// 选集按钮
+- (void)episodeTapped:(UIButton *)sender {
+    UIView *grid = sender.superview;
+    NSUInteger groupIndex = [self.epGrids indexOfObject:grid];
+    if (groupIndex == NSNotFound || groupIndex >= self.detail.playGroups.count) return;
+    [self playEpisodeAtGroup:groupIndex episode:sender.tag];
 }
 
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (self.detail == nil) {
-        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"loading"];
-        if (cell == nil) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"loading"];
-        cell.textLabel.text = @"加载中…";
-        return cell;
-    }
-    if (indexPath.section == 0) {
-        // 续播行：有历史记录时占位第 0 行
-        if (self.resumeItem != nil && indexPath.row == 0) {
-            UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"resume"];
-            if (cell == nil) {
-                cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"resume"];
-                cell.textLabel.font = [UIFont systemFontOfSize:15.0];
-                cell.textLabel.textColor = [UIColor colorWithRed:0.1 green:0.5 blue:0.3 alpha:1.0];
-            }
-            cell.textLabel.text = [NSString stringWithFormat:@"续播：%@（%@）",
-                                   self.resumeItem.detail ?: @"上集", self.resumeItem.sourceName ?: @""];
-            cell.textLabel.numberOfLines = 1;
-            return cell;
-        }
-        NSInteger row = indexPath.row - (self.resumeItem != nil ? 1 : 0);
-        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"info"];
-        if (cell == nil) {
-            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"info"];
-            cell.textLabel.font = [UIFont systemFontOfSize:14.0];
-            cell.textLabel.numberOfLines = 0;
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        }
-        switch (row) {
-            case 0:  cell.textLabel.text = [NSString stringWithFormat:@"简介：%@", self.detail.summary ?: @"-"]; break;
-            case 1:  cell.textLabel.text = [NSString stringWithFormat:@"演员：%@", self.detail.actor ?: @"-"]; break;
-            case 2:  cell.textLabel.text = [NSString stringWithFormat:@"导演：%@", self.detail.director ?: @"-"]; break;
-            default: cell.textLabel.text = [NSString stringWithFormat:@"年份：%@", self.detail.year ?: @"-"]; break;
-        }
-        return cell;
-    }
-    // 剧集行
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"ep"];
-    if (cell == nil) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"ep"];
-        cell.textLabel.font = [UIFont systemFontOfSize:16.0];
-    }
-    NSArray<NSString *> *ep = self.detail.playGroups[indexPath.section - 1].episodes[indexPath.row];
-    cell.textLabel.text = ep[0].length ? ep[0] : ep[1];
-    return cell;
-}
-
-- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (self.detail != nil && indexPath.section == 0) {
-        if (self.resumeItem != nil && indexPath.row == 0) return 40.0; // 续播行
-        if (indexPath.row == (self.resumeItem != nil ? 1 : 0)) {
-            return 90.0; // 简介行自适应：给一个较大的估算高度，SystemLayout 自动裁剪
-        }
-    }
-    return UITableViewAutomaticDimension;
-}
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (self.detail == nil || indexPath.section == 0) {
-        // 续播行
-        if (self.detail != nil && indexPath.section == 0 && self.resumeItem != nil && indexPath.row == 0) {
-            [self playResumeItem];
-        }
-        return;
-    }
-    NSArray<NSString *> *ep = self.detail.playGroups[indexPath.section - 1].episodes[indexPath.row];
+/// 统一分发：type 3 走 spider 解析、type 4 走 playurl、其余直链
+- (void)playEpisodeAtGroup:(NSUInteger)groupIndex episode:(NSUInteger)epIndex {
+    if (self.detail == nil || groupIndex >= self.detail.playGroups.count) return;
+    YGPlayGroup *group = self.detail.playGroups[groupIndex];
+    if (epIndex >= group.episodes.count) return;
+    NSArray<NSString *> *ep = group.episodes[epIndex];
     if (ep.count < 2 || ep[1].length == 0) return;
-    NSString *flag = self.detail.playGroups[indexPath.section - 1].name ?: @"";
-
-    // type 3（脚本端口）：ep[1] 是剧集标识，先经 spider 解析真实播放地址
-    // type 4（Bilibili 原生源）：ep[1] 是 "<aid>_<cid>"，经 playurl 解析直链
+    NSString *flag = group.name ?: @"";
     YGSource *src = self.client.source;
     if (src.type == 3) {
         [self playSpiderEpisode:src flag:flag mark:ep[0] mark2:ep[1]];
@@ -201,14 +323,12 @@
         [self playBilibiliEpisode:src mark:ep[0] mark2:ep[1]];
         return;
     }
-
     // 记录观看历史（供历史 Tab 续播）
     [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
         sourceName:src.name api:src.api type:src.type
         itemId:self.itemId name:self.detail.name ?: self.title ?: @""
         flag:flag episode:ep[0] url:ep[1]];
     self.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api itemId:self.itemId];
-
     YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:ep[1]
         title:ep[0].length ? ep[0] : self.detail.name];
     [self.navigationController pushViewController:player animated:YES];
