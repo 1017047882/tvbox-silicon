@@ -13,13 +13,6 @@ NSError *YGError(YGErrorCode code, NSString *message) {
                            userInfo:@{NSLocalizedDescriptionKey: message ?: @"未知错误"}];
 }
 
-void YGStyleDarkCell(UITableViewCell *cell) {
-    cell.backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
-    cell.tintColor = [UIColor whiteColor];
-    cell.textLabel.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
-    cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.6 alpha:1.0];
-}
-
 #pragma mark - 模型实现
 
 // 属性自动合成（Auto-synthesis）：默认生成 iVar 与存取器，无需手写。

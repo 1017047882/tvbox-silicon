@@ -6,6 +6,7 @@
 
 #import <UIKit/UIKit.h>
 #import "YGSourceViewController.h"
+#import "YGUIHelpers.h"
 #import "YGDetailViewController.h"
 #import "YGStore.h"
 #import "YGImageStore.h"

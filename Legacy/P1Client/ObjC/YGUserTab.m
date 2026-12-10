@@ -5,6 +5,7 @@
 #import <UIKit/UIKit.h>
 #import "YGUserTab.h"
 #import "YGModels.h"
+#import "YGUIHelpers.h"
 #import "YGMediaClient.h"
 #import "YGStore.h"
 #import "YGDetailViewController.h"
