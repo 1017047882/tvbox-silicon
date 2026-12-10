@@ -3,10 +3,10 @@
 //   - 视频列表 = UICollectionView 深色海报网格（2:3 圆角卡，3/5 列自适应，滚动自动分页）
 //   - 缩略图限尺寸解码（YGImageStore maxPixel），复用防串图，1GB 设备内存红线
 //   - 源管理页 = 卡片行（批次 12f：站点图标 + 类型彩色标签 + 卡片圆角底）
+//   - 分类浏览页 = 顶部分类 chip 横滑条 + 下方网格（批次 12g，子控制器复用列表页）
 
 #import <UIKit/UIKit.h>
 #import "YGSourceViewController.h"
-#import "YGUIHelpers.h"
 #import "YGDetailViewController.h"
 #import "YGStore.h"
 #import "YGImageStore.h"
@@ -396,19 +396,22 @@
 
 @end
 
-#pragma mark - 分类浏览页
+#pragma mark - 分类浏览页（12g：横滑 chip 条 + 下方网格）
 
 @interface YGBrowseViewController ()
 @property (nonatomic, strong) YGSource *source;
 @property (nonatomic, strong) id<YGMediaClient> client;
 @property (nonatomic, strong) NSArray<YGCategory *> *classes;
 @property (nonatomic, assign) BOOL loaded;
+@property (nonatomic, strong) UIScrollView *chipBar;      ///< 分类横滑条
+@property (nonatomic, strong) UIButton *selectedChip;     ///< 当前选中 chip
+@property (nonatomic, strong) YGVideoListViewController *listVC; ///< 下方网格（子控制器复用）
 @end
 
 @implementation YGBrowseViewController
 
 - (instancetype)initWithSource:(YGSource *)source {
-    self = [super initWithStyle:UITableViewStylePlain];
+    self = [super init];
     if (self) {
         _source = source;
         _client = YGClientForSource(source);
@@ -422,7 +425,36 @@
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithTitle:@"搜索" style:UIBarButtonItemStylePlain
         target:self action:@selector(searchTapped)];
+    self.view.backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
+
+    // 顶部分类横滑条：44pt，chip 胶囊（选中蓝底白字 / 未选中灰字）
+    self.chipBar = [[UIScrollView alloc] init];
+    self.chipBar.showsHorizontalScrollIndicator = NO;
+    self.chipBar.backgroundColor = [UIColor colorWithWhite:0.075 alpha:1.0];
+    [self.view addSubview:self.chipBar];
+
+    // 下方网格：复用视频列表页（首个分类由 loadHome 回来后选中）
+    YGVideoListViewController *list = [[YGVideoListViewController alloc] initWithClient:self.client
+        title:nil category:nil search:nil];
+    self.listVC = list;
+    [self addChildViewController:list];
+    list.view.frame = self.view.bounds;
+    list.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:list.view];
+    [list didMoveToParentViewController:self];
+
     [self loadHome];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    // chipBar 挂在大标题/导航栏下方：iOS 10 手动布局，避免 extendedLayout 覆盖
+    CGFloat top = self.topLayoutGuide.length;
+    self.chipBar.frame = CGRectMake(0, top, w, 44.0);
+    self.listVC.view.frame = CGRectMake(0, top + 44.0, w, h - top - 44.0);
+    [self.listVC.view setNeedsLayout];
 }
 
 /// 站内搜索：输入关键词 → 复用视频列表页的搜索模式
@@ -449,11 +481,7 @@
 - (void)loadHome {
     if (self.client == nil) {
         self.loaded = YES;
-        [self.tableView reloadData];
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"暂不支持直连"
-            message:@"该源暂无可用的直连方式（未内置脚本端口，CMS 直连也不适用）" preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
+        [self showNotice:@"该源暂无可用的直连方式（未内置脚本端口，CMS 直连也不适用）"];
         return;
     }
     __weak typeof(self) wself = self;
@@ -462,50 +490,74 @@
         if (sself == nil) return;
         sself.loaded = YES;
         sself.classes = result.classes ?: @[];
-        [sself.tableView reloadData];
-        if (error != nil) {
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"加载失败"
-                message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-            [sself presentViewController:alert animated:YES completion:nil];
-        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [sself rebuildChips];
+            if (error != nil) [sself showNotice:error.localizedDescription];
+        });
     }];
 }
 
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (!self.loaded) return 1;
-    if (self.classes.count == 0) return 1;
-    return self.classes.count;
+/// 生成 chip 胶囊并自动选中第一个分类
+- (void)rebuildChips {
+    for (UIView *sub in self.chipBar.subviews) [sub removeFromSuperview];
+    CGFloat x = 12.0;
+    self.selectedChip = nil;
+    for (NSUInteger i = 0; i < self.classes.count; i++) {
+        YGCategory *cat = self.classes[i];
+        NSString *name = cat.name ?: @"";
+        CGFloat textW = [name boundingRectWithSize:CGSizeMake(400.0, 16.0)
+            options:NSStringDrawingUsesLineFragmentOrigin
+            attributes:@{ NSFontAttributeName: [UIFont systemFontOfSize:13.0] } context:nil].size.width;
+        CGFloat bw = ceil(textW) + 20.0;
+        UIButton *chip = [UIButton buttonWithType:UIButtonTypeCustom];
+        chip.frame = CGRectMake(x, 7.0, bw, 30.0);
+        chip.tag = i;
+        [chip setTitle:name forState:UIControlStateNormal];
+        [chip addTarget:self action:@selector(chipTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self.chipBar addSubview:chip];
+        [self applyChipState:chip selected:NO];
+        x += bw + 8.0;
+    }
+    self.chipBar.contentSize = CGSizeMake(x + 12.0, 44.0);
+    // 默认选中第一个分类 → 下方网格加载
+    if (self.classes.count > 0) [self selectChip:(UIButton *)[self.chipBar viewWithTag:0]];
 }
 
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"cat"];
-    if (cell == nil) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"cat"];
-        cell.textLabel.font = [UIFont systemFontOfSize:17.0];
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    }
-    YGStyleDarkCell(cell);
-    if (!self.loaded) {
-        cell.textLabel.text = @"加载中…";
-        cell.accessoryType = UITableViewCellAccessoryNone;
-    } else if (self.classes.count == 0) {
-        cell.textLabel.text = @"无分类数据（源不可用或结构异常）";
-        cell.accessoryType = UITableViewCellAccessoryNone;
+/// chip 选中态外观：选中蓝胶囊白字，未选中透明底灰字
+- (void)applyChipState:(UIButton *)chip selected:(BOOL)selected {
+    if (selected) {
+        chip.backgroundColor = [UIColor colorWithRed:0.30 green:0.52 blue:1.0 alpha:0.35];
+        [chip setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     } else {
-        cell.textLabel.text = self.classes[indexPath.row].name;
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        chip.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
+        [chip setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.6] forState:UIControlStateNormal];
     }
-    return cell;
+    chip.titleLabel.font = [UIFont systemFontOfSize:13.0];
+    chip.layer.cornerRadius = 8.0;
+    chip.clipsToBounds = YES;
 }
 
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (!self.loaded || self.classes.count == 0) return;
-    YGCategory *cat = self.classes[indexPath.row];
-    YGVideoListViewController *list = [[YGVideoListViewController alloc] initWithClient:self.client
-        title:cat.name category:cat.typeId search:nil];
-    [self.navigationController pushViewController:list animated:YES];
+- (void)chipTapped:(UIButton *)chip {
+    [self selectChip:chip];
+}
+
+- (void)selectChip:(UIButton *)chip {
+    if (chip == self.selectedChip) return;
+    if (self.selectedChip != nil) [self applyChipState:self.selectedChip selected:NO];
+    self.selectedChip = chip;
+    [self applyChipState:chip selected:YES];
+    YGCategory *cat = self.classes[chip.tag];
+    [self.listVC reloadWithCategory:cat.typeId];
+    // 选中 chip 滚到可视区
+    [self.chipBar scrollRectToVisible:chip.frame animated:YES];
+}
+
+- (void)showNotice:(NSString *)message {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil message:message preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+    });
 }
 
 @end
@@ -522,6 +574,7 @@
 @property (nonatomic, assign) BOOL loading;
 @property (nonatomic, strong, nullable) NSError *lastError; ///< 空态显示原因；点击重试
 @property (nonatomic, strong, nullable) UILabel *statusLabel; ///< 空态覆盖
+@property (nonatomic, assign) NSUInteger requestGen; ///< 请求代数：切分类后丢弃在途旧响应
 @end
 
 static CGFloat YGGridColumnsForWidth(CGFloat width) {
@@ -583,9 +636,11 @@ static CGFloat YGGridColumnsForWidth(CGFloat width) {
     self.loading = YES;
     [self updateStatusLabel];
     __weak typeof(self) wself = self;
+    NSUInteger gen = self.requestGen;
     void (^handle)(YGListResult *, NSError *) = ^(YGListResult *result, NSError *error) {
         __strong typeof(wself) sself = wself;
         if (sself == nil) return;
+        if (sself.requestGen != gen) return; // 切分类后在途旧响应：整包丢弃
         sself.loading = NO;
         if (error == nil && result != nil) {
             sself.lastError = nil;
@@ -605,6 +660,21 @@ static CGFloat YGGridColumnsForWidth(CGFloat width) {
     } else {
         [self.client fetchCategory:self.typeId page:page handler:handle];
     }
+}
+
+/// 分类页 chip 选中后切换分类：重置状态回到第一页
+- (void)reloadWithCategory:(NSString *)typeId {
+    self.requestGen++;              // 使在途旧响应全部失效
+    self.typeId = [typeId copy];
+    self.keyword = nil;
+    self.loading = NO;              // 允许立即发起新请求
+    [self.videos removeAllObjects];
+    self.lastError = nil;
+    self.page = 0;
+    self.pageCount = 0;
+    [self.collectionView setContentOffset:CGPointZero animated:NO];
+    [self.collectionView reloadData];
+    [self loadPage:1];
 }
 
 /// 空态覆盖：加载中 / 暂无内容 / 失败（点击重试，对齐上游 EmptyResults）

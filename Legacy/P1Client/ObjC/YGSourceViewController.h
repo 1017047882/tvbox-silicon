@@ -9,8 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 @interface YGSourceViewController : UITableViewController
 @end
 
-/// 分类浏览页：展示某源的全部分类
-@interface YGBrowseViewController : UITableViewController
+/// 分类浏览页：顶部横滑分类 chip 条 + 下方海报网格（批次 12g，对齐参考工程）
+@interface YGBrowseViewController : UIViewController
 - (instancetype)initWithSource:(YGSource *)source NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 @end
@@ -21,6 +21,8 @@ NS_ASSUME_NONNULL_BEGIN
                          title:(nullable NSString *)title
                       category:(nullable NSString *)typeId
                         search:(nullable NSString *)keyword NS_DESIGNATED_INITIALIZER;
+/// 分类页 chip 选中后切换分类并回到第一页（清空现有网格）
+- (void)reloadWithCategory:(NSString *)typeId;
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
