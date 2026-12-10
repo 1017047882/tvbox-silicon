@@ -9,6 +9,7 @@
 #import "YGStore.h"
 #import "YGPlayback.h"
 #import "YGModels.h"
+#import "YGUIHelpers.h"
 
 #pragma mark - 直播源页
 

@@ -7,6 +7,7 @@
 #import "YGStore.h"
 #import "YGImageStore.h"
 #import "YGModels.h"
+#import "YGUIHelpers.h"
 
 @implementation YGSettingsViewController
 
