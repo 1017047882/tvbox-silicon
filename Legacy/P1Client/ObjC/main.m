@@ -32,19 +32,19 @@
     [UITabBar appearance].barTintColor = [UIColor colorWithWhite:0.09 alpha:1.0];
     [UITabBar appearance].translucent = NO;
     [UIToolbar appearance].barStyle = UIBarStyleBlack;
-    [UITabBarItem appearance].setTitleTextAttributes:@{
+    [[UITabBarItem appearance] setTitleTextAttributes:@{
         NSForegroundColorAttributeName : [UIColor colorWithWhite:1.0 alpha:0.55]
-    } forState:UIControlStateNormal;
-    [UITabBarItem appearance].setTitleTextAttributes:@{
+    } forState:UIControlStateNormal];
+    [[UITabBarItem appearance] setTitleTextAttributes:@{
         NSForegroundColorAttributeName : [UIColor whiteColor]
-    } forState:UIControlStateSelected;
+    } forState:UIControlStateSelected];
     // 表格页（源管理/分类/设置/收藏/历史）暗色
     [UITableView appearance].backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
     [UITableViewCell appearance].backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
-    [UILabel appearanceWhenContainedIn:[UITableViewCell class], nil]
-        setTextColor:[UIColor colorWithWhite:0.92 alpha:1.0];
-    [UILabel appearanceWhenContainedIn:[UITableViewHeaderFooterView class], nil]
-        setTextColor:[UIColor colorWithWhite:0.6 alpha:1.0];
+    [[UILabel appearanceWhenContainedIn:[UITableViewCell class], nil]
+        setTextColor:[UIColor colorWithWhite:0.92 alpha:1.0]];
+    [[UILabel appearanceWhenContainedIn:[UITableViewHeaderFooterView class], nil]
+        setTextColor:[UIColor colorWithWhite:0.6 alpha:1.0]];
 
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
 
