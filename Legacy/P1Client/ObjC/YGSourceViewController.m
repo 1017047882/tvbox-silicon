@@ -404,6 +404,7 @@
 @property (nonatomic, strong) NSArray<YGCategory *> *classes;
 @property (nonatomic, assign) BOOL loaded;
 @property (nonatomic, strong) UIScrollView *chipBar;      ///< 分类横滑条
+@property (nonatomic, strong) NSArray<UIButton *> *chips; ///< chip 数组（按分类序；勿用 viewWithTag:0——会命中 chipBar 自身）
 @property (nonatomic, strong) UIButton *selectedChip;     ///< 当前选中 chip
 @property (nonatomic, strong) YGVideoListViewController *listVC; ///< 下方网格（子控制器复用）
 @end
@@ -500,6 +501,7 @@
 /// 生成 chip 胶囊并自动选中第一个分类
 - (void)rebuildChips {
     for (UIView *sub in self.chipBar.subviews) [sub removeFromSuperview];
+    NSMutableArray<UIButton *> *chips = [NSMutableArray array];
     CGFloat x = 12.0;
     self.selectedChip = nil;
     for (NSUInteger i = 0; i < self.classes.count; i++) {
@@ -516,15 +518,18 @@
         [chip addTarget:self action:@selector(chipTapped:) forControlEvents:UIControlEventTouchUpInside];
         [self.chipBar addSubview:chip];
         [self applyChipState:chip selected:NO];
+        [chips addObject:chip];
         x += bw + 8.0;
     }
+    self.chips = chips;
     self.chipBar.contentSize = CGSizeMake(x + 12.0, 44.0);
-    // 默认选中第一个分类 → 下方网格加载
-    if (self.classes.count > 0) [self selectChip:(UIButton *)[self.chipBar viewWithTag:0]];
+    // 默认选中第一个分类 → 下方网格加载（按数组索引取，勿用 viewWithTag:）
+    if (self.chips.count > 0) [self selectChip:self.chips[0]];
 }
 
 /// chip 选中态外观：选中蓝胶囊白字，未选中透明底灰字
 - (void)applyChipState:(UIButton *)chip selected:(BOOL)selected {
+    if (![chip isKindOfClass:[UIButton class]]) return; // 防御：非 chip 误入不崩
     if (selected) {
         chip.backgroundColor = [UIColor colorWithRed:0.30 green:0.52 blue:1.0 alpha:0.35];
         [chip setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
@@ -542,6 +547,8 @@
 }
 
 - (void)selectChip:(UIButton *)chip {
+    if (![chip isKindOfClass:[UIButton class]]) return;
+    if (chip.tag >= (NSInteger)self.classes.count) return;
     if (chip == self.selectedChip) return;
     if (self.selectedChip != nil) [self applyChipState:self.selectedChip selected:NO];
     self.selectedChip = chip;
