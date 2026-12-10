@@ -416,10 +416,25 @@
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    // 空态行：从未加载完成时显示「加载中…」，加载完成但无数据显示「暂无内容」
+    if (self.videos.count == 0 && !self.hasMore) return 1;
     return self.videos.count + (self.hasMore ? 1 : 0);
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    // 空态行
+    if (self.videos.count == 0 && !self.hasMore) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"empty"];
+        if (cell == nil) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"empty"];
+            cell.textLabel.font = [UIFont systemFontOfSize:15.0];
+            cell.textLabel.textColor = [UIColor grayColor];
+            cell.textLabel.textAlignment = NSTextAlignmentCenter;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        }
+        cell.textLabel.text = self.loading ? @"加载中…" : @"暂无内容";
+        return cell;
+    }
     BOOL isMore = self.hasMore && indexPath.row == self.videos.count;
     if (isMore) {
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"more"];
@@ -454,11 +469,14 @@
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (self.videos.count == 0 && !self.hasMore) return 60.0; // 空态行矮一点
     return 88.0;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    // 空态行不可点
+    if (self.videos.count == 0 && !self.hasMore) return;
     BOOL isMore = self.hasMore && indexPath.row == self.videos.count;
     if (isMore) {
         [self loadPage:self.page + 1];

@@ -300,12 +300,15 @@ static YGVideoItem *BiliVideo(id raw) {
     if (handler) handler(result, nil);
 }
 
-/// 热门分页 → 列表
+/// 热门分页 → 列表（handler 统一回调主线程；UI reloadData 须在主线程）
 - (void)fetchHotPage:(NSInteger)page handler:(YGListHandler)handler {
     NSString *address = [NSString stringWithFormat:@"https://api.bilibili.com/x/web-interface/popular?ps=20&pn=%ld", (long)MAX(1, page)];
     NSError *error = nil;
     NSDictionary *reply = [self get:address error:&error];
-    if (reply == nil) { if (handler) handler(nil, error); return; }
+    if (reply == nil) {
+        dispatch_async(dispatch_get_main_queue(), ^{ if (handler) handler(nil, error); });
+        return;
+    }
     YGListResult *result = [[YGListResult alloc] init];
     result.classes = @[];
     NSMutableArray<YGVideoItem *> *videos = [NSMutableArray array];
@@ -316,7 +319,7 @@ static YGVideoItem *BiliVideo(id raw) {
     result.videos = videos;
     result.page = MAX(1, page);
     result.pageCount = page + (videos.count >= 20 ? 1 : 0); // 满页才提示可继续
-    if (handler) handler(result, nil);
+    dispatch_async(dispatch_get_main_queue(), ^{ if (handler) handler(result, nil); });
 }
 
 - (void)fetchCategory:(NSString *)typeId page:(NSInteger)page handler:(YGListHandler)handler {
