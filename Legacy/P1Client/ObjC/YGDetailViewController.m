@@ -265,11 +265,12 @@
             [sself presentViewController:alert animated:YES completion:nil];
             return;
         }
-        // 记录观看历史（真实地址，历史 Tab 直接续播）
+        // 记录观看历史：B 站记分 P 地址（"<aid>_<cid>"），CDN 直链几分钟即过期，
+        // 续播时按地址重 resolve（播放链路走回环代理，此处只落库标记地址）
         [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
             sourceName:src.name api:src.api type:src.type
             itemId:sself.itemId name:sself.detail.name ?: sself.title ?: @""
-            flag:@"B站" episode:epName url:url];
+            flag:@"B站" episode:epName url:epMark];
         sself.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api itemId:sself.itemId];
 
         YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:url
@@ -296,6 +297,13 @@
 - (void)playResumeItem {
     if (self.resumeItem.url.length == 0) return;
     YGSource *src = self.client.source;
+    // type 4：历史记的是分 P 地址而非 CDN 直链（会过期），续播前按地址重解析
+    if (src.type == 4) {
+        [self playBilibiliEpisode:src
+                             mark:self.resumeItem.detail ?: @""
+                            mark2:self.resumeItem.url];
+        return;
+    }
     [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
         sourceName:src.name api:src.api type:src.type
         itemId:self.itemId name:self.resumeItem.name ?: (self.detail.name ?: @"")

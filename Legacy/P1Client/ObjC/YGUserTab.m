@@ -9,6 +9,7 @@
 #import "YGStore.h"
 #import "YGDetailViewController.h"
 #import "YGPlayback.h"
+#import "YGBilibili.h"
 
 #pragma mark - 收藏页
 
@@ -116,6 +117,27 @@
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     YGRefItem *r = [YGStore sharedStore].history[indexPath.row];
     if (r.url.length == 0) { [self showNotice:@"记录的播放地址无效（可能来自旧配置）"]; return; }
+    // type 4：记录的是分 P 地址（CDN 直链已过期），按源快照重解析后播放
+    if (r.type == 4) {
+        YGSource *src = [[YGSource alloc] init];
+        src.key = r.sourceKey ?: @"";
+        src.name = r.sourceName ?: @"";
+        src.api = r.api ?: @"";
+        src.type = r.type;
+        src.ext = [[YGStore sharedStore] extForSourceKey:r.sourceKey ?: @""] ?: @"";
+        [YGBilibiliClient resolvePlayForSource:src address:r.url
+            handler:^(NSString *url, NSDictionary *headers, NSError *error) {
+            // handler 已在主队列
+            if (error != nil || url.length == 0) {
+                [self showNotice:error.localizedDescription ?: @"播放解析失败"];
+                return;
+            }
+            YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:url
+                title:r.detail.length ? [NSString stringWithFormat:@"%@ - %@", r.name, r.detail] : r.name];
+            [self.navigationController pushViewController:player animated:YES];
+        }];
+        return;
+    }
     YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:r.url
         title:r.detail.length ? [NSString stringWithFormat:@"%@ - %@", r.name, r.detail] : r.name];
     [self.navigationController pushViewController:player animated:YES];

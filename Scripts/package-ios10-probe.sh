@@ -82,6 +82,7 @@ clang -fobjc-arc -framework Foundation -framework Security -framework ImageIO -f
   Scripts/yg_script_smoke_main.m \
   Legacy/P1Client/ObjC/YGScriptRuntime.m Legacy/P1Client/ObjC/YGScriptBridge.m \
   Legacy/P1Client/ObjC/YGModels.m Legacy/P1Client/ObjC/YGBilibili.m \
+  Legacy/P1Client/ObjC/YGMediaProxy.m \
   $QJS_SOURCES -o "$BUILD/yg_script_smoke"
 "$BUILD/yg_script_smoke" >> "$BUILD/yg_script_smoke.log" 2>&1 || true
 echo "  SMOKE2 结果（完整日志）:"
