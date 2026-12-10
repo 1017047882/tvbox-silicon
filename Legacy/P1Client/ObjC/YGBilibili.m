@@ -1,6 +1,7 @@
 // Bilibili 原生适配实现（上游 Bilibili.swift + BilibiliAPI.swift 的 ObjC 转写）
 #import "YGBilibili.h"
 #import "YGModels.h"
+#import "YGMediaProxy.h"
 
 #include <CommonCrypto/CommonDigest.h>
 
@@ -443,7 +444,10 @@ static YGVideoItem *BiliVideo(id raw) {
             return;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (handler) handler(url, YGBiliMediaHeaders(), nil);
+            // 经本地回环代理：AVPlayer 无法携带 Referer/UA，B 站 CDN 直连会 403；
+            // 包装失败则回退原始地址（此时播放大概率 403，但保留可诊断性）
+            NSString *playURL = [[YGMediaProxy shared] proxyURLFor:url headers:YGBiliMediaHeaders() error:NULL];
+            if (handler) handler(playURL ?: url, playURL ? nil : YGBiliMediaHeaders(), nil);
         });
     });
 }

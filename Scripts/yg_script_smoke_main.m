@@ -7,9 +7,17 @@
 #import "YGScriptRuntime.h"
 #import "YGBilibili.h"
 #import "YGModels.h"
+#import "YGMediaProxy.h"
 
 #import <stdio.h>
 #import <stdlib.h>
+#import <string.h>
+#import <errno.h>
+#import <unistd.h>
+#import <pthread.h>
+#import <sys/socket.h>
+#import <netinet/in.h>
+#import <arpa/inet.h>
 
 static int g_failures = 0;
 
@@ -39,6 +47,120 @@ static NSDictionary *unwrapObject(NSString *callJSON) {
         return [NSJSONSerialization JSONObjectWithData:[value dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
     }
     return nil;
+}
+
+#pragma mark - 第五阶段辅助：本地测试服务器（256 字节确定性载荷 + Range 切片）
+
+#define kTestPayloadLen 256
+static uint8_t g_payload[kTestPayloadLen];
+static int g_testServerFD = -1;
+static NSString *g_testServerPort = nil;
+static NSString *g_lastRequestUA = nil;
+
+/// 同步取回（冒烟专用）：返回 body，respOut 带状态码
+static NSData *SyncFetch(NSURLRequest *request, NSHTTPURLResponse **respOut) {
+    __block NSData *out = nil;
+    __block NSHTTPURLResponse *resp = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:
+        [NSURLSessionConfiguration defaultSessionConfiguration]];
+    NSURLSessionDataTask *task = [session dataTaskWithRequest:request
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            out = d; resp = (NSHTTPURLResponse *)r;
+            dispatch_semaphore_signal(sem);
+        }];
+    [task resume];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 15LL * NSEC_PER_SEC));
+    [session finishTasksAndInvalidate];
+    if (respOut) *respOut = resp;
+    return out;
+}
+
+/// 载荷比对：data[j] 应等于 (base + j) & 0xFF
+static BOOL PayloadMatches(NSData *data, NSUInteger base) {
+    const uint8_t *p = data.bytes;
+    if (data.length == 0) return NO;
+    for (NSUInteger j = 0; j < data.length; j++) {
+        if (p[j] != (uint8_t)((base + j) & 0xFF)) return NO;
+    }
+    return YES;
+}
+
+static void *TestServerThread(void *arg) {
+    for (;;) {
+        int fd = accept(g_testServerFD, NULL, NULL);
+        if (fd < 0) { if (errno == EINTR) continue; break; }
+        int nosig = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof(nosig));
+        char buf[4096];
+        size_t total = 0;
+        while (total < sizeof(buf) - 1) {
+            ssize_t n = recv(fd, buf + total, sizeof(buf) - 1 - total, 0);
+            if (n <= 0) { if (n < 0 && errno == EINTR) continue; break; }
+            total += (size_t)n;
+            buf[total] = '\0';
+            if (strstr(buf, "\r\n\r\n")) break;
+        }
+        buf[total] = '\0';
+        // 记录 UA（顺序请求，无并发）
+        NSString *req = [[NSString alloc] initWithBytes:buf length:total encoding:NSUTF8StringEncoding];
+        g_lastRequestUA = nil;
+        for (NSString *line in [req componentsSeparatedByString:@"\r\n"]) {
+            NSRange colon = [line rangeOfString:@":"];
+            if (colon.location == NSNotFound) continue;
+            NSString *name = [[line substringToIndex:colon.location]
+                stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if ([name caseInsensitiveCompare:@"User-Agent"] == NSOrderedSame) {
+                g_lastRequestUA = [[line substringFromIndex:colon.location + 1]
+                    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            }
+        }
+        // Range: bytes=A-B（单段）
+        NSRange rb = [req rangeOfString:@"bytes="];
+        long a = -1, b = -1;
+        if (rb.location != NSNotFound && sscanf(req.UTF8String + rb.location, "bytes=%ld-%ld", &a, &b) == 2
+            && a >= 0 && b >= a && b < kTestPayloadLen) {
+            long len = b - a + 1;
+            NSString *head = [NSString stringWithFormat:
+                @"HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\n"
+                 "Content-Range: bytes %ld-%ld/%d\r\nContent-Length: %ld\r\nConnection: close\r\n\r\n",
+                a, b, kTestPayloadLen, len];
+            NSData *hd = [head dataUsingEncoding:NSUTF8StringEncoding];
+            send(fd, hd.bytes, hd.length, 0);
+            send(fd, g_payload + a, (size_t)len, 0);
+        } else {
+            NSString *head = [NSString stringWithFormat:
+                @"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                 "Content-Length: %d\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                kTestPayloadLen];
+            NSData *hd = [head dataUsingEncoding:NSUTF8StringEncoding];
+            send(fd, hd.bytes, hd.length, 0);
+            send(fd, g_payload, kTestPayloadLen, 0);
+        }
+        close(fd);
+    }
+    return NULL;
+}
+
+static void StartTestServer(void) {
+    for (NSUInteger i = 0; i < kTestPayloadLen; i++) g_payload[i] = (uint8_t)i;
+    g_testServerFD = socket(AF_INET, SOCK_STREAM, 0);
+    int reuse = 1;
+    setsockopt(g_testServerFD, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+    addr.sin_port = 0;
+    if (bind(g_testServerFD, (struct sockaddr *)&addr, sizeof(addr)) != 0) return;
+    listen(g_testServerFD, 16);
+    struct sockaddr_in bound;
+    socklen_t blen = sizeof(bound);
+    getsockname(g_testServerFD, (struct sockaddr *)&bound, &blen);
+    g_testServerPort = [NSString stringWithFormat:@"%u", ntohs(bound.sin_port)];
+    pthread_t thread;
+    pthread_create(&thread, NULL, TestServerThread, NULL);
+    pthread_detach(thread);
 }
 
 int main(int argc, char **argv) {
@@ -174,6 +296,63 @@ int main(int argc, char **argv) {
                        (unsigned long)[BiliDict(popular[@"data"])[@"list"] count]);
             } else {
                 printf("WARN  B 站热门不可达（CI 网络）：%s\n", (biliError.localizedDescription ?: @"").UTF8String);
+            }
+        }
+
+        // ---------- 第五阶段：YGMediaProxy 本地回环代理（批次 11c-2）----------
+        // 全确定性：代理目标是本进程起的测试服务器（256 字节载荷 + Range 切片），
+        // 不依赖外网。断言：URL 签名生成 / 200 全量字节保真 / Range 206 切片 /
+        // 签名篡改拒绝（403）/ 自定义头转发 / 无效目标拒绝。
+        {
+            StartTestServer();
+            check(g_testServerPort != nil, @"测试服务器启动", g_testServerPort ? @"" : @"bind 失败");
+
+            YGMediaProxy *proxy = [YGMediaProxy shared];
+            NSString *base1 = [proxy baseURL];
+            NSString *base2 = [proxy baseURL];
+            check(base1.length > 0 && [base1 isEqualToString:base2],
+                  @"代理 baseURL 启动且幂等", base1 ?: @"(nil)");
+
+            NSError *proxyErr = nil;
+            NSString *badTarget = [proxy proxyURLFor:@"not a url" headers:nil error:&proxyErr];
+            check(badTarget == nil && proxyErr != nil,
+                  @"proxyURLFor 无效目标返回 nil + error", proxyErr.localizedDescription ?: @"(无错误)");
+
+            NSString *target = [NSString stringWithFormat:@"http://127.0.0.1:%@/payload.bin", g_testServerPort];
+            NSString *proxyURL = [proxy proxyURLFor:target
+                                           headers:@{ @"User-Agent": @"YingxiaSmoke/1.0" }
+                                             error:NULL];
+            BOOL shaped = proxyURL.length > 0 &&
+                [proxyURL rangeOfString:@"t="].location != NSNotFound &&
+                [proxyURL rangeOfString:@"h="].location != NSNotFound &&
+                [proxyURL rangeOfString:@"s="].location != NSNotFound;
+            check(shaped, @"proxyURLFor 生成 t/h/s 签名 URL", proxyURL ?: @"(nil)");
+
+            if (shaped) {
+                // 200 全量透传（含 UA 转发）
+                NSHTTPURLResponse *resp = nil;
+                NSData *data = SyncFetch([NSURLRequest requestWithURL:[NSURL URLWithString:proxyURL]], &resp);
+                BOOL ok200 = resp.statusCode == 200 && data.length == kTestPayloadLen && PayloadMatches(data, 0);
+                check(ok200, @"代理 GET 200：256 字节逐字节保真",
+                      [NSString stringWithFormat:@"status=%ld len=%lu",
+                       (long)resp.statusCode, (unsigned long)data.length]);
+                check([g_lastRequestUA isEqualToString:@"YingxiaSmoke/1.0"],
+                      @"自定义头（UA）转发到上游", g_lastRequestUA ?: @"(未收到 UA)");
+
+                // Range 206 切片（AVPlayer seek 依赖）
+                NSMutableURLRequest *rangeReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:proxyURL]];
+                [rangeReq setValue:@"bytes=100-109" forHTTPHeaderField:@"Range"];
+                NSData *rangeData = SyncFetch(rangeReq, &resp);
+                BOOL ok206 = resp.statusCode == 206 && rangeData.length == 10 && PayloadMatches(rangeData, 100);
+                check(ok206, @"代理 Range 206：bytes=100-109 切片保真",
+                      [NSString stringWithFormat:@"status=%ld len=%lu",
+                       (long)resp.statusCode, (unsigned long)rangeData.length]);
+
+                // 篡改签名 → 403
+                NSString *tampered = [NSString stringWithFormat:@"%@00", proxyURL]; // s 变 66 字符
+                NSData *badData = SyncFetch([NSURLRequest requestWithURL:[NSURL URLWithString:tampered]], &resp);
+                check(resp.statusCode == 403, @"篡改签名被拒（403）",
+                      [NSString stringWithFormat:@"status=%ld", (long)resp.statusCode]);
             }
         }
 

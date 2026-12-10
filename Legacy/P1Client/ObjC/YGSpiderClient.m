@@ -3,6 +3,7 @@
 #import "YGScriptSpiderManager.h"
 #import "YGCmsClient.h"
 #import "YGBilibili.h"
+#import "YGMediaProxy.h"
 
 #pragma mark - CatVod JSON 字段工具
 
@@ -246,7 +247,15 @@ static NSArray<YGCategory *> *CatClasses(NSDictionary *result) {
         BOOL needsParse = [result[@"parse"] isKindOfClass:[NSNumber class]] && [result[@"parse"] boolValue];
         NSDictionary *headers = [result[@"header"] isKindOfClass:[NSDictionary class]] ? result[@"header"] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (handler) handler(url, needsParse, headers, nil);
+            // 自定义头非空 → 源要求带鉴权头拉流（Referer/UA/Cookie），AVPlayer 无法携带，
+            // 经本地回环代理包装；包装失败回退原始地址+头（调用方可诊断）
+            NSString *playURL = url;
+            NSDictionary *outHeaders = headers;
+            if (url.length && headers.count) {
+                NSString *proxied = [[YGMediaProxy shared] proxyURLFor:url headers:headers error:NULL];
+                if (proxied.length) { playURL = proxied; outHeaders = nil; }
+            }
+            if (handler) handler(playURL, needsParse, outHeaders, nil);
         });
     });
 }
