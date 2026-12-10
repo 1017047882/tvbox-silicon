@@ -87,6 +87,17 @@ static BOOL YGConstTimeEqual(const uint8_t *a, const uint8_t *b, size_t len) {
     didReceiveResponse:(NSURLResponse *)response
      completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
     NSHTTPURLResponse *resp = (NSHTTPURLResponse *)response;
+    // 上游拒绝（403 风控/防盗链/失效链接）：终止转发并回写可读错误，播放器侧才看得见原因
+    if (resp.statusCode >= 400) {
+        self.failed = YES;
+        completionHandler(NSURLSessionResponseCancel);
+        YGWriteLocalError(self.fd, resp.statusCode,
+            [NSString stringWithFormat:@"上游返回 HTTP %ld（可能被 CDN 拒绝）", (long)resp.statusCode]);
+        if (self.fd >= 0) close(self.fd);
+        self.fd = -1;
+        [self.session finishTasksAndInvalidate];
+        return;
+    }
     // 逐字节保真：转发上游状态码与实体头；剥 hop-by-hop / 传输编码 / 内容编码
     // （NSURLSession 已自动解压 gzip，保留 Content-Encoding 会让播放器二次解压失败）
     NSMutableString *head = [NSMutableString stringWithFormat:

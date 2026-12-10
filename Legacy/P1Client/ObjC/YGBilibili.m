@@ -463,13 +463,32 @@ static YGVideoItem *BiliVideo(id raw) {
             @"https://api.bilibili.com/x/player/playurl?bvid=&aid=%lld&cid=%lld&qn=32&platform=html5&high_quality=1",
             aid, cid];
         NSDictionary *reply = [[YGBilibiliSigner shared] jsonWithURLString:api cookie:cookie error:NULL];
+        // 业务码检查（此前缺失：风控 -352 等会被静默当作空数据）
+        NSInteger code = BiliInt(reply[@"code"]);
+        if (code != 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (handler) handler(nil, YGBiliMediaHeaders(), YGError(YGErrorCodeUpstream,
+                    [NSString stringWithFormat:@"B 站拒绝播放请求（code %ld，可能风控/需登录）", (long)code]));
+            });
+            return;
+        }
         NSDictionary *data = BiliDict(reply[@"data"]);
+        // 只选 MP4 流（FLV 容器 AVPlayer 不支持，会永久缓冲黑屏）
         NSString *url = @"";
         NSArray *durl = BiliArray(data[@"durl"]);
-        if (durl.count) url = BiliStr(BiliDict(durl.firstObject)[@"url"]);
+        for (id raw in durl) {
+            NSDictionary *d = BiliDict(raw);
+            NSString *candidate = BiliStr(d[@"url"]);
+            if (![candidate.lowercaseString hasSuffix:@".mp4"]) {
+                candidate = BiliStr(d[@"backup_url"]);
+                if ([candidate isKindOfClass:[NSArray class]]) candidate = @"";
+            }
+            if (candidate.length && [candidate.lowercaseString hasSuffix:@".mp4"]) { url = candidate; break; }
+        }
         if (url.length == 0) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (handler) handler(nil, YGBiliMediaHeaders(), YGError(YGErrorCodeUpstream, @"未取得播放地址（可能需要登录或地区受限）"));
+                if (handler) handler(nil, YGBiliMediaHeaders(), YGError(YGErrorCodeUpstream,
+                    durl.count ? @"B 站返回的是 FLV 流，无可播放的 MP4 分段" : @"未取得播放地址（可能需要登录或地区受限）"));
             });
             return;
         }
