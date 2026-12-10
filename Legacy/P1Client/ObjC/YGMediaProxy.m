@@ -193,10 +193,13 @@ static const NSUInteger YGProxyMaxConns = 8; ///< 并发上限（1GB 设备红�
 /// 幂等启动（生产路径 port 0 = 系统分配）
 - (BOOL)ensureStarted:(NSError **)error {
     __block BOOL ok = YES;
+    // out-parameter 不能被 block 直接捕获（autoreleasing UAF），经 __strong 局部变量中转
+    NSError *localError = nil;
     dispatch_sync(self.stateQueue, ^{
         if (self.started) return;
-        ok = [self startWithPort:0 error:error];
+        ok = [self startWithPort:0 error:&localError];
     });
+    if (error) *error = localError;
     return ok;
 }
 
