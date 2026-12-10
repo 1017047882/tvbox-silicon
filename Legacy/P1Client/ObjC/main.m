@@ -11,6 +11,7 @@
 #import "YGStore.h"
 #import "YGLiveViewController.h"
 #import "YGUserTab.h"
+#import "YGBilibili.h"
 
 #pragma mark - 应用代理
 
@@ -23,6 +24,8 @@
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     // 预热本地存储（读配置文件）
     [[YGStore sharedStore] loadIfNeeded];
+    // B 站签名器预热（后台取 buvid/mixinKey，均有持久化；进 B 站源免串行等待）
+    [[YGBilibiliSigner shared] prewarm];
 
     // 全局暗色主题（批次 12c：对齐上游深色版式；网格/详情页已是暗色，此处理顺导航/TabBar/表格页）
     [UINavigationBar appearance].barStyle = UIBarStyleBlack;
@@ -33,7 +36,7 @@
     [UITabBar appearance].translucent = NO;
     [UIToolbar appearance].barStyle = UIBarStyleBlack;
     [[UITabBarItem appearance] setTitleTextAttributes:@{
-        NSForegroundColorAttributeName : [UIColor colorWithWhite:1.0 alpha:0.55]
+        NSForegroundColorAttributeName : [UIColor colorWithWhite:1.0 alpha:0.75]
     } forState:UIControlStateNormal];
     [[UITabBarItem appearance] setTitleTextAttributes:@{
         NSForegroundColorAttributeName : [UIColor whiteColor]

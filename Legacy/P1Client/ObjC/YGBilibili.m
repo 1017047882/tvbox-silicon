@@ -147,10 +147,15 @@ static NSString *BiliMD5Hex(NSString *text) {
     return reply;
 }
 
-/// 设备 buvid： finger/spi 取 b_3/b_4（匿名请求常被拒）
+/// 设备 buvid： finger/spi 取 b_3/b_4（匿名请求常被拒）；持久化避免每次冷启动串行 15s
 - (NSString *)cookieWithAccount:(NSString *)account {
     __block NSString *result = nil;
     dispatch_sync(self.queue, ^{
+        if (self.buvid.length == 0) {
+            // 先取上次持久化的 buvid（跨进程复用，省一次 finger/spi 往返）
+            NSString *saved = [[NSUserDefaults standardUserDefaults] stringForKey:@"yg.bili.buvid"];
+            if (saved.length) self.buvid = saved;
+        }
         if (self.buvid.length == 0) {
             NSDictionary *reply = [self jsonWithURLString:@"https://api.bilibili.com/x/frontend/finger/spi" cookie:@"" error:NULL];
             NSDictionary *data = BiliDict(reply[@"data"]);
@@ -160,6 +165,7 @@ static NSString *BiliMD5Hex(NSString *text) {
                 NSString *b4 = BiliStr(data[@"b_4"]);
                 if (b4.length) cookie = [cookie stringByAppendingFormat:@"; buvid4=%@", b4];
                 self.buvid = cookie;
+                [[NSUserDefaults standardUserDefaults] setObject:cookie forKey:@"yg.bili.buvid"];
             }
         }
         NSMutableArray<NSString *> *parts = [NSMutableArray array];
@@ -168,6 +174,15 @@ static NSString *BiliMD5Hex(NSString *text) {
         result = [parts componentsJoinedByString:@"; "];
     });
     return result ?: @"";
+}
+
+/// 启动预热：后台提前拿 buvid + mixinKey（用户进 B 站源时无需再串行等待）
+- (void)prewarm {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_BACKGROUND, 0), ^{
+        [self cookieWithAccount:@""];
+        NSError *error = nil;
+        [self signParameters:@{ @"ps": @"5" } cookie:[[NSUserDefaults standardUserDefaults] stringForKey:@"yg.bili.buvid"] ?: @"" error:&error];
+    });
 }
 
 /// encodeURIComponent（unreserved 字符集 + 去 !'()*）
@@ -194,6 +209,15 @@ static NSString *BiliEncode(NSString *text) {
     __block NSString *query = nil;
     __block NSError *failure = nil;
     dispatch_sync(self.queue, ^{
+        if (self.mixinKey.length == 0) {
+            // 先取持久化的 mixinKey（1 小时内有效）
+            NSString *saved = [[NSUserDefaults standardUserDefaults] stringForKey:@"yg.bili.mixinKey"];
+            double savedDate = [[NSUserDefaults standardUserDefaults] doubleForKey:@"yg.bili.mixinDate"];
+            if (saved.length && [NSDate date].timeIntervalSince1970 - savedDate < 3600) {
+                self.mixinKey = saved;
+                self.mixinDate = savedDate;
+            }
+        }
         if (self.mixinKey.length == 0 || [NSDate date].timeIntervalSince1970 - self.mixinDate > 3600) {
             NSDictionary *nav = [self jsonWithURLString:@"https://api.bilibili.com/x/web-interface/nav" cookie:cookie error:&failure];
             NSDictionary *image = BiliDict(BiliDict(nav[@"data"])[@"wbi_img"]);
@@ -211,6 +235,9 @@ static NSString *BiliEncode(NSString *text) {
             }
             self.mixinKey = key;
             self.mixinDate = [NSDate date].timeIntervalSince1970;
+            // 持久化（冷启动免一次 nav 往返；每小时自动刷新）
+            [[NSUserDefaults standardUserDefaults] setObject:key forKey:@"yg.bili.mixinKey"];
+            [[NSUserDefaults standardUserDefaults] setDouble:self.mixinDate forKey:@"yg.bili.mixinDate"];
         }
         NSMutableDictionary *all = [parameters ?: @{} mutableCopy];
         all[@"wts"] = [NSString stringWithFormat:@"%ld", (long)[NSDate date].timeIntervalSince1970];

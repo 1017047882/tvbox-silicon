@@ -6,6 +6,7 @@
 #import "YGSettingsViewController.h"
 #import "YGStore.h"
 #import "YGImageStore.h"
+#import "YGModels.h"
 
 @implementation YGSettingsViewController
 
@@ -65,7 +66,7 @@
         cell.textLabel.font = [UIFont systemFontOfSize:16.0];
         cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0];
     }
-    cell.textLabel.textColor = [UIColor blackColor];
+    YGStyleDarkCell(cell);
     cell.accessoryType = UITableViewCellAccessoryNone;
 
     if (indexPath.section == 0) {
