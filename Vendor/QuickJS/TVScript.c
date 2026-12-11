@@ -278,6 +278,38 @@ static bool end_call(TVScript *script) {
     return stopped;
 }
 
+/// JSON.stringify replacer：BigInt 直接抛 TypeError（真实 spider 源踩过），序列化前转字符串。
+static JSValue json_bigint_replacer(JSContext *context, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc >= 2 && JS_IsBigInt(argv[1])) {
+        int64_t value = 0;
+        JS_ToBigInt64(context, &value, argv[1]);
+        char text[24];
+        snprintf(text, sizeof(text), "%lld", (long long)value);
+        return JS_NewString(context, text);
+    }
+    return JS_DupValue(context, argv[argc >= 2 ? 1 : 0]);
+}
+
+/// 把文本安全嵌入 JSON 字符串字面量：转义引号、反斜杠、控制字符（stack 换行会破坏信封 JSON）
+static char *json_escape(const char *text) {
+    if (!text) return NULL;
+    size_t length = strlen(text);
+    char *out = malloc(length * 2 + 1);
+    if (!out) return NULL;
+    size_t o = 0;
+    for (size_t i = 0; i < length && o + 2 < length * 2 + 1; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if (c == '"' || c == '\\') { out[o++] = '\\'; out[o++] = (char)c; }
+        else if (c == '\n') { out[o++] = '\\'; out[o++] = 'n'; }
+        else if (c == '\r') { out[o++] = '\\'; out[o++] = 'r'; }
+        else if (c == '\t') { out[o++] = '\\'; out[o++] = 't'; }
+        else if (c < 0x20) { out[o++] = ' '; }
+        else out[o++] = (char)c;
+    }
+    out[o] = '\0';
+    return out;
+}
+
 static char *call_result(TVScript *script, const char *expression) {
     JSContext *context = script->context;
     JSValue result = settle(script, JS_Eval(context, expression, strlen(expression), "<call>", JS_EVAL_TYPE_GLOBAL));
@@ -287,13 +319,33 @@ static char *call_result(TVScript *script, const char *expression) {
         JS_SetPropertyStr(context, envelope, "error", JS_NewString(context, error ? error : "exception"));
         free(error);
     } else {
-        JS_SetPropertyStr(context, envelope, "value", result);
+        bool is_function = JS_IsFunction(context, result) > 0;
+        if (JS_IsUndefined(result) || is_function) {
+            // undefined（方法缺失/提前 return）与函数返回都会被 JSON.stringify 静默吞掉变成 {}，
+            // 客户端只会看到缺字段；这里显式报错保留根因。
+            JS_FreeValue(context, result);
+            JS_SetPropertyStr(context, envelope, "error", JS_NewString(context, is_function
+                ? "the script returned a function instead of a value"
+                : "the script returned undefined (missing method or early return?)"));
+        } else {
+            // 所有权随 JS_SetPropertyStr 转移，不再单独释放
+            JS_SetPropertyStr(context, envelope, "value", result);
+        }
     }
-    JSValue json = JS_JSONStringify(context, envelope, JS_UNDEFINED, JS_UNDEFINED);
+    JSValue replacer = JS_NewCFunction(context, json_bigint_replacer, "bigintReplacer", 2);
+    JSValue json = JS_JSONStringify(context, envelope, replacer, JS_UNDEFINED);
+    JS_FreeValue(context, replacer);
     JS_FreeValue(context, envelope);
     if (JS_IsException(json)) {
-        JS_FreeValue(context, JS_GetException(context));
-        return copy("{\"error\":\"the script returned a value that cannot be converted to JSON\"}");
+        // 序列化失败（循环引用/toJSON 抛异常等）：透传真实异常文本，不再用笼统提示掩盖根因
+        char *error = exception_text(script);
+        char *safe = json_escape(error ? error : "exception");
+        size_t length = strlen(safe ? safe : "exception") + 64;
+        char *answer = malloc(length);
+        if (answer) snprintf(answer, length, "{\"error\":\"script result not serializable: %.400s\"}", safe ? safe : "exception");
+        free(safe);
+        free(error);
+        return answer;
     }
     const char *text = JS_ToCString(context, json);
     char *answer = copy(text);

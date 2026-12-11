@@ -254,18 +254,19 @@
         y = CGRectGetMaxY(title.frame) + 10.0;
         UIView *grid = self.epGrids[g];
         NSArray<UIButton *> *buttons = self.epButtons[g];
-        CGFloat x = 0.0, rowH = 0.0;
+        // wrap 排布：按钮 y 必须随换行推进（此前写死 y=0，折行后第二行整体叠在第一行上）
+        CGFloat bx = 0.0, by = 0.0, rowH = 0.0;
         for (UIButton *btn in buttons) {
             [btn sizeToFit];
             CGSize size = btn.bounds.size;
             size.width = MAX(size.width + 4.0, 64.0);
             size.height = 30.0;
-            if (x > 0 && x + size.width > contentW) { x = 0.0; y += rowH + 8.0; rowH = 0.0; }
-            btn.frame = CGRectMake(x, 0, size.width, size.height);
-            x += size.width + 8.0;
+            if (bx > 0 && bx + size.width > contentW) { bx = 0.0; by += rowH + 8.0; rowH = 0.0; }
+            btn.frame = CGRectMake(bx, by, size.width, size.height);
+            bx += size.width + 8.0;
             rowH = MAX(rowH, size.height);
         }
-        CGFloat gridH = rowH > 0 ? y + rowH - (CGRectGetMaxY(title.frame) + 10.0) : 0.0;
+        CGFloat gridH = by + rowH;
         grid.frame = CGRectMake(inset, CGRectGetMaxY(title.frame) + 10.0, contentW, MAX(gridH, 0.0));
         y = CGRectGetMaxY(grid.frame) + 18.0;
     }
