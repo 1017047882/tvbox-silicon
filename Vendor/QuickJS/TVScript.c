@@ -384,7 +384,7 @@ static char *call_result(TVScript *script, const char *expression) {
         return answer;
     }
     const char *text = JS_ToCString(context, json);
-    char *answer = copy(text);
+    answer = copy(text);
     JS_FreeCString(context, text);
     JS_FreeValue(context, json);
     return answer;
