@@ -268,6 +268,32 @@ int main(int argc, char **argv) {
                   callJSON2 ?: @"(nil)");
         }
 
+        // ---------- 2b：循环安全序列化（TVScript.call_result 回归，批次 12h）----------
+        // 真实 spider 返回对象带环时 JSON.stringify 栈溢出（Maximum call stack size exceeded），
+        // call_result 应走 __tvJsonSafe 断环输出 "[Circular]" 而非整次调用报废。
+        {
+            NSString *cycJSON = [runtime callExpression:
+                @"(function(){ const a = {ok: 1, deep: {n: 2}}; a.self = a; a.deep.back = a.deep; return a; })()"
+                                 timeoutSeconds:15];
+            check(cycJSON != nil && [cycJSON containsString:@"\"ok\":1"]
+                  && [cycJSON containsString:@"[Circular]"]
+                  && ![cycJSON containsString:@"error"],
+                  @"循环引用对象序列化断环（JSON 输出含 [Circular] 且无 error）",
+                  cycJSON ?: @"(nil)");
+            NSString *bigintJSON = [runtime callExpression:
+                @"(function(){ return {big: 9007199254740993n, list: [1n, 2n]}; })()"
+                                 timeoutSeconds:15];
+            check(bigintJSON != nil && [bigintJSON containsString:@"9007199254740993"]
+                  && ![bigintJSON containsString:@"error"],
+                  @"BigInt 序列化转字符串（不再抛 TypeError）",
+                  bigintJSON ?: @"(nil)");
+            NSString *undefJSON = [runtime callExpression:@"(function(){ return; })()"
+                                  timeoutSeconds:15];
+            check(undefJSON != nil && [undefJSON containsString:@"returned undefined"],
+                  @"undefined 返回显式报错（不再静默吞成空对象）",
+                  undefJSON ?: @"(nil)");
+        }
+
         BOOL siteOK = [runtime evalModuleNamed:@"assets://sites/Auete.js"
                                         source:[NSString stringWithContentsOfFile:@"Legacy/P1Client/Resources/ScriptAssets/sites/Auete.js"
                                                                          encoding:NSUTF8StringEncoding error:NULL]
