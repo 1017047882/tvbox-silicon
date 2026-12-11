@@ -144,11 +144,6 @@ static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
     self.onProgressChanged(name ?: (self.title ?: @""), seconds);
 }
 
-- (void)viewWillDisappear:(BOOL)animated {
-    [super viewWillDisappear:animated];
-    [UIApplication sharedApplication].idleTimerDisabled = NO;
-}
-
 #pragma mark - 剧集浮层
 
 /// 底部浮层：[上一集] 第x/共n集 [下一集]；挂 contentOverlayView 与系统手势共存
