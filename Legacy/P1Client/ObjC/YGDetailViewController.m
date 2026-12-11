@@ -345,7 +345,7 @@
     self.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api itemId:self.itemId];
 }
 
-/// 播放器内切集后记历史（type 4 记分 P 标记而非会过期的 CDN 直链）
+/// 播放器内切集后记历史（type 4 记分 P 标记而非会过期的 CDN 直链）+ 观看进度回写
 - (void)attachEpisodeHistoryCallback:(YGPlayerViewController *)player flag:(NSString *)flag {
     YGSource *src = self.client.source;
     __weak typeof(self) wself = self;
@@ -353,6 +353,12 @@
         __strong typeof(wself) sself = wself;
         if (sself == nil) return;
         [sself recordHistoryForFlag:flag episode:episodeName url:(src.type == 4 ? episodeMark : resolvedURL)];
+    };
+    player.onProgressChanged = ^(NSString *episodeName, double seconds) {
+        __strong typeof(wself) sself = wself;
+        if (sself == nil) return;
+        [[YGStore sharedStore] updateHistoryPositionForSourceKey:src.key ?: src.api
+            itemId:sself.itemId episode:episodeName position:seconds];
     };
 }
 
@@ -494,6 +500,7 @@
     YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:self.resumeItem.url
         title:[NSString stringWithFormat:@"%@ - %@", self.resumeItem.name ?: @"", self.resumeItem.detail ?: @"续播"]
         context:[self resumeContext]];
+    player.startPosition = self.resumeItem.position; // 观看进度：ReadyToPlay 后自动 seek
     [self attachEpisodeHistoryCallback:player flag:self.resumeItem.flag ?: @""];
     [self.navigationController pushViewController:player animated:YES];
 }
