@@ -318,27 +318,90 @@
     if (ep.count < 2 || ep[1].length == 0) return;
     NSString *flag = group.name ?: @"";
     YGSource *src = self.client.source;
+    // 剧集上下文：播放器内上一集/下一集切集（resolver 按源类型解析）
+    YGEpisodeContext *ctx = [self contextForGroupIndex:groupIndex currentIndex:(NSInteger)epIndex];
     if (src.type == 3) {
-        [self playSpiderEpisode:src flag:flag mark:ep[0] mark2:ep[1]];
+        [self playSpiderEpisode:src flag:flag mark:ep[0] mark2:ep[1] context:ctx];
         return;
     }
     if (src.type == 4) {
-        [self playBilibiliEpisode:src mark:ep[0] mark2:ep[1]];
+        [self playBilibiliEpisode:src mark:ep[0] mark2:ep[1] context:ctx];
         return;
     }
-    // 记录观看历史（供历史 Tab 续播）
-    [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
-        sourceName:src.name api:src.api type:src.type
-        itemId:self.itemId name:self.detail.name ?: self.title ?: @""
-        flag:flag episode:ep[0] url:ep[1]];
-    self.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api itemId:self.itemId];
+    [self recordHistoryForFlag:flag episode:ep[0] url:ep[1]];
     YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:ep[1]
-        title:ep[0].length ? ep[0] : self.detail.name];
+        title:ep[0].length ? ep[0] : self.detail.name context:ctx];
+    [self attachEpisodeHistoryCallback:player flag:flag];
     [self.navigationController pushViewController:player animated:YES];
 }
 
+/// 记录观看历史 + 刷新续播条目（播放入口与播放器内切集共用）
+- (void)recordHistoryForFlag:(NSString *)flag episode:(NSString *)episode url:(NSString *)url {
+    YGSource *src = self.client.source;
+    [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
+        sourceName:src.name api:src.api type:src.type
+        itemId:self.itemId name:self.detail.name ?: self.title ?: @""
+        flag:flag episode:episode url:url];
+    self.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api itemId:self.itemId];
+}
+
+/// 播放器内切集后记历史（type 4 记分 P 标记而非会过期的 CDN 直链）
+- (void)attachEpisodeHistoryCallback:(YGPlayerViewController *)player flag:(NSString *)flag {
+    YGSource *src = self.client.source;
+    __weak typeof(self) wself = self;
+    player.onEpisodeChanged = ^(NSString *episodeName, NSString *episodeMark, NSString *resolvedURL) {
+        __strong typeof(wself) sself = wself;
+        if (sself == nil) return;
+        [sself recordHistoryForFlag:flag episode:episodeName url:(src.type == 4 ? episodeMark : resolvedURL)];
+    };
+}
+
+/// 构建播放器剧集上下文：resolver 按源类型解析直链（CMS 直链 / spider resolvePlay / B 站 playurl）
+- (YGEpisodeContext *)contextForGroupIndex:(NSUInteger)groupIndex currentIndex:(NSInteger)currentIndex {
+    if (self.detail == nil || groupIndex >= self.detail.playGroups.count) return nil;
+    YGPlayGroup *group = self.detail.playGroups[groupIndex];
+    if (group.episodes.count == 0) return nil;
+    YGSource *src = self.client.source;
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSMutableArray<NSString *> *marks = [NSMutableArray array];
+    for (NSArray<NSString *> *ep in group.episodes) {
+        [names addObject:ep.count > 0 ? ep[0] : @""];
+        [marks addObject:ep.count > 1 ? ep[1] : @""];
+    }
+    YGEpisodeContext *ctx = [[YGEpisodeContext alloc] init];
+    ctx.episodeNames = names;
+    ctx.episodeMarks = marks;
+    ctx.currentIndex = currentIndex;
+    NSString *flag = group.name ?: @"";
+    __weak typeof(self) wself = self;
+    ctx.resolver = ^(NSString *mark, void (^done)(NSString *playURL, NSError *error)) {
+        __strong typeof(wself) sself = wself;
+        if (sself == nil || done == nil) return;
+        if (src.type == 3) {
+            [YGSpiderClient resolvePlayForSource:src flag:flag play:mark
+                handler:^(NSString *url, BOOL needsParse, NSDictionary *headers, NSError *error) {
+                if (needsParse && url.length == 0) {
+                    done(nil, YGError(YGErrorCodeUpstream, @"该线路返回待嗅探地址，暂不支持切集"));
+                } else {
+                    done(url, error);
+                }
+            }];
+            return;
+        }
+        if (src.type == 4) {
+            [YGBilibiliClient resolvePlayForSource:src address:mark
+                handler:^(NSString *url, NSDictionary *headers, NSError *error) {
+                done(url, error);
+            }];
+            return;
+        }
+        done(mark, nil); // CMS 直链：标记即可播地址
+    };
+    return ctx;
+}
+
 /// type 3 播放：resolvePlay → 记历史（真实地址）→ 播放；parse=1 的嗅探播放本版不支持
-- (void)playSpiderEpisode:(YGSource *)src flag:(NSString *)flag mark:(NSString *)epName mark2:(NSString *)epMark {
+- (void)playSpiderEpisode:(YGSource *)src flag:(NSString *)flag mark:(NSString *)epName mark2:(NSString *)epMark context:(YGEpisodeContext *)context {
     [self showBusy:YES];
     __weak typeof(self) wself = self;
     [YGSpiderClient resolvePlayForSource:src flag:flag play:epMark
@@ -361,20 +424,17 @@
             return;
         }
         // 记录观看历史（真实地址，历史 Tab 直接续播）
-        [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
-            sourceName:src.name api:src.api type:src.type
-            itemId:sself.itemId name:sself.detail.name ?: sself.title ?: @""
-            flag:flag episode:epName url:url];
-        sself.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api itemId:sself.itemId];
+        [sself recordHistoryForFlag:flag episode:epName url:url];
 
         YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:url
-            title:epName.length ? epName : sself.detail.name];
+            title:epName.length ? epName : sself.detail.name context:context];
+        [sself attachEpisodeHistoryCallback:player flag:flag];
         [sself.navigationController pushViewController:player animated:YES];
     }];
 }
 
 /// type 4 播放：playurl 解析直链 → 记历史 → 播放
-- (void)playBilibiliEpisode:(YGSource *)src mark:(NSString *)epName mark2:(NSString *)epMark {
+- (void)playBilibiliEpisode:(YGSource *)src mark:(NSString *)epName mark2:(NSString *)epMark context:(YGEpisodeContext *)context {
     [self showBusy:YES];
     __weak typeof(self) wself = self;
     [YGBilibiliClient resolvePlayForSource:src address:epMark
@@ -391,14 +451,11 @@
         }
         // 记录观看历史：B 站记分 P 地址（"<aid>_<cid>"），CDN 直链几分钟即过期，
         // 续播时按地址重 resolve（播放链路走回环代理，此处只落库标记地址）
-        [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
-            sourceName:src.name api:src.api type:src.type
-            itemId:sself.itemId name:sself.detail.name ?: sself.title ?: @""
-            flag:@"B站" episode:epName url:epMark];
-        sself.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api itemId:sself.itemId];
+        [sself recordHistoryForFlag:@"B站" episode:epName url:epMark];
 
         YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:url
-            title:epName.length ? epName : sself.detail.name];
+            title:epName.length ? epName : sself.detail.name context:context];
+        [sself attachEpisodeHistoryCallback:player flag:@"B站"];
         [sself.navigationController pushViewController:player animated:YES];
     }];
 }
@@ -425,7 +482,8 @@
     if (src.type == 4) {
         [self playBilibiliEpisode:src
                              mark:self.resumeItem.detail ?: @""
-                            mark2:self.resumeItem.url];
+                            mark2:self.resumeItem.url
+                          context:[self resumeContext]];
         return;
     }
     [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
@@ -434,8 +492,25 @@
         flag:self.resumeItem.flag ?: @""
         episode:self.resumeItem.detail ?: @"" url:self.resumeItem.url];
     YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:self.resumeItem.url
-        title:[NSString stringWithFormat:@"%@ - %@", self.resumeItem.name ?: @"", self.resumeItem.detail ?: @"续播"]];
+        title:[NSString stringWithFormat:@"%@ - %@", self.resumeItem.name ?: @"", self.resumeItem.detail ?: @"续播"]
+        context:[self resumeContext]];
+    [self attachEpisodeHistoryCallback:player flag:self.resumeItem.flag ?: @""];
     [self.navigationController pushViewController:player animated:YES];
+}
+
+/// 续播的剧集上下文：按线路名找分组、按集名定位当前索引（找不到则返回 nil，播放器不提供切集）
+- (YGEpisodeContext *)resumeContext {
+    if (self.detail == nil) return nil;
+    for (NSUInteger g = 0; g < self.detail.playGroups.count; g++) {
+        YGPlayGroup *group = self.detail.playGroups[g];
+        if (![group.name isEqualToString:self.resumeItem.flag ?: @""]) continue;
+        NSInteger idx = -1;
+        for (NSUInteger i = 0; i < group.episodes.count; i++) {
+            if ([group.episodes[i][0] isEqualToString:self.resumeItem.detail ?: @""]) { idx = (NSInteger)i; break; }
+        }
+        return [self contextForGroupIndex:g currentIndex:idx];
+    }
+    return nil;
 }
 
 @end
