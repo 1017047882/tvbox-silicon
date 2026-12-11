@@ -459,8 +459,10 @@ static YGVideoItem *BiliVideo(id raw) {
             return;
         }
         NSString *cookie = [[YGBilibiliSigner shared] cookieWithAccount:@""];
+        // 参数实测（2026-12）：`bvid=&aid=`（空 bvid）与裸 `aid=` 均被 B 站拒绝（-400）；
+        // `avid=` 或 `bvid=BV..` 可用。qn=64 匿名 html5 可得 720P MP4（qn=32 实际只给 360P）。
         NSString *api = [NSString stringWithFormat:
-            @"https://api.bilibili.com/x/player/playurl?bvid=&aid=%lld&cid=%lld&qn=32&platform=html5&high_quality=1",
+            @"https://api.bilibili.com/x/player/playurl?avid=%lld&cid=%lld&qn=64&platform=html5&high_quality=1",
             aid, cid];
         NSDictionary *reply = [[YGBilibiliSigner shared] jsonWithURLString:api cookie:cookie error:NULL];
         // 业务码检查（此前缺失：风控 -352 等会被静默当作空数据）
@@ -474,16 +476,23 @@ static YGVideoItem *BiliVideo(id raw) {
         }
         NSDictionary *data = BiliDict(reply[@"data"]);
         // 只选 MP4 流（FLV 容器 AVPlayer 不支持，会永久缓冲黑屏）
+        // 注意：MP4 判断必须取路径部分（"?" 之前）——durl 地址带长 query，整串 hasSuffix 恒假会误报 FLV；
+        // 存地址时保留完整 URL（签名/过期 token 都在 query 里，剥掉会 403）
         NSString *url = @"";
         NSArray *durl = BiliArray(data[@"durl"]);
         for (id raw in durl) {
             NSDictionary *d = BiliDict(raw);
-            NSString *candidate = BiliStr(d[@"url"]);
-            if (![candidate.lowercaseString hasSuffix:@".mp4"]) {
-                candidate = BiliStr(d[@"backup_url"]);
-                if ([candidate isKindOfClass:[NSArray class]]) candidate = @"";
+            NSString *full = BiliStr(d[@"url"]);
+            NSString *path = [[full componentsSeparatedByString:@"?"] firstObject];
+            if (![path.lowercaseString hasSuffix:@".mp4"]) {
+                // backup_url 是数组（同格式分段）；仅当元素路径为 .mp4 才取
+                for (id bk in BiliArray(d[@"backup_url"])) {
+                    NSString *bkFull = BiliStr(bk);
+                    NSString *bkPath = [[bkFull componentsSeparatedByString:@"?"] firstObject];
+                    if ([bkPath.lowercaseString hasSuffix:@".mp4"]) { full = bkFull; path = bkPath; break; }
+                }
             }
-            if (candidate.length && [candidate.lowercaseString hasSuffix:@".mp4"]) { url = candidate; break; }
+            if ([path.lowercaseString hasSuffix:@".mp4"]) { url = full; break; }
         }
         if (url.length == 0) {
             dispatch_async(dispatch_get_main_queue(), ^{
