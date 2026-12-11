@@ -169,6 +169,7 @@ const NSUInteger kYGHistoryLimit = 50;
             @"detail":     r.detail ?: @"",
             @"url":        r.url ?: @"",
             @"flag":       r.flag ?: @"",
+            @"pos":        @(r.position),
             @"ts":         @([r.updatedAt timeIntervalSince1970]),
         }];
     }
@@ -192,6 +193,7 @@ static YGRefItem *RefFromDict(id raw) {
     r.flag       = [raw[@"flag"] isKindOfClass:[NSString class]] ? raw[@"flag"] : @"";
     NSNumber *ts = [raw[@"ts"] isKindOfClass:[NSNumber class]] ? raw[@"ts"] : nil;
     r.updatedAt  = ts != nil ? [NSDate dateWithTimeIntervalSince1970:ts.doubleValue] : [NSDate date];
+    r.position   = [raw[@"pos"] isKindOfClass:[NSNumber class]] ? [raw[@"pos"] doubleValue] : 0;
     if (r.api.length == 0 || r.itemId.length == 0) return nil;
     return r;
 }
@@ -242,10 +244,12 @@ static YGRefItem *RefFromDict(id raw) {
                           flag:(NSString *)flag
                        episode:(NSString *)episode
                            url:(NSString *)url {
-    // 按 源key+itemId 去重：已存在则上移更新
+    // 按 源key+itemId 去重：已存在则上移更新；同集重录保留观看进度，换集从零计
+    NSTimeInterval preserved = 0;
     for (NSUInteger i = 0; i < self.history.count; i++) {
         YGRefItem *r = self.history[i];
         if ([r.itemId isEqualToString:itemId] && [r.sourceKey isEqualToString:sourceKey]) {
+            if ([r.detail isEqualToString:episode ?: @""]) preserved = r.position;
             [self.history removeObjectAtIndex:i];
             break;
         }
@@ -260,6 +264,7 @@ static YGRefItem *RefFromDict(id raw) {
     r.flag = flag ?: @"";
     r.detail = episode ?: @"";
     r.url = url ?: @"";
+    r.position = preserved;
     r.updatedAt = [NSDate date];
     [self.history insertObject:r atIndex:0];
     if (self.history.count > kYGHistoryLimit) {
@@ -273,6 +278,20 @@ static YGRefItem *RefFromDict(id raw) {
         if ([r.itemId isEqualToString:itemId] && [r.sourceKey isEqualToString:sourceKey]) return r;
     }
     return nil;
+}
+
+/// 播放器周期性回写观看进度；仅同集写入（换集后进度从零计）
+- (void)updateHistoryPositionForSourceKey:(NSString *)sourceKey
+                                   itemId:(NSString *)itemId
+                                  episode:(NSString *)episode
+                                 position:(NSTimeInterval)position {
+    for (YGRefItem *r in self.history) {
+        if ([r.itemId isEqualToString:itemId] && [r.sourceKey isEqualToString:sourceKey]) {
+            r.position = ([r.detail isEqualToString:episode ?: @""]) ? position : 0;
+            [self save];
+            return;
+        }
+    }
 }
 
 - (NSString *)extForSourceKey:(NSString *)sourceKey {

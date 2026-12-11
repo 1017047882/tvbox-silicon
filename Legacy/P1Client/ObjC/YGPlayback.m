@@ -23,6 +23,8 @@ static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
 @property (nonatomic, strong) UIButton *nextButton;
 @property (nonatomic, strong) UILabel *episodeLabel;
 @property (nonatomic, strong) UILabel *toastLabel;     ///< 切集失败轻提示（2.5s 自隐）
+@property (nonatomic, strong, nullable) NSTimer *progressTimer; ///< 观看进度回写（5s 周期）
+@property (nonatomic, assign) BOOL seekDone;           ///< 本 item 是否已执行续播 seek
 @end
 
 @implementation YGPlayerViewController
@@ -100,12 +102,46 @@ static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
     [self buildEpisodeBarIfNeeded];
 }
 
-/// 屏幕常亮（观看时不要自动锁屏）；离开时恢复系统默认
+/// 屏幕常亮（观看时不要自动锁屏）；离开时恢复系统默认并停进度回写
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [UIApplication sharedApplication].idleTimerDisabled = YES;
     // 播放启动（此前缺失导致必然黑屏）
     [self.player play];
+    if (self.progressTimer == nil) {
+        __weak typeof(self) wself = self;
+        self.progressTimer = [NSTimer timerWithTimeInterval:5.0 repeats:YES block:^(NSTimer *t) {
+            __strong typeof(wself) sself = wself;
+            [sself progressTick];
+        }];
+        [[NSRunLoop mainRunLoop] addTimer:self.progressTimer forMode:NSRunLoopCommonModes];
+    }
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [UIApplication sharedApplication].idleTimerDisabled = NO;
+    if (self.progressTimer != nil) {
+        [self.progressTimer invalidate];
+        self.progressTimer = nil;
+    }
+}
+
+/// 5s 周期回写：ReadyToPlay 且播放超 5s、非片尾才记（直播 indefinite duration 自动跳过）
+- (void)progressTick {
+    if (self.player == nil || self.item == nil || self.item.status != AVPlayerItemStatusReadyToPlay) return;
+    if (self.onProgressChanged == nil) return;
+    CMTime t = self.player.currentTime;
+    if (!CMTIME_IS_NUMERIC(t) || CMTimeGetSeconds(t) < 5.0) return;
+    double seconds = CMTimeGetSeconds(t);
+    CMTime d = self.item.duration;
+    if (CMTIME_IS_NUMERIC(d) && CMTimeGetSeconds(d) > 0 && seconds > CMTimeGetSeconds(d) - 10.0) return;
+    NSString *name = nil;
+    if (self.context != nil && self.context.currentIndex >= 0 &&
+        self.context.currentIndex < (NSInteger)self.context.episodeNames.count) {
+        name = self.context.episodeNames[self.context.currentIndex];
+    }
+    self.onProgressChanged(name ?: (self.title ?: @""), seconds);
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -243,6 +279,9 @@ static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
     [self.item addObserver:self forKeyPath:@"status"
                    options:NSKeyValueObservingOptionNew context:NULL];
     self.itemObserving = YES;
+    // 切集后的新集从零计进度（不 seek 旧集位置）
+    self.startPosition = 0;
+    self.seekDone = YES;
     [self.player replaceCurrentItemWithPlayerItem:item];
     self.title = title ?: self.title;
     [self.player play];
@@ -260,6 +299,7 @@ static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
 }
 
 - (void)dealloc {
+    if (self.progressTimer != nil) [self.progressTimer invalidate];
     if (self.observing && self.player != nil) {
         [self.player removeObserver:self forKeyPath:@"timeControlStatus" context:NULL];
         _observing = NO;
@@ -283,6 +323,12 @@ static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
     if ([keyPath isEqualToString:@"status"]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.item.status == AVPlayerItemStatusReadyToPlay) {
+                // 历史续播：起播位置 seek（>5s 才有意义；切集新集 startPosition 已归零跳过）
+                if (!self.seekDone && self.startPosition > 5.0) {
+                    self.seekDone = YES;
+                    [self.player seekToTime:CMTimeMakeWithSeconds(self.startPosition, 600)
+                            toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+                }
                 [self.player play];
             } else if (self.item.status == AVPlayerItemStatusFailed) {
                 [self showFailure:self.item.error.localizedDescription ?: @"资源不可用"];

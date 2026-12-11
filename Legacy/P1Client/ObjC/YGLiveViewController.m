@@ -277,10 +277,42 @@
     YGLiveChannel *ch = [self channelsInSection:indexPath.section][indexPath.row];
     if (ch.urls.count == 0) return;
 
+    // 切台上下文：可见频道扁平化为列表（resolver 直通——直播地址本身就是直链），
+    // 播放器底部浮层 ⏮/⏭ 即上一台/下一台
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSMutableArray<NSString *> *marks = [NSMutableArray array];
+    NSInteger currentIndex = -1;
+    NSUInteger totalSections = [self numberOfSectionsForFlatten];
+    for (NSInteger s = 0; s < (NSInteger)totalSections; s++) {
+        for (YGLiveChannel *c in [self channelsInSection:s]) {
+            if (c.urls.count == 0) continue;
+            if (c == ch && currentIndex < 0) currentIndex = (NSInteger)names.count;
+            [names addObject:c.name ?: @""];
+            [marks addObject:c.urls[0] ?: @""];
+        }
+    }
+    YGEpisodeContext *ctx = nil;
+    if (names.count > 1 && currentIndex >= 0) {
+        ctx = [[YGEpisodeContext alloc] init];
+        ctx.episodeNames = names;
+        ctx.episodeMarks = marks;
+        ctx.currentIndex = currentIndex;
+        ctx.resolver = ^(NSString *mark, void (^done)(NSString *playURL, NSError *error)) {
+            if (done) done(mark, nil); // 直播地址直通，无需解析
+        };
+    }
+
     // 主源失败可长按换源；倍速播放器带导航栏倍速按钮
     YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:ch.urls[0]
-        title:ch.name];
+        title:ch.name context:ctx];
     [self.navigationController pushViewController:player animated:YES];
+}
+
+/// 当前可见 section 总数（与 numberOfSectionsInTableView 保持一致）
+- (NSUInteger)numberOfSectionsForFlatten {
+    if (!self.loaded) return 0;
+    if (self.isSearching) return 1;
+    return self.groups.count + (self.favChannels.count > 0 ? 1 : 0);
 }
 
 // 长按换源：多源频道的候选地址依次切换

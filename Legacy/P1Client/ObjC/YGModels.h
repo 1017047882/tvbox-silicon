@@ -75,6 +75,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *detail;   ///< 集名（历史用）
 @property (nonatomic, copy) NSString *url;      ///< 播放地址（历史用；type 3 记解析后真实地址，type 4 记分 P 地址供续播重解析）
 @property (nonatomic, copy) NSString *flag;     ///< 播放线路名（type 3 备用，地址失效时可重 resolve）
+@property (nonatomic, assign) NSTimeInterval position; ///< 观看进度秒数（仅历史；续播 seek 用）
 @property (nonatomic, strong) NSDate *updatedAt;
 @end
 

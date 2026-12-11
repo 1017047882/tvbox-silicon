@@ -33,6 +33,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// 切集回调：episodeName 集名 / episodeMark 原始标记 / resolvedURL 解析后直链（仅切集时触发）
 @property (nonatomic, copy, nullable) void (^onEpisodeChanged)(NSString *episodeName, NSString *episodeMark, NSString *resolvedURL);
 
+/// 起播位置（秒）：>5 时 ReadyToPlay 后自动 seek（历史续播）
+@property (nonatomic, assign) NSTimeInterval startPosition;
+/// 观看进度回写（每 5 秒；详情页落历史；直播/切集新集自动从零计）
+@property (nonatomic, copy, nullable) void (^onProgressChanged)(NSString *episodeName, double seconds);
+
 @end
 
 NS_ASSUME_NONNULL_END

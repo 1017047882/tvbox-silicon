@@ -60,6 +60,12 @@ FOUNDATION_EXPORT const NSUInteger kYGHistoryLimit;
 /// 查找观看历史（详情页「上次播放」续播用）；无则返回 nil
 - (nullable YGRefItem *)historyForSourceKey:(NSString *)sourceKey itemId:(NSString *)itemId;
 
+/// 播放器周期性回写观看进度（秒）；仅同集写入（换集后进度从零计）
+- (void)updateHistoryPositionForSourceKey:(NSString *)sourceKey
+                                   itemId:(NSString *)itemId
+                                  episode:(NSString *)episode
+                                 position:(NSTimeInterval)position;
+
 /// 按源 key 取 ext 参数（收藏/历史重建 type 3 客户端用）；找不到返回空串
 - (NSString *)extForSourceKey:(NSString *)sourceKey;
 
