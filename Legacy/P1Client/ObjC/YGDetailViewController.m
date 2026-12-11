@@ -11,6 +11,8 @@
 #import "YGImageStore.h"
 #import "YGSpiderClient.h"
 #import "YGBilibili.h"
+#import "YGSniffer.h"
+#import "YGMediaProxy.h"
 
 @interface YGDetailViewController ()
 @property (nonatomic, strong) id<YGMediaClient> client;
@@ -388,8 +390,13 @@
         if (src.type == 3) {
             [YGSpiderClient resolvePlayForSource:src flag:flag play:mark
                 handler:^(NSString *url, BOOL needsParse, NSDictionary *headers, NSError *error) {
-                if (needsParse && url.length == 0) {
-                    done(nil, YGError(YGErrorCodeUpstream, @"该线路返回待嗅探地址，暂不支持切集"));
+                if (needsParse && url.length > 0) {
+                    // 嗅探线路：播放器内切集同样走网页捕获
+                    [sself sniffPlayURL:url completion:^(NSString *playURL, NSError *serr) {
+                        done(playURL, serr);
+                    }];
+                } else if (needsParse) {
+                    done(nil, YGError(YGErrorCodeUpstream, @"该线路返回待嗅探地址但无网页链接"));
                 } else {
                     done(url, error);
                 }
@@ -408,7 +415,23 @@
     return ctx;
 }
 
-/// type 3 播放：resolvePlay → 记历史（真实地址）→ 播放；parse=1 的嗅探播放本版不支持
+/// parse=1 线路：嗅探网页捕获真实直链 → 回环代理带 Referer/UA（防盗链站点直连会 403）
+- (void)sniffPlayURL:(NSString *)page completion:(void (^)(NSString *playURL, NSError *error))done {
+    [YGSniffer sniffPageURL:page timeout:15.0 completion:^(NSString *play, NSError *error) {
+        if (error != nil || play.length == 0) {
+            done(nil, error ?: YGError(YGErrorCodeUpstream, @"嗅探失败"));
+            return;
+        }
+        NSDictionary *headers = @{
+            @"Referer": page ?: @"",
+            @"User-Agent": @"Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.0 Mobile/15E148 Safari/604.1",
+        };
+        NSString *wrapped = [[YGMediaProxy shared] proxyURLFor:play headers:headers error:NULL];
+        done(wrapped ?: play, nil); // 代理包装失败回退原始地址（保留可诊断性）
+    }];
+}
+
+/// type 3 播放：resolvePlay → 记历史（真实地址）→ 播放；parse=1 走嗅探
 - (void)playSpiderEpisode:(YGSource *)src flag:(NSString *)flag mark:(NSString *)epName mark2:(NSString *)epMark context:(YGEpisodeContext *)context {
     [self showBusy:YES];
     __weak typeof(self) wself = self;
@@ -416,8 +439,8 @@
         handler:^(NSString *url, BOOL needsParse, NSDictionary *headers, NSError *error) {
         __strong typeof(wself) sself = wself;
         if (sself == nil) return;
-        [sself showBusy:NO];
         if (error != nil || (url.length == 0 && !needsParse)) {
+            [sself showBusy:NO];
             UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"播放解析失败"
                 message:error.localizedDescription ?: @"未取得播放地址" preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
@@ -425,13 +448,28 @@
             return;
         }
         if (needsParse) {
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"暂不支持"
-                message:@"该线路返回的是待嗅探地址（parse=1），后续版本支持" preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-            [sself presentViewController:alert animated:YES completion:nil];
+            // 嗅探线路：保持「解析播放地址…」提示直至捕获或超时（批次 12l）
+            NSString *page = url;
+            [sself sniffPlayURL:page completion:^(NSString *playURL, NSError *serr) {
+                [sself showBusy:NO];
+                if (serr != nil || playURL.length == 0) {
+                    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"嗅探失败"
+                        message:serr.localizedDescription ?: @"未捕获视频地址" preferredStyle:UIAlertControllerStyleAlert];
+                    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                    [sself presentViewController:alert animated:YES completion:nil];
+                    return;
+                }
+                // 记录观看历史（嗅探到的真实地址）
+                [sself recordHistoryForFlag:flag episode:epName url:playURL];
+                YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:playURL
+                    title:epName.length ? epName : sself.detail.name context:context];
+                [sself attachEpisodeHistoryCallback:player flag:flag];
+                [sself.navigationController pushViewController:player animated:YES];
+            }];
             return;
         }
         // 记录观看历史（真实地址，历史 Tab 直接续播）
+        [sself showBusy:NO];
         [sself recordHistoryForFlag:flag episode:epName url:url];
 
         YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:url
