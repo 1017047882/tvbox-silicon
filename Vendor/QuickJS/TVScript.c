@@ -180,6 +180,23 @@ TVScript *tv_script_create(void *opaque, TVScriptHost host, size_t memory_limit,
     JS_SetPropertyStr(script->context, global, "__host", JS_NewCFunction(script->context, host_call, "__host", 2));
     JS_SetPropertyStr(script->context, global, "__tvboxTimerScope", JS_NewCFunction(script->context, current_timer_scope, "__tvboxTimerScope", 0));
     JS_FreeValue(script->context, global);
+    // 循环安全序列化：spider 返回对象可能带环（真实源踩过；JSON.stringify 无限递归
+    // → RangeError "Maximum call stack size exceeded"，整次调用报废）。
+    // WeakSet 断环，环处替换为 "[Circular]"，BigInt 转字符串。
+    static const char *json_safe_source =
+        "(function(){"
+        "globalThis.__tvJsonSafe = function(v){"
+        " const seen = new WeakSet();"
+        " try { return JSON.stringify(v, function(k, val){"
+        "  if (typeof val === 'bigint') return val.toString();"
+        "  if (val && typeof val === 'object'){ if (seen.has(val)) return '[Circular]'; seen.add(val); }"
+        "  return val;"
+        " }); } catch (e) { return null; }"
+        "};"
+        "})()";
+    JSValue json_safe = JS_Eval(script->context, json_safe_source, strlen(json_safe_source), "<jsonSafe>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(json_safe)) JS_FreeValue(script->context, JS_GetException(script->context));
+    JS_FreeValue(script->context, json_safe);
     return script;
 }
 
@@ -332,6 +349,25 @@ static char *call_result(TVScript *script, const char *expression) {
             JS_SetPropertyStr(context, envelope, "value", result);
         }
     }
+    // 首选循环安全序列化（__tvJsonSafe：WeakSet 断环 + BigInt 转字符串）；
+    // helper 不存在或自身失败时回退到 C 端 stringify。
+    char *answer = NULL;
+    JSValue global = JS_GetGlobalObject(context);
+    JSValue safe_fn = JS_GetPropertyStr(context, global, "__tvJsonSafe");
+    if (JS_IsFunction(context, safe_fn) > 0) {
+        JSValue text = JS_Call(context, safe_fn, JS_UNDEFINED, 1, (JSValueConst *)&envelope);
+        if (JS_IsException(text)) { JS_FreeValue(context, JS_GetException(context)); }
+        else if (JS_IsString(text)) {
+            const char *s = JS_ToCString(context, text);
+            answer = copy(s);
+            JS_FreeCString(context, s);
+        }
+        JS_FreeValue(context, text);
+    }
+    JS_FreeValue(context, safe_fn);
+    JS_FreeValue(context, global);
+    if (answer) { JS_FreeValue(context, envelope); return answer; }
+
     JSValue replacer = JS_NewCFunction(context, json_bigint_replacer, "bigintReplacer", 2);
     JSValue json = JS_JSONStringify(context, envelope, replacer, JS_UNDEFINED);
     JS_FreeValue(context, replacer);
