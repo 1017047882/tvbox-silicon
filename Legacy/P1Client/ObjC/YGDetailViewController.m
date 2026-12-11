@@ -67,7 +67,8 @@
     NSString *sourceKey = src.key ?: src.api;
     NSString *name = self.detail.name ?: self.title ?: @"";
     BOOL nowFav = [[YGStore sharedStore] toggleFavoriteForSourceKey:sourceKey
-        sourceName:src.name api:src.api type:src.type itemId:self.itemId name:name];
+        sourceName:src.name api:src.api type:src.type itemId:self.itemId name:name
+        pic:self.detail.pic];
     self.navigationItem.rightBarButtonItem.title = nowFav ? @"已收藏" : @"收藏";
 }
 
@@ -341,7 +342,8 @@
     [[YGStore sharedStore] addHistoryForSourceKey:src.key ?: src.api
         sourceName:src.name api:src.api type:src.type
         itemId:self.itemId name:self.detail.name ?: self.title ?: @""
-        flag:flag episode:episode url:url];
+        flag:flag episode:episode url:url
+        pic:self.detail.pic];
     self.resumeItem = [[YGStore sharedStore] historyForSourceKey:src.key ?: src.api itemId:self.itemId];
 }
 
@@ -496,7 +498,8 @@
         sourceName:src.name api:src.api type:src.type
         itemId:self.itemId name:self.resumeItem.name ?: (self.detail.name ?: @"")
         flag:self.resumeItem.flag ?: @""
-        episode:self.resumeItem.detail ?: @"" url:self.resumeItem.url];
+        episode:self.resumeItem.detail ?: @"" url:self.resumeItem.url
+        pic:self.detail.pic];
     YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:self.resumeItem.url
         title:[NSString stringWithFormat:@"%@ - %@", self.resumeItem.name ?: @"", self.resumeItem.detail ?: @"续播"]
         context:[self resumeContext]];

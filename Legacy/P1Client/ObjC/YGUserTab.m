@@ -5,12 +5,96 @@
 #import <UIKit/UIKit.h>
 #import "YGUserTab.h"
 #import "YGModels.h"
-#import "YGUIHelpers.h"
 #import "YGMediaClient.h"
 #import "YGStore.h"
 #import "YGDetailViewController.h"
 #import "YGPlayback.h"
 #import "YGBilibili.h"
+#import "YGImageStore.h"
+
+#pragma mark - 海报卡片 cell（批次 12k：收藏/历史统一）
+
+/// 海报 48×64 圆角 6 + 名称 15pt + 副题 11pt 灰；卡片底圆角 12（复用防串图）
+@interface YGRefCardCell : UITableViewCell
+@property (nonatomic, strong) UIView *cardView;
+@property (nonatomic, strong) UIImageView *posterView;
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic, strong) UILabel *subLabel;
+@property (nonatomic, copy) NSString *picURL; ///< 复用防串图
+@end
+
+@implementation YGRefCardCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    if (self = [super initWithStyle:style reuseIdentifier:reuseIdentifier]) {
+        self.backgroundColor = [UIColor clearColor];
+        self.selectionStyle = UITableViewCellSelectionStyleGray;
+
+        _cardView = [[UIView alloc] init];
+        _cardView.backgroundColor = [UIColor colorWithWhite:0.10 alpha:1.0];
+        _cardView.layer.cornerRadius = 12.0;
+        _cardView.clipsToBounds = YES;
+        [self.contentView addSubview:_cardView];
+
+        _posterView = [[UIImageView alloc] init];
+        _posterView.contentMode = UIViewContentModeScaleAspectFill;
+        _posterView.clipsToBounds = YES;
+        _posterView.layer.cornerRadius = 6.0;
+        _posterView.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1.0];
+        [_cardView addSubview:_posterView];
+
+        _nameLabel = [[UILabel alloc] init];
+        _nameLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium];
+        _nameLabel.textColor = [UIColor whiteColor];
+        [_cardView addSubview:_nameLabel];
+
+        _subLabel = [[UILabel alloc] init];
+        _subLabel.font = [UIFont systemFontOfSize:11.0];
+        _subLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.5];
+        [_cardView addSubview:_subLabel];
+
+        self.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.contentView.bounds.size.width;
+    CGFloat h = self.contentView.bounds.size.height;
+    self.cardView.frame = CGRectMake(12.0, 4.0, w - 24.0, h - 8.0);
+    CGFloat cardW = w - 24.0;
+    self.posterView.frame = CGRectMake(10.0, 6.0, 48.0, 64.0);
+    CGFloat textX = 10.0 + 48.0 + 10.0;
+    CGFloat textW = cardW - textX - 12.0;
+    self.nameLabel.frame = CGRectMake(textX, 14.0, textW, 20.0);
+    self.subLabel.frame = CGRectMake(textX, 38.0, textW, 15.0);
+}
+
+/// 秒数 → mm:ss（进度显示用）
++ (NSString *)clockString:(NSTimeInterval)seconds {
+    NSInteger s = (NSInteger)seconds;
+    return [NSString stringWithFormat:@"%ld:%02ld", (long)(s / 60), (long)(s % 60)];
+}
+
+- (void)configureWithItem:(YGRefItem *)r displayName:(NSString *)displayName subText:(NSString *)subText {
+    self.nameLabel.text = displayName ?: r.name ?: @"";
+    self.subLabel.text = subText ?: @"";
+    // 海报：异步取图，复用后 URL 已变则丢弃（maxPixel 96 = 48pt @2x）
+    self.picURL = r.pic ?: @"";
+    self.posterView.image = nil;
+    NSString *url = self.picURL;
+    if (url.length) {
+        __weak YGRefCardCell *wself = self;
+        [[YGImageStore shared] fetchImageForURLString:url maxPixel:96 completion:^(UIImage *image) {
+            if (wself != nil && [wself.picURL isEqualToString:url] && image != nil) {
+                wself.posterView.image = image;
+            }
+        }];
+    }
+}
+
+@end
 
 #pragma mark - 收藏页
 
@@ -31,18 +115,17 @@
     return [YGStore sharedStore].favorites.count;
 }
 
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return 76.0; // 卡片行高：64 海报 + 上下 4pt 卡片边距
+}
+
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"fav"];
+    YGRefCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"favCard"];
     if (cell == nil) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"fav"];
-        cell.textLabel.font = [UIFont systemFontOfSize:17.0];
-        cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0];
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell = [[YGRefCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"favCard"];
     }
-    YGStyleDarkCell(cell);
     YGRefItem *r = [YGStore sharedStore].favorites[indexPath.row];
-    cell.textLabel.text = r.name;
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@", r.sourceName ?: @"未知源", r.api];
+    [cell configureWithItem:r displayName:r.name subText:[NSString stringWithFormat:@"%@ · %@", r.sourceName ?: @"未知源", r.api ?: @""]];
     return cell;
 }
 
@@ -95,23 +178,25 @@
     return [YGStore sharedStore].history.count;
 }
 
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return 76.0;
+}
+
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"hist"];
+    YGRefCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"histCard"];
     if (cell == nil) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"hist"];
-        cell.textLabel.font = [UIFont systemFontOfSize:17.0];
-        cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0];
-        cell.accessoryType = UITableViewCellAccessoryNone;
+        cell = [[YGRefCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"histCard"];
     }
     YGRefItem *r = [YGStore sharedStore].history[indexPath.row];
-    YGStyleDarkCell(cell);
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
     fmt.dateFormat = @"MM-dd HH:mm";
-    cell.textLabel.text = r.detail.length
-        ? [NSString stringWithFormat:@"%@ - %@", r.name, r.detail]
-        : r.name;
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@ · 播放于 %@",
-                                 r.sourceName ?: @"未知源", r.api ?: @"", [fmt stringFromDate:r.updatedAt]];
+    NSString *sub = [NSString stringWithFormat:@"%@ · 播放于 %@",
+                     r.sourceName ?: @"未知源", [fmt stringFromDate:r.updatedAt]];
+    if (r.position > 5.0) {
+        sub = [NSString stringWithFormat:@"%@ · 看到 %@", sub, [YGRefCardCell clockString:r.position]];
+    }
+    NSString *displayName = r.detail.length ? [NSString stringWithFormat:@"%@ - %@", r.name ?: @"", r.detail] : r.name;
+    [cell configureWithItem:r displayName:displayName subText:sub];
     return cell;
 }
 
@@ -137,12 +222,14 @@
             }
             YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:url
                 title:r.detail.length ? [NSString stringWithFormat:@"%@ - %@", r.name, r.detail] : r.name];
+            player.startPosition = r.position; // 观看进度续播
             [self.navigationController pushViewController:player animated:YES];
         }];
         return;
     }
     YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:r.url
         title:r.detail.length ? [NSString stringWithFormat:@"%@ - %@", r.name, r.detail] : r.name];
+    player.startPosition = r.position;
     [self.navigationController pushViewController:player animated:YES];
 }
 

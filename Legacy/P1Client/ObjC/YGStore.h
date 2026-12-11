@@ -38,13 +38,14 @@ FOUNDATION_EXPORT const NSUInteger kYGHistoryLimit;
 /// 是否已收藏（按源 key + itemId 判定）
 - (BOOL)isFavoritedSourceKey:(NSString *)sourceKey itemId:(NSString *)itemId;
 
-/// 收藏/取消收藏（返回收藏后的状态）
+/// 收藏/取消收藏（返回收藏后的状态）；pic 供卡片显示海报
 - (BOOL)toggleFavoriteForSourceKey:(NSString *)sourceKey
                         sourceName:(NSString *)sourceName
                                api:(NSString *)api
                               type:(NSInteger)type
                             itemId:(NSString *)itemId
-                              name:(NSString *)name;
+                              name:(NSString *)name
+                               pic:(nullable NSString *)pic;
 
 /// 追加观看历史（按 itemId 去重，最新在前，超限裁剪）；flag = 播放线路名（type 3 备用）
 - (void)addHistoryForSourceKey:(NSString *)sourceKey
@@ -55,7 +56,8 @@ FOUNDATION_EXPORT const NSUInteger kYGHistoryLimit;
                           name:(NSString *)name
                           flag:(NSString *)flag
                        episode:(NSString *)episode
-                           url:(NSString *)url;
+                           url:(NSString *)url
+                           pic:(nullable NSString *)pic;
 
 /// 查找观看历史（详情页「上次播放」续播用）；无则返回 nil
 - (nullable YGRefItem *)historyForSourceKey:(NSString *)sourceKey itemId:(NSString *)itemId;
