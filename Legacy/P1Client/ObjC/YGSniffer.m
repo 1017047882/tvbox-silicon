@@ -12,6 +12,11 @@ static UIWebView *kSniffWebView = nil;
 @interface YGSniffURLProtocol : NSURLProtocol
 @end
 
+// 前置声明：协议 startLoading 需要（ObjC 方法须先声明后调用）
+@interface YGSniffer (Capture)
++ (void)capturedURL:(NSString *)url;
+@end
+
 @implementation YGSniffURLProtocol
 
 /// 仅嗅探激活期间拦截视频特征请求；其余请求全部放行（不影响 app 其余网络）
