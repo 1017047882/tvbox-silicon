@@ -169,6 +169,7 @@ const NSUInteger kYGHistoryLimit = 50;
             @"detail":     r.detail ?: @"",
             @"url":        r.url ?: @"",
             @"flag":       r.flag ?: @"",
+            @"pic":        r.pic ?: @"",
             @"pos":        @(r.position),
             @"ts":         @([r.updatedAt timeIntervalSince1970]),
         }];
@@ -191,6 +192,7 @@ static YGRefItem *RefFromDict(id raw) {
     r.detail     = [raw[@"detail"] isKindOfClass:[NSString class]] ? raw[@"detail"] : @"";
     r.url        = [raw[@"url"] isKindOfClass:[NSString class]] ? raw[@"url"] : @"";
     r.flag       = [raw[@"flag"] isKindOfClass:[NSString class]] ? raw[@"flag"] : @"";
+    r.pic        = [raw[@"pic"] isKindOfClass:[NSString class]] ? raw[@"pic"] : @"";
     NSNumber *ts = [raw[@"ts"] isKindOfClass:[NSNumber class]] ? raw[@"ts"] : nil;
     r.updatedAt  = ts != nil ? [NSDate dateWithTimeIntervalSince1970:ts.doubleValue] : [NSDate date];
     r.position   = [raw[@"pos"] isKindOfClass:[NSNumber class]] ? [raw[@"pos"] doubleValue] : 0;
@@ -210,7 +212,8 @@ static YGRefItem *RefFromDict(id raw) {
                                api:(NSString *)api
                               type:(NSInteger)type
                             itemId:(NSString *)itemId
-                              name:(NSString *)name {
+                              name:(NSString *)name
+                               pic:(NSString *)pic {
     BOOL found = NO;
     for (NSUInteger i = 0; i < self.favorites.count; i++) {
         YGRefItem *r = self.favorites[i];
@@ -228,6 +231,7 @@ static YGRefItem *RefFromDict(id raw) {
         r.type = type;
         r.itemId = itemId ?: @"";
         r.name = name ?: @"";
+        r.pic = pic ?: @"";
         r.updatedAt = [NSDate date];
         [self.favorites insertObject:r atIndex:0];
     }
@@ -243,7 +247,8 @@ static YGRefItem *RefFromDict(id raw) {
                           name:(NSString *)name
                           flag:(NSString *)flag
                        episode:(NSString *)episode
-                           url:(NSString *)url {
+                           url:(NSString *)url
+                           pic:(NSString *)pic {
     // 按 源key+itemId 去重：已存在则上移更新；同集重录保留观看进度，换集从零计
     NSTimeInterval preserved = 0;
     for (NSUInteger i = 0; i < self.history.count; i++) {
@@ -264,6 +269,7 @@ static YGRefItem *RefFromDict(id raw) {
     r.flag = flag ?: @"";
     r.detail = episode ?: @"";
     r.url = url ?: @"";
+    r.pic = pic ?: @"";
     r.position = preserved;
     r.updatedAt = [NSDate date];
     [self.history insertObject:r atIndex:0];
