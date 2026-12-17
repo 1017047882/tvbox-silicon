@@ -98,12 +98,20 @@ sed 's/^/    /' "$BUILD/yg_script_smoke.log"
 echo "==> 编译 P1 客户端"
 # 多文件编译：glob 展开 Legacy/P1Client/ObjC/*.m（含 main.m）
 P1_SOURCES=$(ls Legacy/P1Client/ObjC/*.m)
+set +e  # 临时关闭 errexit：编译失败也要把错误写进 report 再退出
 xcrun -sdk iphoneos clang -fobjc-arc -miphoneos-version-min="${MIN_OS}" \
   -framework UIKit -framework AVKit -framework AVFoundation -framework CoreMedia \
   -framework MediaPlayer -framework Foundation \
   -framework ImageIO -framework CoreGraphics -framework Security -lz \
   -IVendor/QuickJS -IVendor/QuickJS/include \
-  ${P1_SOURCES} $QJS_SOURCES -o "$BUILD/YingxiaP1"
+  ${P1_SOURCES} $QJS_SOURCES -o "$BUILD/YingxiaP1" 2>&1 | tee "$BUILD/p1-clang.log"
+P1_CLANG_RC=${PIPESTATUS[0]}
+set -e
+# 失败时把编译器错误并入 report（CI artifact 可据此定位，无需下载 job log）
+if [ "$P1_CLANG_RC" -ne 0 ]; then
+  { echo '## P1 编译失败（clang 输出）'; echo '```text'; cat "$BUILD/p1-clang.log"; echo '```'; } >> "$REPORT"
+  exit 1
+fi
 
 P1_APP="$BUILD/YingxiaP1.app"
 mkdir -p "$P1_APP"
