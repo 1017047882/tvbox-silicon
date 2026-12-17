@@ -100,7 +100,7 @@ echo "==> 编译 P1 客户端"
 P1_SOURCES=$(ls Legacy/P1Client/ObjC/*.m)
 xcrun -sdk iphoneos clang -fobjc-arc -miphoneos-version-min="${MIN_OS}" \
   -framework UIKit -framework AVKit -framework AVFoundation -framework CoreMedia \
-  -framework Foundation \
+  -framework MediaPlayer -framework Foundation \
   -framework ImageIO -framework CoreGraphics -framework Security -lz \
   -IVendor/QuickJS -IVendor/QuickJS/include \
   ${P1_SOURCES} $QJS_SOURCES -o "$BUILD/YingxiaP1"

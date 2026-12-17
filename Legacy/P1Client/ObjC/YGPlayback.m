@@ -1,6 +1,7 @@
 // 倍速播放器实现
 #import "YGPlayback.h"
 #import "YGSniffer.h"
+#import <MediaPlayer/MediaPlayer.h> // MPVolumeView：iOS 禁止直接改系统音量，须经其 slider
 
 static const CGFloat kYGSpeedLevels[6] = {1.0, 1.25, 1.5, 2.0, 0.5, 0.75};
 static const NSInteger kYGSpeedCount = 6;
@@ -11,7 +12,15 @@ static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
 @implementation YGEpisodeContext
 @end
 
-@interface YGPlayerViewController ()
+/// 手势模式（13b：Pan 起点分区决定）
+typedef NS_ENUM(NSInteger, YGGestureMode) {
+    YGGestureModeNone = 0,
+    YGGestureModeSeek,
+    YGGestureModeBrightness,
+    YGGestureModeVolume,
+};
+
+@interface YGPlayerViewController () <UIGestureRecognizerDelegate>
 @property (nonatomic, assign) CGFloat speed;
 @property (nonatomic, assign) BOOL observing;     ///< player KVO（倍速重挂）
 @property (nonatomic, assign) BOOL itemObserving; ///< item KVO（状态/失败）
@@ -26,6 +35,14 @@ static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
 @property (nonatomic, strong) UILabel *toastLabel;     ///< 切集失败轻提示（2.5s 自隐）
 @property (nonatomic, strong, nullable) NSTimer *progressTimer; ///< 观看进度回写（5s 周期）
 @property (nonatomic, assign) BOOL seekDone;           ///< 本 item 是否已执行续播 seek
+
+// 13b 播放器手势
+@property (nonatomic, strong) UILabel *gestureHint;    ///< 手势反馈浮层（seek 秒数/亮度/音量）
+@property (nonatomic, strong) MPVolumeView *volumeView; ///< 隐藏的音量视图，取其 slider 改系统音量
+@property (nonatomic, assign) YGGestureMode gestureMode;
+@property (nonatomic, assign) CGPoint gestureStart;
+@property (nonatomic, assign) NSTimeInterval seekStart;
+@property (nonatomic, assign) CGFloat levelStart;      ///< 手势起始亮度或音量（0~1）
 @end
 
 @implementation YGPlayerViewController
@@ -103,6 +120,140 @@ static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
     self.itemObserving = YES;
 
     [self buildEpisodeBarIfNeeded];
+    [self setupGestures];
+}
+
+#pragma mark - 播放器手势（13b）
+
+/// 挂到 self.view：双击播放/暂停；Pan 起点分区 → 水平 seek / 左侧亮度 / 右侧音量
+- (void)setupGestures {
+    UIView *surface = self.contentOverlayView ?: self.view;
+    surface.userInteractionEnabled = YES;
+
+    UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc]
+        initWithTarget:self action:@selector(handleDoubleTap:)];
+    doubleTap.numberOfTapsRequired = 2;
+    doubleTap.delegate = self; // 与 AVPlayerViewController 自带单击手势共存
+    [surface addGestureRecognizer:doubleTap];
+
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
+        initWithTarget:self action:@selector(handlePan:)];
+    pan.delegate = self;
+    [surface addGestureRecognizer:pan];
+
+    // 手势提示（居中偏上，默认隐藏）
+    self.gestureHint = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 200, 44)];
+    self.gestureHint.center = CGPointMake(self.view.bounds.size.width / 2.0,
+                                          self.view.bounds.size.height / 2.0 - 60.0);
+    self.gestureHint.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin |
+                                        UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    self.gestureHint.font = [UIFont systemFontOfSize:15.0];
+    self.gestureHint.textColor = [UIColor whiteColor];
+    self.gestureHint.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.6];
+    self.gestureHint.layer.cornerRadius = 8.0;
+    self.gestureHint.clipsToBounds = YES;
+    self.gestureHint.textAlignment = NSTextAlignmentCenter;
+    self.gestureHint.hidden = YES;
+    [surface addSubview:self.gestureHint];
+
+    // 系统音量：iOS 不允许直接设 outputVolume，经 MPVolumeView 的 slider 间接设置
+    self.volumeView = [[MPVolumeView alloc] initWithFrame:CGRectMake(-1000, -1000, 1, 1)];
+    self.volumeView.hidden = YES;
+    [self.view addSubview:self.volumeView];
+}
+
+/// 允许播放器系统手势（显示 controls）与本页手势同时识别，互不吞掉
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+
+- (void)handleDoubleTap:(UITapGestureRecognizer *)tap {
+    if (self.player == nil) return;
+    if (self.player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
+        [self.player pause];
+        [self showGestureHint:@"暂停"];
+    } else {
+        [self.player play];
+        [self showGestureHint:@"播放"];
+    }
+}
+
+- (void)handlePan:(UIPanGestureRecognizer *)pan {
+    if (self.player == nil) return;
+    UIView *surface = self.contentOverlayView ?: self.view;
+    CGPoint p = [pan locationInView:surface];
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        self.gestureStart = p;
+        CGFloat w = surface.bounds.size.width;
+        CGPoint delta = [pan translationInView:surface];
+        // 水平位移为主 → seek；垂直为主 → 左侧亮度、右侧音量
+        if (fabs(delta.x) >= fabs(delta.y)) {
+            self.gestureMode = YGGestureModeSeek;
+            self.seekStart = CMTimeGetSeconds(self.player.currentTime);
+        } else {
+            self.gestureMode = (p.x < w / 2.0) ? YGGestureModeBrightness : YGGestureModeVolume;
+            self.levelStart = (self.gestureMode == YGGestureModeBrightness)
+                ? [UIScreen mainScreen].brightness
+                : [self systemVolume];
+        }
+        return;
+    }
+    if (pan.state == UIGestureRecognizerStateChanged || pan.state == UIGestureRecognizerStateEnded) {
+        CGPoint delta = [pan translationInView:surface];
+        CGFloat h = surface.bounds.size.height;
+        if (self.gestureMode == YGGestureModeSeek) {
+            // 全屏宽度对应 120 秒；向右为前进
+            NSTimeInterval target = self.seekStart + (delta.x / MAX(surface.bounds.size.width, 1.0)) * 120.0;
+            CMTime duration = self.item != nil ? self.item.duration : kCMTimeInvalid;
+            if (CMTIME_IS_NUMERIC(duration) && CMTimeGetSeconds(duration) > 0) {
+                target = MAX(0, MIN(target, CMTimeGetSeconds(duration)));
+            } else {
+                target = MAX(0, target); // 直播：只允许向前，不设上界
+            }
+            [self.player seekToTime:CMTimeMakeWithSeconds(target, 600)
+                    toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+            [self showGestureHint:[NSString stringWithFormat:@"%ld:%02ld / %ld:%02ld",
+                (long)target / 60, (long)target % 60,
+                (long)(CMTIME_IS_NUMERIC(duration) ? CMTimeGetSeconds(duration) : 0) / 60,
+                (long)(CMTIME_IS_NUMERIC(duration) ? CMTimeGetSeconds(duration) : 0) % 60]];
+        } else if (self.gestureMode == YGGestureModeBrightness) {
+            CGFloat level = MAX(0.0, MIN(1.0, self.levelStart - delta.y / MAX(h, 1.0)));
+            [UIScreen mainScreen].brightness = level;
+            [self showGestureHint:[NSString stringWithFormat:@"亮度 %ld%%", (long)(level * 100)]];
+        } else if (self.gestureMode == YGGestureModeVolume) {
+            CGFloat level = MAX(0.0, MIN(1.0, self.levelStart - delta.y / MAX(h, 1.0)));
+            [self setSystemVolume:level];
+            [self showGestureHint:[NSString stringWithFormat:@"音量 %ld%%", (long)(level * 100)]];
+        }
+        if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+            self.gestureMode = YGGestureModeNone;
+            [self performSelector:@selector(hideGestureHint) withObject:nil afterDelay:0.8];
+        }
+    }
+}
+
+- (CGFloat)systemVolume {
+    return (CGFloat)[AVAudioSession sharedInstance].outputVolume;
+}
+
+- (void)setSystemVolume:(CGFloat)level {
+    // MPVolumeView 的 volumeSlider 必须在视图层级里才生效；子视图里找一次并缓存
+    UISlider *slider = nil;
+    for (UIView *v in self.volumeView.subviews) {
+        if ([v isKindOfClass:[UISlider class]]) { slider = (UISlider *)v; break; }
+    }
+    if (slider != nil) [slider setValue:level animated:NO];
+}
+
+- (void)showGestureHint:(NSString *)text {
+    self.gestureHint.text = text;
+    self.gestureHint.hidden = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideGestureHint) object:nil];
+}
+
+- (void)hideGestureHint {
+    self.gestureHint.hidden = YES;
 }
 
 /// 屏幕常亮（观看时不要自动锁屏）；离开时恢复系统默认并停进度回写

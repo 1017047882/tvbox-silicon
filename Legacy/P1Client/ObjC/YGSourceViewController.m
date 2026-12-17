@@ -13,6 +13,7 @@
 #import "YGCmsClient.h"
 #import "YGSpiderClient.h"
 #import "YGBilibili.h"
+#import "YGGlobalSearchViewController.h"
 
 #pragma mark - 海报网格 cell（上游 DiscoverBrowse tile 版式）
 
@@ -237,7 +238,8 @@
     UIToolbar *toolbar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 44)];
     UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
     UIBarButtonItem *sub = [[UIBarButtonItem alloc] initWithTitle:@"订阅导入" style:UIBarButtonItemStylePlain target:self action:@selector(importSubscriptionTapped)];
-    toolbar.items = @[flex, sub, flex];
+    UIBarButtonItem *globalSearch = [[UIBarButtonItem alloc] initWithTitle:@"全局搜索" style:UIBarButtonItemStylePlain target:self action:@selector(globalSearchTapped)];
+    toolbar.items = @[flex, sub, flex, globalSearch, flex];
     self.tableView.tableFooterView = toolbar;
     [[self store] loadIfNeeded];
 }
@@ -459,6 +461,11 @@
 }
 
 /// 站内搜索：输入关键词 → 复用视频列表页的搜索模式
+- (void)globalSearchTapped {
+    YGGlobalSearchViewController *search = [[YGGlobalSearchViewController alloc] init];
+    [self.navigationController pushViewController:search animated:YES];
+}
+
 - (void)searchTapped {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"站内搜索"
         message:[NSString stringWithFormat:@"在「%@」内搜索", self.source.name]
