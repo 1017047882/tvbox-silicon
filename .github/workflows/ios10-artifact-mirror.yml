@@ -1,0 +1,43 @@
+name: iOS 10 IPA mirror (commit to ios10-builds)
+
+# 产物镜像：本机到 GitHub 产物存储（*.blob.core.windows.net）的下载通道长期 TLS 重置，
+# 而 git over HTTPS 一直可用。此工作流跑同一打包脚本后，把 IPA 与 report.md 直接
+# commit 到 ios10-builds 分支；本地 `git fetch origin ios10-builds` 即可取包。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    name: Build and mirror IPAs to ios10-builds
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Build and package IPAs
+        shell: bash
+        run: bash Scripts/package-ios10-probe.sh
+
+      - name: Mirror build outputs to ios10-builds branch
+        shell: bash
+        run: |
+          git config user.name "ci-mirror"
+          git config user.email "ci-mirror@users.noreply.github.com"
+          BR=ios10-builds
+          git fetch origin "$BR" || true
+          git checkout -B "$BR" "origin/$BR" 2>/dev/null || git checkout -B "$BR"
+          DEST="ci-artifacts/run-${{ github.run_number }}"
+          mkdir -p "$DEST"
+          cp build/ios10-probe/*.ipa build/ios10-probe/report.md "$DEST/"
+          git add "$DEST"
+          if git diff --cached --quiet; then
+            echo "nothing new to mirror"
+          else
+            git commit -m "mirror run ${{ github.run_number }} (head ${{ github.sha }})"
+            git push origin "$BR"
+          fi
