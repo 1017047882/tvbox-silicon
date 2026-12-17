@@ -38,6 +38,20 @@ NS_ASSUME_NONNULL_BEGIN
 /// 观看进度回写（每 5 秒；详情页落历史；直播/切集新集自动从零计）
 @property (nonatomic, copy, nullable) void (^onProgressChanged)(NSString *episodeName, double seconds);
 
+#pragma mark - 播放偏好（设置页与播放器共用，NSUserDefaults 持久化）
+
+/// 倍速档位（1.0 / 1.25 / 1.5 / 2.0 / 0.5 / 0.75）
++ (NSArray<NSNumber *> *)speedLevels;
+/// 默认倍速；播放器内切换档位也会写回（下次进入播放器沿用）
++ (CGFloat)defaultSpeed;
++ (void)setDefaultSpeed:(CGFloat)speed;
+/// 播放器手势开关（双击播放/暂停，滑动 seek/亮度/音量）；默认开
++ (BOOL)gesturesEnabled;
++ (void)setGesturesEnabled:(BOOL)enabled;
+/// 历史续播开关（起播自动跳到上次进度）；默认开
++ (BOOL)resumeEnabled;
++ (void)setResumeEnabled:(BOOL)enabled;
+
 @end
 
 NS_ASSUME_NONNULL_END

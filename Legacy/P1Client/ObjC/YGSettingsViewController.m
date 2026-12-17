@@ -1,21 +1,37 @@
-// 设置页：辅助服务端地址（可选）与连接测试 + 数据管理 + 关于。
+// 设置页：播放偏好（默认倍速/手势/续播）+ 辅助服务端地址与连接测试 + 数据管理 + 关于。
 // 明确告知：Tier 0 直连不依赖服务端，服务器关闭时全部核心功能可用；
 // 服务端仅提供聚合搜索/缓存/TLS 兜底等加速能力（以及 P2 的 JS/JAR/Spider 源执行）。
 
 #import <UIKit/UIKit.h>
+#import <math.h>
 #import "YGSettingsViewController.h"
 #import "YGStore.h"
 #import "YGImageStore.h"
 #import "YGModels.h"
 #import "YGUIHelpers.h"
+#import "YGPlayback.h"
+
+/// 分区与行布局（13d 重构为显式枚举，避免魔法数字错位）：
+///   0 播放设置：0 默认倍速 / 1 播放手势 / 2 历史续播
+///   1 辅助服务端（可选）：0 服务端地址 / 1 测试连接
+///   2 数据管理：0 清图片缓存 / 1 清观看历史 / 2 清收藏 / 3 重置全部配置
+///   3 关于：0 App 版本 / 1 设备
+///   4 架构说明：0 固定说明行
+typedef NS_ENUM(NSInteger, YGSettingsSection) {
+    YGSettingsSectionPlayback = 0,
+    YGSettingsSectionServer   = 1,
+    YGSettingsSectionData     = 2,
+    YGSettingsSectionAbout    = 3,
+    YGSettingsSectionNotes    = 4,
+};
+
+/// 开关 cell 的 UISwitch tag（cell 复用，靠 tag 区分动作）
+typedef NS_ENUM(NSInteger, YGSwitchTag) {
+    YGSwitchTagGestures = 7001,
+    YGSwitchTagResume   = 7002,
+};
 
 @implementation YGSettingsViewController
-
-// 行布局：
-//   section 0（辅助服务端，可选）：0 服务端地址 / 1 测试连接
-//   section 1（数据管理）：0 清图片缓存 / 1 清观看历史 / 2 清收藏 / 3 重置全部配置
-//   section 2（关于）：0 App 版本 / 1 设备信息
-//   section 3（说明）：一行固定说明
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -30,33 +46,41 @@
 #pragma mark - 数据源
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 4;
+    return 5;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
-        case 0: return 2;
-        case 1: return 4;
-        case 2: return 2;
-        default: return 1;
+        case YGSettingsSectionPlayback: return 3;
+        case YGSettingsSectionServer:   return 2;
+        case YGSettingsSectionData:     return 4;
+        case YGSettingsSectionAbout:    return 2;
+        default:                        return 1;
     }
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
-        case 0:  return @"辅助服务端（可选）";
-        case 1:  return @"数据管理";
-        case 2:  return @"关于";
-        default: return @"架构说明";
+        case YGSettingsSectionPlayback: return @"播放设置";
+        case YGSettingsSectionServer:   return @"辅助服务端（可选）";
+        case YGSettingsSectionData:     return @"数据管理";
+        case YGSettingsSectionAbout:    return @"关于";
+        default:                        return @"架构说明";
     }
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
-        case 0:  return @"填写 AssistServer 地址（如 http://192.168.1.10:8787）。留空表示不使用服务端，功能不受影响。";
-        case 1:  return nil;
-        case 2:  return nil;
-        default: return @"CMS XML/JSON 源、直播源、直链由客户端直接解析（Tier 0）；JS/JAR 等复杂源需服务端（P2 接入）。";
+        case YGSettingsSectionPlayback:
+            return @"播放手势：双击播放/暂停，横向滑动快进快退，竖滑左侧亮度、右侧音量。关闭历史续播后每次从片头播放。";
+        case YGSettingsSectionServer:
+            return @"填写 AssistServer 地址（如 http://192.168.1.10:8787）。留空表示不使用服务端，功能不受影响。";
+        case YGSettingsSectionData:
+            return nil;
+        case YGSettingsSectionAbout:
+            return nil;
+        default:
+            return @"CMS XML/JSON 源、直播源、直链由客户端直接解析（Tier 0）；JS/JAR 等复杂源需服务端（P2 接入）。";
     }
 }
 
@@ -69,52 +93,91 @@
     }
     YGStyleDarkCell(cell);
     cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.accessoryView = nil; // 复用保护：上一行若挂了 UISwitch 需摘掉
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
 
-    if (indexPath.section == 0) {
-        if (indexPath.row == 0) {
-            cell.textLabel.text = @"服务端地址";
-            NSString *server = [YGStore sharedStore].serverBaseURL;
-            cell.detailTextLabel.text = server.length ? server : @"未设置";
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else {
-            cell.textLabel.text = @"测试连接";
-            cell.detailTextLabel.text = @"GET /health";
+    switch (indexPath.section) {
+        case YGSettingsSectionPlayback: {
+            if (indexPath.row == 0) {
+                cell.textLabel.text = @"默认播放倍速";
+                cell.detailTextLabel.text = [self speedTitle:[YGPlayerViewController defaultSpeed]];
+                cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            } else {
+                UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
+                sw.onTintColor = [UIColor colorWithRed:0.20 green:0.50 blue:0.95 alpha:1.0];
+                [sw addTarget:self action:@selector(prefSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+                if (indexPath.row == 1) {
+                    cell.textLabel.text = @"播放手势";
+                    sw.tag = YGSwitchTagGestures;
+                    sw.on = [YGPlayerViewController gesturesEnabled];
+                } else {
+                    cell.textLabel.text = @"历史续播";
+                    sw.tag = YGSwitchTagResume;
+                    sw.on = [YGPlayerViewController resumeEnabled];
+                }
+                cell.detailTextLabel.text = nil;
+                cell.accessoryView = sw;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            }
+            break;
         }
-    } else if (indexPath.section == 1) {
-        static NSArray<NSString *> *titles;
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{
-            titles = @[@"清图片缓存", @"清观看历史", @"清收藏", @"重置全部配置"];
-        });
-        cell.textLabel.text = titles[indexPath.row];
-        if (indexPath.row == 3) cell.textLabel.textColor = [UIColor redColor]; // 危险项标红
-        cell.detailTextLabel.text = nil;
-    } else if (indexPath.section == 2) {
-        if (indexPath.row == 0) {
-            NSDictionary *info = [NSBundle mainBundle].infoDictionary;
-            cell.textLabel.text = @"App 版本";
-            cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ (build %@)",
-                                         info[@"CFBundleShortVersionString"], info[@"CFBundleVersion"]];
-        } else {
-            cell.textLabel.text = @"设备";
-            cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · iOS %@",
-                                         [UIDevice currentDevice].model, [UIDevice currentDevice].systemVersion];
+        case YGSettingsSectionServer: {
+            if (indexPath.row == 0) {
+                cell.textLabel.text = @"服务端地址";
+                NSString *server = [YGStore sharedStore].serverBaseURL;
+                cell.detailTextLabel.text = server.length ? server : @"未设置";
+                cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            } else {
+                cell.textLabel.text = @"测试连接";
+                cell.detailTextLabel.text = @"GET /health";
+            }
+            break;
         }
-    } else {
-        cell.textLabel.numberOfLines = 0;
-        cell.textLabel.text = @"直连优先：关闭服务端不影响源解析与播放。";
-        cell.detailTextLabel.text = nil;
+        case YGSettingsSectionData: {
+            static NSArray<NSString *> *titles;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{
+                titles = @[@"清图片缓存", @"清观看历史", @"清收藏", @"重置全部配置"];
+            });
+            cell.textLabel.text = titles[indexPath.row];
+            if (indexPath.row == 3) cell.textLabel.textColor = [UIColor redColor]; // 危险项标红
+            cell.detailTextLabel.text = nil;
+            break;
+        }
+        case YGSettingsSectionAbout: {
+            if (indexPath.row == 0) {
+                NSDictionary *info = [NSBundle mainBundle].infoDictionary;
+                cell.textLabel.text = @"App 版本";
+                cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ (build %@)",
+                                             info[@"CFBundleShortVersionString"], info[@"CFBundleVersion"]];
+            } else {
+                cell.textLabel.text = @"设备";
+                cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · iOS %@",
+                                             [UIDevice currentDevice].model, [UIDevice currentDevice].systemVersion];
+            }
+            break;
+        }
+        default: {
+            cell.textLabel.numberOfLines = 0;
+            cell.textLabel.text = @"直连优先：关闭服务端不影响源解析与播放。";
+            cell.detailTextLabel.text = nil;
+            break;
+        }
     }
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 0 && indexPath.row == 0) {
-        [self editServerTapped];
-    } else if (indexPath.section == 0 && indexPath.row == 1) {
-        [self testConnectionTapped];
-    } else if (indexPath.section == 1) {
+    if (indexPath.section == YGSettingsSectionPlayback) {
+        if (indexPath.row == 0) [self speedTappedAtIndexPath:indexPath];
+    } else if (indexPath.section == YGSettingsSectionServer) {
+        if (indexPath.row == 0) {
+            [self editServerTapped];
+        } else {
+            [self testConnectionTapped];
+        }
+    } else if (indexPath.section == YGSettingsSectionData) {
         // case 体统一加花括号：ARC 下块捕获变量的作用域隔离，避免跨 case 跳转报错
         switch (indexPath.row) {
             case 0: {
@@ -145,14 +208,55 @@
                 break;
             }
             default: {
-                [self confirmTitle:@"重置全部配置" message:@"⚠️ 将删除全部源、直播源、收藏、历史与服务端地址，恢复出厂状态。请确认已备份订阅地址。" handler:^{
+                [self confirmTitle:@"重置全部配置" message:@"⚠️ 将删除全部源、直播源、收藏、历史与服务端地址，并恢复播放偏好默认值。请确认已备份订阅地址。" handler:^{
                     [self resetAll];
                 }];
                 break;
             }
         }
     }
-    // section 2（关于）与 section 3（说明）无交互
+    // 关于与架构说明无交互
+}
+
+#pragma mark - 播放偏好
+
+- (NSString *)speedTitle:(CGFloat)speed {
+    return [NSString stringWithFormat:@"%.2gx", speed];
+}
+
+- (void)prefSwitchChanged:(UISwitch *)sender {
+    if (sender.tag == YGSwitchTagGestures) {
+        [YGPlayerViewController setGesturesEnabled:sender.on];
+    } else if (sender.tag == YGSwitchTagResume) {
+        [YGPlayerViewController setResumeEnabled:sender.on];
+    }
+}
+
+/// 默认倍速选择：actionSheet 列出全部档位并标出当前档（iPad 需 popover 锚点）
+- (void)speedTappedAtIndexPath:(NSIndexPath *)indexPath {
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"默认播放倍速"
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    CGFloat current = [YGPlayerViewController defaultSpeed];
+    for (NSNumber *level in [YGPlayerViewController speedLevels]) {
+        CGFloat v = level.doubleValue;
+        NSString *title = [NSString stringWithFormat:@"%@%@", [self speedTitle:v],
+                           fabs(v - current) < 0.001 ? @"  ✓" : @""];
+        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [YGPlayerViewController setDefaultSpeed:v];
+            [self.tableView reloadData];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:indexPath];
+    UIPopoverPresentationController *pop = sheet.popoverPresentationController;
+    if (pop != nil) {
+        pop.sourceView = cell ?: self.tableView;
+        pop.sourceRect = cell != nil ? cell.bounds
+                                     : CGRectMake(self.tableView.bounds.size.width / 2.0,
+                                                  self.tableView.bounds.size.height / 2.0, 1.0, 1.0);
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
 }
 
 #pragma mark - 数据管理动作
@@ -167,7 +271,7 @@
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-/// 恢复出厂：清空内存态 + 删除配置文件（下次启动重建空配置）
+/// 恢复出厂：清空内存态 + 删除配置文件（下次启动重建空配置）+ 播放偏好恢复默认
 - (void)resetAll {
     YGStore *store = [YGStore sharedStore];
     [store.sources removeAllObjects];
@@ -178,6 +282,9 @@
     store.serverBaseURL = nil;
     [store save];
     [[YGImageStore shared] clearCache];
+    [YGPlayerViewController setDefaultSpeed:1.0];
+    [YGPlayerViewController setGesturesEnabled:YES];
+    [YGPlayerViewController setResumeEnabled:YES];
     [self showNotice:@"已重置全部配置"];
     [self.tableView reloadData];
 }

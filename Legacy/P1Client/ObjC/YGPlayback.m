@@ -6,6 +6,8 @@
 static const CGFloat kYGSpeedLevels[6] = {1.0, 1.25, 1.5, 2.0, 0.5, 0.75};
 static const NSInteger kYGSpeedCount = 6;
 static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
+static NSString * const kYGGesturesDefaultsKey = @"yg.playback.gestures";
+static NSString * const kYGResumeDefaultsKey = @"yg.playback.resume";
 
 #pragma mark - 剧集上下文
 
@@ -47,6 +49,43 @@ typedef NS_ENUM(NSInteger, YGGestureMode) {
 
 @implementation YGPlayerViewController
 
+#pragma mark - 播放偏好
+
++ (NSArray<NSNumber *> *)speedLevels {
+    NSMutableArray<NSNumber *> *levels = [NSMutableArray arrayWithCapacity:kYGSpeedCount];
+    for (NSInteger i = 0; i < kYGSpeedCount; i++) {
+        [levels addObject:@(kYGSpeedLevels[i])];
+    }
+    return levels;
+}
+
++ (CGFloat)defaultSpeed {
+    NSNumber *saved = [[NSUserDefaults standardUserDefaults] objectForKey:kYGSpeedDefaultsKey];
+    return saved.doubleValue > 0 ? saved.doubleValue : 1.0;
+}
+
++ (void)setDefaultSpeed:(CGFloat)speed {
+    [[NSUserDefaults standardUserDefaults] setObject:@(speed) forKey:kYGSpeedDefaultsKey];
+}
+
++ (BOOL)gesturesEnabled {
+    id value = [[NSUserDefaults standardUserDefaults] objectForKey:kYGGesturesDefaultsKey];
+    return value == nil ? YES : [value boolValue];
+}
+
++ (void)setGesturesEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kYGGesturesDefaultsKey];
+}
+
++ (BOOL)resumeEnabled {
+    id value = [[NSUserDefaults standardUserDefaults] objectForKey:kYGResumeDefaultsKey];
+    return value == nil ? YES : [value boolValue];
+}
+
++ (void)setResumeEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kYGResumeDefaultsKey];
+}
+
 - (instancetype)initWithURLString:(NSString *)urlString title:(NSString *)title {
     return [self initWithURLString:urlString title:title context:nil];
 }
@@ -60,8 +99,7 @@ typedef NS_ENUM(NSInteger, YGGestureMode) {
         [YGSniffer cancelActiveSniff];
         self.title = title ?: @"";
         _context = context;
-        NSNumber *saved = [[NSUserDefaults standardUserDefaults] objectForKey:kYGSpeedDefaultsKey];
-        _speed = saved.doubleValue > 0 ? saved.doubleValue : 1.0;
+        _speed = [[self class] defaultSpeed];
 
         NSURL *url = [NSURL URLWithString:urlString ?: @""];
         if (url != nil && url.host.length > 0) {
@@ -127,6 +165,7 @@ typedef NS_ENUM(NSInteger, YGGestureMode) {
 
 /// 挂到 self.view：双击播放/暂停；Pan 起点分区 → 水平 seek / 左侧亮度 / 右侧音量
 - (void)setupGestures {
+    if (![[self class] gesturesEnabled]) return; // 设置页关闭手势：不挂识别器与提示浮层
     UIView *surface = self.contentOverlayView ?: self.view;
     surface.userInteractionEnabled = YES;
 
@@ -169,7 +208,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 }
 
 - (void)handleDoubleTap:(UITapGestureRecognizer *)tap {
-    if (self.player == nil) return;
+    if (self.player == nil || ![[self class] gesturesEnabled]) return;
     if (self.player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
         [self.player pause];
         [self showGestureHint:@"暂停"];
@@ -180,7 +219,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
-    if (self.player == nil) return;
+    if (self.player == nil || ![[self class] gesturesEnabled]) return;
     UIView *surface = self.contentOverlayView ?: self.view;
     CGPoint p = [pan locationInView:surface];
     if (pan.state == UIGestureRecognizerStateBegan) {
@@ -473,7 +512,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.item.status == AVPlayerItemStatusReadyToPlay) {
                 // 历史续播：起播位置 seek（>5s 才有意义；切集新集 startPosition 已归零跳过）
-                if (!self.seekDone && self.startPosition > 5.0) {
+                if (!self.seekDone && self.startPosition > 5.0 && [[self class] resumeEnabled]) {
                     self.seekDone = YES;
                     [self.player seekToTime:CMTimeMakeWithSeconds(self.startPosition, 600)
                             toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
@@ -499,7 +538,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
         if (kYGSpeedLevels[i] == self.speed) { idx = i; break; }
     }
     self.speed = kYGSpeedLevels[(idx + 1) % kYGSpeedCount];
-    [[NSUserDefaults standardUserDefaults] setObject:@(self.speed) forKey:kYGSpeedDefaultsKey];
+    [[self class] setDefaultSpeed:self.speed];
     self.navigationItem.rightBarButtonItem.title = [self speedLabel];
     // 播放中直接生效；暂停/未播放时仅记住档位，恢复播放由 KVO 重挂
     if (self.player != nil && self.player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
