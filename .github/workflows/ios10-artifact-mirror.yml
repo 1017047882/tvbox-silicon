@@ -24,6 +24,7 @@ jobs:
         run: bash Scripts/package-ios10-probe.sh
 
       - name: Mirror build outputs to ios10-builds branch
+        if: always() # 失败也要把 report.md（含 clang 错误）镜像下来供诊断
         shell: bash
         run: |
           git config user.name "ci-mirror"
@@ -33,8 +34,9 @@ jobs:
           git checkout -B "$BR" "origin/$BR" 2>/dev/null || git checkout -B "$BR"
           DEST="ci-artifacts/run-${{ github.run_number }}"
           mkdir -p "$DEST"
-          cp build/ios10-probe/*.ipa build/ios10-probe/report.md "$DEST/"
-          git add "$DEST"
+          cp build/ios10-probe/report.md "$DEST/" 2>/dev/null || echo '(report missing)'
+          cp build/ios10-probe/*.ipa "$DEST/" 2>/dev/null || echo '(ipa missing)'
+          git add -A "$DEST"
           if git diff --cached --quiet; then
             echo "nothing new to mirror"
           else

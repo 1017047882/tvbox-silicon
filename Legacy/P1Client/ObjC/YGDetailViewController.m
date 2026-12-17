@@ -441,42 +441,45 @@
         __strong typeof(wself) sself = wself;
         if (sself == nil) return;
         if (error != nil || (url.length == 0 && !needsParse)) {
-            [sself showBusy:NO];
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"播放解析失败"
-                message:error.localizedDescription ?: @"未取得播放地址" preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-            [sself presentViewController:alert animated:YES completion:nil];
+            NSString *message = error.localizedDescription ?: @"未取得播放地址";
+            [sself closeBusyThen:^{
+                [sself showAlertTitle:@"播放解析失败" message:message];
+            }];
             return;
         }
         if (needsParse) {
             // 嗅探线路：保持「解析播放地址…」提示直至捕获或超时（批次 12l）
             NSString *page = url;
             [sself sniffPlayURL:page completion:^(NSString *playURL, NSError *serr) {
-                [sself showBusy:NO];
                 if (serr != nil || playURL.length == 0) {
-                    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"嗅探失败"
-                        message:serr.localizedDescription ?: @"未捕获视频地址" preferredStyle:UIAlertControllerStyleAlert];
-                    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-                    [sself presentViewController:alert animated:YES completion:nil];
+                    NSString *message = serr.localizedDescription ?: @"未捕获视频地址";
+                    [sself closeBusyThen:^{
+                        [sself showAlertTitle:@"嗅探失败" message:message];
+                    }];
                     return;
                 }
                 // 记录观看历史（嗅探到的真实地址）
                 [sself recordHistoryForFlag:flag episode:epName url:playURL];
-                YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:playURL
-                    title:epName.length ? epName : sself.detail.name context:context];
-                [sself attachEpisodeHistoryCallback:player flag:flag];
-                [sself.navigationController pushViewController:player animated:YES];
+                [sself closeBusyThen:^{
+                    YGPlayerViewController *player = [[YGPlayerViewController alloc]
+                        initWithURLString:playURL
+                        title:epName.length ? epName : sself.detail.name context:context];
+                    [sself attachEpisodeHistoryCallback:player flag:flag];
+                    [sself.navigationController pushViewController:player animated:YES];
+                }];
             }];
             return;
         }
         // 记录观看历史（真实地址，历史 Tab 直接续播）
-        [sself showBusy:NO];
-        [sself recordHistoryForFlag:flag episode:epName url:url];
-
-        YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:url
-            title:epName.length ? epName : sself.detail.name context:context];
-        [sself attachEpisodeHistoryCallback:player flag:flag];
-        [sself.navigationController pushViewController:player animated:YES];
+        NSString *resolvedURL = url;
+        [sself closeBusyThen:^{
+            [sself recordHistoryForFlag:flag episode:epName url:resolvedURL];
+            YGPlayerViewController *player = [[YGPlayerViewController alloc]
+                initWithURLString:resolvedURL
+                title:epName.length ? epName : sself.detail.name context:context];
+            [sself attachEpisodeHistoryCallback:player flag:flag];
+            [sself.navigationController pushViewController:player animated:YES];
+        }];
     }];
 }
 
@@ -488,23 +491,25 @@
         handler:^(NSString *url, NSDictionary *headers, NSError *error) {
         __strong typeof(wself) sself = wself;
         if (sself == nil) return;
-        [sself showBusy:NO];
         if (error != nil || url.length == 0) {
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"播放解析失败"
-                message:error.localizedDescription ?: @"未取得播放地址" preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-            [sself presentViewController:alert animated:YES completion:nil];
+            NSString *message = error.localizedDescription ?: @"未取得播放地址";
+            [sself closeBusyThen:^{
+                [sself showAlertTitle:@"播放解析失败" message:message];
+            }];
             return;
         }
         // 记录观看历史：B 站记分 P 地址（"<aid>_<cid>"），CDN 直链几分钟即过期，
         // 续播时按地址重 resolve（播放链路走回环代理，此处只落库标记地址）
         [sself recordHistoryForFlag:@"B站" episode:epName url:epMark];
 
-        YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:url
-            title:epName.length ? epName : sself.detail.name context:context];
-        player.danmakuMark = epMark; // "<aid>_<cid>"：弹幕开关开启时自动拉取
-        [sself attachEpisodeHistoryCallback:player flag:@"B站"];
-        [sself.navigationController pushViewController:player animated:YES];
+        [sself closeBusyThen:^{
+            YGPlayerViewController *player = [[YGPlayerViewController alloc]
+                initWithURLString:url
+                title:epName.length ? epName : sself.detail.name context:context];
+            player.danmakuMark = epMark; // "<aid>_<cid>"：弹幕开关开启时自动拉取
+            [sself attachEpisodeHistoryCallback:player flag:@"B站"];
+            [sself.navigationController pushViewController:player animated:YES];
+        }];
     }];
 }
 
@@ -517,9 +522,29 @@
         // 1GB 设备：仅文字提示，不加转轮动画
         alert.view.tag = 0x5947; // 'YG'
         [self presentViewController:alert animated:YES completion:nil];
-    } else {
-        [self.presentedViewController dismissViewControllerAnimated:YES completion:nil];
     }
+}
+
+/// 关闭解析弹窗后在 completion 里执行后续动作。
+/// 关键（批次 15a）：iOS 10 上 dismiss 动画进行中调用 presentViewController / pushViewController
+/// 会被静默丢弃——错误弹窗根本弹不出来，表现为「解析弹窗一闪就没、停在详情页」。
+/// 所有 showBusy 之后的弹窗/跳转必须经本方法排队。
+- (void)closeBusyThen:(void (^)(void))action {
+    UIViewController *presented = self.presentedViewController;
+    BOOL isBusy = presented != nil && presented.view.tag == 0x5947;
+    if (!isBusy) {
+        if (action != nil) action(); // 弹窗已不在（超时/被其他流程收尾）：直接执行
+        return;
+    }
+    [presented dismissViewControllerAnimated:YES completion:action];
+}
+
+/// 统一错误弹窗（resolve 失败原因必须可见，禁止静默吞错）
+- (void)showAlertTitle:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+        message:message ?: @"未知错误" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 /// 续播上次记录的集（重记历史刷新时间戳）

@@ -141,7 +141,18 @@ static NSString *BiliMD5Hex(NSString *text) {
     }
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:(data ?: [NSData data]) options:0 error:NULL];
     if (reply == nil) {
-        if (error != NULL) *error = YGError(YGErrorCodeParse, @"应答不是 JSON");
+        // 非 JSON（如 -352 风控 HTML 挑战页）：附状态码与响应开头片段，真机可直接看到原因
+        NSString *snippet = @"";
+        if (data.length > 0) {
+            NSData *head = [data subdataWithRange:NSMakeRange(0, MIN(120, data.length))];
+            NSString *raw = [[NSString alloc] initWithData:head encoding:NSUTF8StringEncoding];
+            raw = raw ?: @"(非 UTF-8)";
+            // 折叠空白，弹窗里保持一行可读
+            raw = [raw stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+            snippet = [NSString stringWithFormat:@"\n响应开头: %@", raw];
+        }
+        if (error != NULL) *error = YGError(YGErrorCodeParse,
+            [NSString stringWithFormat:@"应答不是 JSON (HTTP %ld)%@", (long)status, snippet]);
         return nil;
     }
     return reply;
@@ -497,9 +508,11 @@ static YGVideoItem *BiliVideo(id raw) {
             if ([path.lowercaseString hasSuffix:@".mp4"]) { url = full; break; }
         }
         if (url.length == 0) {
+            NSString *reason = durl.count
+                ? @"B 站返回的是 FLV/DASH 流，无可播放的 MP4 分段"
+                : @"未取得播放地址（可能需要登录或地区受限）";
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (handler) handler(nil, YGBiliMediaHeaders(), YGError(YGErrorCodeUpstream,
-                    durl.count ? @"B 站返回的是 FLV 流，无可播放的 MP4 分段" : @"未取得播放地址（可能需要登录或地区受限）"));
+                if (handler) handler(nil, YGBiliMediaHeaders(), YGError(YGErrorCodeUpstream, reason));
             });
             return;
         }
