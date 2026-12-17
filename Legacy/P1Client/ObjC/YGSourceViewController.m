@@ -277,7 +277,7 @@
     if (source.type != 0 && source.type != 1 &&
         ![YGSpiderClient supportsSource:source] && ![YGBilibiliClient supportsSource:source]) {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"暂不支持直连"
-            message:@"该源类型（JS/JAR/Spider）需辅助服务端执行，将在 P2 接入。"
+            message:@"该源类型（JAR/Python 等）需辅助服务端执行，将在 P2 接入。内置 JS 源可直接添加。"
             preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];

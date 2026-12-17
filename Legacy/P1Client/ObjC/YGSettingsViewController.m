@@ -81,7 +81,7 @@ typedef NS_ENUM(NSInteger, YGSwitchTag) {
         case YGSettingsSectionAbout:
             return nil;
         default:
-            return @"CMS XML/JSON 源、直播源、直链由客户端直接解析（Tier 0）；JS/JAR 等复杂源需服务端（P2 接入）。";
+            return @"CMS XML/JSON 源、直播源、直链与内置 JS 源由客户端直接解析（Tier 0）；JAR/Python 等运行时需服务端（P2 接入）。";
     }
 }
 
