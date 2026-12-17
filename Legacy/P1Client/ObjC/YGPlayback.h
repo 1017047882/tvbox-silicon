@@ -38,6 +38,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 观看进度回写（每 5 秒；详情页落历史；直播/切集新集自动从零计）
 @property (nonatomic, copy, nullable) void (^onProgressChanged)(NSString *episodeName, double seconds);
 
+/// 弹幕来源标记（B 站 "<aid>_<cid>"）；弹幕开关开启且本属性非空时自动拉取
+@property (nonatomic, copy, nullable) NSString *danmakuMark;
+
 #pragma mark - 播放偏好（设置页与播放器共用，NSUserDefaults 持久化）
 
 /// 倍速档位（1.0 / 1.25 / 1.5 / 2.0 / 0.5 / 0.75）
@@ -54,6 +57,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 自绘播放控制条（播放/暂停 + 进度拖动 + 时间），默认开；关闭则仅用系统控制
 + (BOOL)controlBarEnabled;
 + (void)setControlBarEnabled:(BOOL)enabled;
+/// 弹幕开关（实验功能，默认关；仅 B 站源生效，自绘渲染无上游弹幕库）
++ (BOOL)danmakuEnabled;
++ (void)setDanmakuEnabled:(BOOL)enabled;
 
 @end
 

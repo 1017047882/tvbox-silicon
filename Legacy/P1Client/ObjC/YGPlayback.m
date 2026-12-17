@@ -1,6 +1,7 @@
 // 倍速播放器实现
 #import "YGPlayback.h"
 #import "YGSniffer.h"
+#import "YGDanmaku.h"
 #import <MediaPlayer/MediaPlayer.h> // MPVolumeView：iOS 禁止直接改系统音量，须经其 slider
 
 static const CGFloat kYGSpeedLevels[6] = {1.0, 1.25, 1.5, 2.0, 0.5, 0.75};
@@ -9,6 +10,7 @@ static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
 static NSString * const kYGGesturesDefaultsKey = @"yg.playback.gestures";
 static NSString * const kYGResumeDefaultsKey = @"yg.playback.resume";
 static NSString * const kYGControlBarDefaultsKey = @"yg.playback.controlbar";
+static NSString * const kYGDanmakuDefaultsKey = @"yg.playback.danmaku";
 
 #pragma mark - 剧集上下文
 
@@ -56,6 +58,11 @@ typedef NS_ENUM(NSInteger, YGGestureMode) {
 @property (nonatomic, assign) BOOL sliderDragging;       ///< 拖动中暂停回写
 @property (nonatomic, strong, nullable) UITapGestureRecognizer *doubleTapRecognizer; ///< 供单击等待双击失败
 @property (nonatomic, strong, nullable) UITapGestureRecognizer *barToggleTap;        ///< 单击显示/隐藏控制条
+
+// 14a 弹幕（实验）与 14b 睡眠定时
+@property (nonatomic, strong, nullable) YGDanmakuEngine *engine;    ///< 弹幕引擎（开关开且 mark 非空时创建）
+@property (nonatomic, strong, nullable) NSTimer *sleepTimer;        ///< 睡眠定时
+@property (nonatomic, assign) NSInteger sleepIndex;                 ///< 0 关 / 1 15m / 2 30m / 3 60m
 @end
 
 @implementation YGPlayerViewController
@@ -104,6 +111,15 @@ typedef NS_ENUM(NSInteger, YGGestureMode) {
 
 + (void)setControlBarEnabled:(BOOL)enabled {
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kYGControlBarDefaultsKey];
+}
+
++ (BOOL)danmakuEnabled {
+    id value = [[NSUserDefaults standardUserDefaults] objectForKey:kYGDanmakuDefaultsKey];
+    return value == nil ? NO : [value boolValue]; // 实验功能默认关
+}
+
++ (void)setDanmakuEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kYGDanmakuDefaultsKey];
 }
 
 - (instancetype)initWithURLString:(NSString *)urlString title:(NSString *)title {
@@ -180,7 +196,69 @@ typedef NS_ENUM(NSInteger, YGGestureMode) {
     [self buildEpisodeBarIfNeeded];
     [self setupGestures];
     [self setupControlBar];
+    [self setupDanmakuIfNeeded];
+    [self setupSleepButton];
     [self attachTimeObserver];
+}
+
+#pragma mark - 弹幕（14a 实验）与睡眠定时（14b）
+
+- (void)setupDanmakuIfNeeded {
+    if (![[self class] danmakuEnabled] || self.danmakuMark.length == 0) return;
+    UIView *host = self.contentOverlayView ?: self.view;
+    YGDanmakuEngine *engine = [[YGDanmakuEngine alloc] initWithHostView:host];
+    engine.paused = NO;
+    self.engine = engine;
+    self.engine.danmakuMark = self.danmakuMark; // 赋值即触发后台拉取
+}
+
+static const NSInteger kYGSleepMinutes[4] = {0, 15, 30, 60};
+
+- (void)setupSleepButton {
+    UIBarButtonItem *sleep = [[UIBarButtonItem alloc] initWithTitle:[self sleepTitle]
+        style:UIBarButtonItemStylePlain target:self action:@selector(sleepTapped)];
+    UIBarButtonItem *speed = self.navigationItem.rightBarButtonItem;
+    if (speed != nil) {
+        self.navigationItem.rightBarButtonItems = @[ speed, sleep ];
+    } else {
+        self.navigationItem.rightBarButtonItem = sleep;
+    }
+}
+
+- (NSString *)sleepTitle {
+    NSInteger minutes = kYGSleepMinutes[self.sleepIndex];
+    return minutes > 0 ? [NSString stringWithFormat:@"⏱%ldm", (long)minutes] : @"⏱定时";
+}
+
+- (void)sleepTapped {
+    if (self.sleepTimer != nil) {
+        [self.sleepTimer invalidate];
+        self.sleepTimer = nil;
+    }
+    self.sleepIndex = (self.sleepIndex + 1) % 4;
+    NSInteger minutes = kYGSleepMinutes[self.sleepIndex];
+    if (minutes > 0) {
+        __weak typeof(self) wself = self;
+        self.sleepTimer = [NSTimer scheduledTimerWithTimeInterval:(minutes * 60.0)
+            repeats:NO block:^(NSTimer *t) {
+            __strong typeof(wself) sself = wself;
+            if (sself == nil) return;
+            [sself.player pause];
+            [sself showToastOrNotice:@"睡眠定时到，已暂停"];
+        }];
+    }
+    [self setupSleepButton]; // 刷新标题
+}
+
+- (void)showToastOrNotice:(NSString *)message {
+    if (self.toastLabel != nil) {
+        [self showToast:message];
+    } else {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil
+            message:message preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+    }
 }
 
 #pragma mark - 播放器手势（13b）
@@ -377,15 +455,22 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     }
 }
 
-/// 周期回写（1Hz）：仅更新进度/时间/图标，控制条隐藏时直接跳过省 CPU
+/// 周期回写（1Hz）：控制条刷新 + 弹幕到点 spawn；隐藏时跳过计算省 CPU
 - (void)attachTimeObserver {
-    if (self.player == nil || ![[self class] controlBarEnabled]) return;
+    if (self.player == nil) return;
+    BOOL needBar = [[self class] controlBarEnabled];
+    BOOL needDanmaku = [[self class] danmakuEnabled];
+    if (!needBar && !needDanmaku) return;
     __weak typeof(self) wself = self;
     self.timeObserver = [self.player addPeriodicTimeObserverForInterval:CMTimeMake(1, 1)
                                                                   queue:dispatch_get_main_queue()
                                                              usingBlock:^(CMTime time) {
         __strong typeof(wself) sself = wself;
-        [sself refreshControlBar];
+        if (needBar) [sself refreshControlBar];
+        if (sself.engine != nil) {
+            double cur = CMTIME_IS_NUMERIC(time) && CMTimeGetSeconds(time) > 0 ? CMTimeGetSeconds(time) : 0;
+            [sself.engine tickAtTime:cur];
+        }
     }];
 }
 
@@ -480,6 +565,10 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     if (self.progressTimer != nil) {
         [self.progressTimer invalidate];
         self.progressTimer = nil;
+    }
+    if (self.sleepTimer != nil) {
+        [self.sleepTimer invalidate]; // 离开播放器取消睡眠定时
+        self.sleepTimer = nil;
     }
 }
 
@@ -613,6 +702,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
         sself.context.currentIndex = index;
         [sself replaceItemWithURLString:url title:name.length ? name : sself.title];
         [sself refreshEpisodeBar];
+        if (sself.engine != nil) sself.engine.danmakuMark = mark; // 切集换弹幕（仅 B 站有引擎）
         if (sself.onEpisodeChanged) sself.onEpisodeChanged(name, mark, url);
     });
 }
@@ -653,6 +743,8 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 
 - (void)dealloc {
     if (self.progressTimer != nil) [self.progressTimer invalidate];
+    if (self.sleepTimer != nil) [self.sleepTimer invalidate];
+    if (self.engine != nil) [self.engine invalidate];
     if (self.timeObserver != nil && self.player != nil) {
         [self.player removeTimeObserver:self.timeObserver]; // 必须先于 player 释放
         _timeObserver = nil;
@@ -675,6 +767,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
             if (playing) [self.spinner stopAnimating];
             if (playing && self.speed > 1.001) self.player.rate = self.speed;
             [self refreshPlayPauseIcon];
+            if (self.engine != nil) self.engine.paused = !playing; // 弹幕随播放暂停
         });
         return;
     }

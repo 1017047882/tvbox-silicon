@@ -221,6 +221,7 @@
             }
             YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:url
                 title:r.detail.length ? [NSString stringWithFormat:@"%@ - %@", r.name, r.detail] : r.name];
+            player.danmakuMark = r.url; // B 站历史记 "<aid>_<cid>"：弹幕开关开启时自动拉取
             player.startPosition = r.position; // 观看进度续播
             [self.navigationController pushViewController:player animated:YES];
         }];

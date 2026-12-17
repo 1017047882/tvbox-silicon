@@ -502,6 +502,7 @@
 
         YGPlayerViewController *player = [[YGPlayerViewController alloc] initWithURLString:url
             title:epName.length ? epName : sself.detail.name context:context];
+        player.danmakuMark = epMark; // "<aid>_<cid>"：弹幕开关开启时自动拉取
         [sself attachEpisodeHistoryCallback:player flag:@"B站"];
         [sself.navigationController pushViewController:player animated:YES];
     }];
