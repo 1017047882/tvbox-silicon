@@ -47,6 +47,23 @@ static NSInteger YGDateNumber(const char *digits, NSInteger count) {
 }
 @end
 
+/// XMLTV SAX 解析器（实现在文件末尾；声明前置以便 parseXMLTVData 使用）
+@interface YGXMLTVReader : NSObject <NSXMLParserDelegate>
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray<YGProgramme *> *> *programmes;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSArray<NSString *> *> *channelKeys;
+@property (nonatomic, strong) NSSet<NSString *> *wanted;
+@property (nonatomic, strong) NSDate *from;
+@property (nonatomic, strong) NSDate *to;
+@property (nonatomic, copy) NSString *channel;   ///< 当前 <channel id>
+@property (nonatomic, strong) NSMutableArray<NSString *> *keys;
+@property (nonatomic, copy) NSString *progChannel;
+@property (nonatomic, strong) NSDate *progStart;
+@property (nonatomic, strong) NSDate *progEnd;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, strong) NSMutableString *text;
+@property (nonatomic, assign) BOOL reading;
+@end
+
 #pragma mark - EPG
 
 @implementation YGEPG
@@ -459,24 +476,7 @@ static NSInteger YGDateNumber(const char *digits, NSInteger count) {
 
 @end
 
-#pragma mark - XMLTV SAX 解析器
-
-/// 移植上游 XMLTVReader：流式解析 <channel>/<programme>，只留 wanted 频道与 [from,to) 窗口节目
-@interface YGXMLTVReader : NSObject <NSXMLParserDelegate>
-@property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray<YGProgramme *> *> *programmes;
-@property (nonatomic, strong) NSMutableDictionary<NSString *, NSArray<NSString *> *> *channelKeys;
-@property (nonatomic, strong) NSSet<NSString *> *wanted;   ///< 归一化频道 key 集合
-@property (nonatomic, strong) NSDate *from;
-@property (nonatomic, strong) NSDate *to;
-@property (nonatomic, copy) NSString *channel;   ///< 当前 <channel id>
-@property (nonatomic, strong) NSMutableArray<NSString *> *keys;
-@property (nonatomic, copy) NSString *progChannel;
-@property (nonatomic, strong) NSDate *progStart;
-@property (nonatomic, strong) NSDate *progEnd;
-@property (nonatomic, copy) NSString *title;
-@property (nonatomic, strong) NSMutableString *text;
-@property (nonatomic, assign) BOOL reading;
-@end
+#pragma mark - XMLTV SAX 解析器（interface 见文件顶部）
 
 @implementation YGXMLTVReader
 
