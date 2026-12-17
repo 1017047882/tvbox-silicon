@@ -62,7 +62,7 @@ static const NSInteger kYGDanmakuMaxBytes    = 8 * 1024 * 1024; // 响应上限
     NSArray<NSString *> *fields = [self.pendingAttribute componentsSeparatedByString:@","];
     if (fields.count < 4) return;
     double time = [fields[0] doubleValue];
-    long colorValue = [fields[3] longValue]; // p 第 4 段（下标 3）是颜色（十进制 RGB）
+    long colorValue = [fields[3] longLongValue]; // p 第 4 段（下标 3）是颜色（十进制 RGB）
     YGDanmakuItem *item = [[YGDanmakuItem alloc] init];
     item.time = time;
     item.text = text;
