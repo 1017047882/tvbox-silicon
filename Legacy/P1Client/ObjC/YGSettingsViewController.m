@@ -10,6 +10,7 @@
 #import "YGModels.h"
 #import "YGUIHelpers.h"
 #import "YGPlayback.h"
+#import "YGTheme.h"
 
 /// 分区与行布局（13d 重构为显式枚举，避免魔法数字错位）：
 ///   0 播放设置：0 默认倍速 / 1 播放手势 / 2 历史续播
@@ -104,7 +105,7 @@ typedef NS_ENUM(NSInteger, YGSwitchTag) {
                 cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             } else {
                 UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
-                sw.onTintColor = [UIColor colorWithRed:0.20 green:0.50 blue:0.95 alpha:1.0];
+                sw.onTintColor = [YGTheme accent];
                 [sw addTarget:self action:@selector(prefSwitchChanged:) forControlEvents:UIControlEventValueChanged];
                 if (indexPath.row == 1) {
                     cell.textLabel.text = @"播放手势";

@@ -12,6 +12,7 @@
 #import "YGLiveViewController.h"
 #import "YGUserTab.h"
 #import "YGBilibili.h"
+#import "YGTheme.h"
 
 #pragma mark - 应用代理
 
@@ -27,49 +28,35 @@
     // B 站签名器预热（后台取 buvid/mixinKey，均有持久化；进 B 站源免串行等待）
     [[YGBilibiliSigner shared] prewarm];
 
-    // 全局暗色主题（批次 12c：对齐上游深色版式；网格/详情页已是暗色，此处理顺导航/TabBar/表格页）
-    [UINavigationBar appearance].barStyle = UIBarStyleBlack;
-    [UINavigationBar appearance].barTintColor = [UIColor colorWithWhite:0.09 alpha:1.0];
-    [UINavigationBar appearance].translucent = NO;
-    [UITabBar appearance].barStyle = UIBarStyleBlack;
-    [UITabBar appearance].barTintColor = [UIColor colorWithWhite:0.09 alpha:1.0];
-    [UITabBar appearance].translucent = NO;
-    [UIToolbar appearance].barStyle = UIBarStyleBlack;
-    [[UITabBarItem appearance] setTitleTextAttributes:@{
-        NSForegroundColorAttributeName : [UIColor colorWithWhite:1.0 alpha:0.75]
-    } forState:UIControlStateNormal];
-    [[UITabBarItem appearance] setTitleTextAttributes:@{
-        NSForegroundColorAttributeName : [UIColor whiteColor]
-    } forState:UIControlStateSelected];
-    // 表格页（源管理/分类/设置/收藏/历史）暗色
-    [UITableView appearance].backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
-    [UITableViewCell appearance].backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
-    [[UILabel appearanceWhenContainedIn:[UITableViewCell class], nil]
-        setTextColor:[UIColor colorWithWhite:0.92 alpha:1.0]];
-    [[UILabel appearanceWhenContainedIn:[UITableViewHeaderFooterView class], nil]
-        setTextColor:[UIColor colorWithWhite:0.6 alpha:1.0]];
+    // 全局暗色主题（13e 统一收敛到 YGTheme：导航/TabBar/表格/卡片/图标同一套色板）
+    [YGTheme applyGlobalAppearance];
 
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
 
     YGSourceViewController *sources = [[YGSourceViewController alloc] initWithStyle:UITableViewStylePlain];
     UINavigationController *sourcesNav = [[UINavigationController alloc] initWithRootViewController:sources];
-    sourcesNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"源" image:nil tag:0];
+    sourcesNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"源"
+        image:[YGTheme tabIconNamed:@"source"] tag:0];
 
     YGSettingsViewController *settings = [[YGSettingsViewController alloc] initWithStyle:UITableViewStyleGrouped];
     UINavigationController *settingsNav = [[UINavigationController alloc] initWithRootViewController:settings];
-    settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"设置" image:nil tag:1];
+    settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"设置"
+        image:[YGTheme tabIconNamed:@"settings"] tag:1];
 
     YGLiveViewController *live = [[YGLiveViewController alloc] initWithStyle:UITableViewStylePlain];
     UINavigationController *liveNav = [[UINavigationController alloc] initWithRootViewController:live];
-    liveNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"直播" image:nil tag:2];
+    liveNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"直播"
+        image:[YGTheme tabIconNamed:@"live"] tag:2];
 
     YGFavoritesViewController *favorites = [[YGFavoritesViewController alloc] initWithStyle:UITableViewStylePlain];
     UINavigationController *favNav = [[UINavigationController alloc] initWithRootViewController:favorites];
-    favNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"收藏" image:nil tag:3];
+    favNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"收藏"
+        image:[YGTheme tabIconNamed:@"favorite"] tag:3];
 
     YGHistoryViewController *history = [[YGHistoryViewController alloc] initWithStyle:UITableViewStylePlain];
     UINavigationController *histNav = [[UINavigationController alloc] initWithRootViewController:history];
-    histNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"历史" image:nil tag:4];
+    histNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"历史"
+        image:[YGTheme tabIconNamed:@"history"] tag:4];
 
     UITabBarController *tabs = [[UITabBarController alloc] init];
     tabs.viewControllers = @[sourcesNav, favNav, histNav, liveNav, settingsNav];

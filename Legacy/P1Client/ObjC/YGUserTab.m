@@ -11,6 +11,7 @@
 #import "YGPlayback.h"
 #import "YGBilibili.h"
 #import "YGImageStore.h"
+#import "YGTheme.h"
 
 #pragma mark - 海报卡片 cell（批次 12k：收藏/历史统一）
 
@@ -31,9 +32,7 @@
         self.selectionStyle = UITableViewCellSelectionStyleGray;
 
         _cardView = [[UIView alloc] init];
-        _cardView.backgroundColor = [UIColor colorWithWhite:0.10 alpha:1.0];
-        _cardView.layer.cornerRadius = 12.0;
-        _cardView.clipsToBounds = YES;
+        [YGTheme styleCard:_cardView];
         [self.contentView addSubview:_cardView];
 
         _posterView = [[UIImageView alloc] init];

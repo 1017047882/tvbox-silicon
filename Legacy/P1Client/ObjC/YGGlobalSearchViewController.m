@@ -8,6 +8,7 @@
 #import "YGDetailViewController.h"
 #import "YGImageStore.h"
 #import "YGUIHelpers.h"
+#import "YGTheme.h"
 
 #pragma mark - 搜索命中（结果条目 + 其所属客户端/源名）
 
@@ -106,12 +107,12 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"全局搜索";
-    self.view.backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
+    self.view.backgroundColor = [YGTheme background];
 
     // 搜索栏：输入框 + 按钮（iOS 10 用系统 UITextField，无搜索 token 等新 API）
     UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 60)];
     bar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    bar.backgroundColor = [UIColor colorWithWhite:0.09 alpha:1.0];
+    bar.backgroundColor = [YGTheme bar];
     [self.view addSubview:bar];
     self.searchBarContainer = bar;
 

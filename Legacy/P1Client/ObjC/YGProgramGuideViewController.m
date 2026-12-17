@@ -2,6 +2,7 @@
 #import "YGProgramGuideViewController.h"
 #import "YGEPG.h"
 #import "YGUIHelpers.h"
+#import "YGTheme.h"
 
 @interface YGProgramGuideViewController ()
 @property (nonatomic, strong) YGLiveChannel *channel;
@@ -29,7 +30,7 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.tableView.backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
+    self.tableView.backgroundColor = [YGTheme background];
     self.tableView.separatorColor = [UIColor colorWithWhite:0.14 alpha:1.0];
     [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:@"prog"];
 

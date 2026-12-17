@@ -13,6 +13,7 @@
 #import "YGBilibili.h"
 #import "YGSniffer.h"
 #import "YGMediaProxy.h"
+#import "YGTheme.h"
 
 @interface YGDetailViewController ()
 @property (nonatomic, strong) id<YGMediaClient> client;
@@ -100,7 +101,7 @@
 #pragma mark - 暗色版式（上游 DiscoverDetailView 风格）
 
 - (void)buildDarkUI {
-    self.view.backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
+    self.view.backgroundColor = [YGTheme background];
     self.scrollView = [[UIScrollView alloc] initWithFrame:self.view.bounds];
     self.scrollView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.scrollView.alwaysBounceVertical = YES;
@@ -141,7 +142,7 @@
 
     self.playButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.playButton.layer.cornerRadius = 20.0;
-    self.playButton.backgroundColor = [UIColor colorWithRed:0.20 green:0.45 blue:0.95 alpha:1.0];
+    self.playButton.backgroundColor = [YGTheme accent];
     self.playButton.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
     [self.playButton setTitle:@"播放" forState:UIControlStateNormal];
     [self.playButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];

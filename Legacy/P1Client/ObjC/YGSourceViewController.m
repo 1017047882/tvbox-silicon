@@ -14,6 +14,7 @@
 #import "YGSpiderClient.h"
 #import "YGBilibili.h"
 #import "YGGlobalSearchViewController.h"
+#import "YGTheme.h"
 
 #pragma mark - 海报网格 cell（上游 DiscoverBrowse tile 版式）
 
@@ -90,8 +91,7 @@
         self.selectionStyle = UITableViewCellSelectionStyleGray;
 
         _cardView = [[UIView alloc] init];
-        _cardView.backgroundColor = [UIColor colorWithWhite:0.10 alpha:1.0];
-        _cardView.layer.cornerRadius = 12.0;
+        [YGTheme styleCard:_cardView];
         [self.contentView addSubview:_cardView];
 
         _iconBackdrop = [[UIView alloc] init];
@@ -428,12 +428,12 @@
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithTitle:@"搜索" style:UIBarButtonItemStylePlain
         target:self action:@selector(searchTapped)];
-    self.view.backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
+    self.view.backgroundColor = [YGTheme background];
 
     // 顶部分类横滑条：44pt，chip 胶囊（选中蓝底白字 / 未选中灰字）
     self.chipBar = [[UIScrollView alloc] init];
     self.chipBar.showsHorizontalScrollIndicator = NO;
-    self.chipBar.backgroundColor = [UIColor colorWithWhite:0.075 alpha:1.0];
+    self.chipBar.backgroundColor = [YGTheme bar];
     [self.view addSubview:self.chipBar];
 
     // 下方网格：复用视频列表页（首个分类由 loadHome 回来后选中）
@@ -538,7 +538,7 @@
 - (void)applyChipState:(UIButton *)chip selected:(BOOL)selected {
     if (![chip isKindOfClass:[UIButton class]]) return; // 防御：非 chip 误入不崩
     if (selected) {
-        chip.backgroundColor = [UIColor colorWithRed:0.30 green:0.52 blue:1.0 alpha:0.35];
+        chip.backgroundColor = [[YGTheme accent] colorWithAlphaComponent:0.35];
         [chip setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     } else {
         chip.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
@@ -616,7 +616,7 @@ static CGFloat YGGridColumnsForWidth(CGFloat width) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     // 深色主题（上游 Discover 强制 dark scheme）
-    self.collectionView.backgroundColor = [UIColor colorWithWhite:0.055 alpha:1.0];
+    self.collectionView.backgroundColor = [YGTheme background];
     self.collectionView.alwaysBounceVertical = YES;
     [self.collectionView registerClass:[YGPosterCell class] forCellWithReuseIdentifier:@"poster"];
     [self loadPage:1];
