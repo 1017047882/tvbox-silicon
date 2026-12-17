@@ -18,6 +18,37 @@
     return nil;
 }
 
+/// 从一行属性串里取 key="value"（13c）：key 后可跟 = 加引号或裸值
++ (NSString *)attribute:(NSString *)key inLine:(NSString *)line {
+    NSString *pattern = [NSString stringWithFormat:@"%@\\s*=\\s*\"([^\"]*)\"", key];
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pattern
+        options:NSRegularExpressionCaseInsensitive error:NULL];
+    NSTextCheckingResult *m = [re firstMatchInString:line options:0 range:NSMakeRange(0, line.length)];
+    if (m != nil && m.numberOfRanges > 1) return [line substringWithRange:[m rangeAtIndex:1]];
+    // 裸值（无引号）：key=value 直到空格或逗号
+    NSString *bare = [NSString stringWithFormat:@"%@\\s*=\\s*([^\\s,]+)", key];
+    re = [NSRegularExpression regularExpressionWithPattern:bare options:NSRegularExpressionCaseInsensitive error:NULL];
+    m = [re firstMatchInString:line options:0 range:NSMakeRange(0, line.length)];
+    if (m != nil && m.numberOfRanges > 1) return [line substringWithRange:[m rangeAtIndex:1]];
+    return nil;
+}
+
++ (NSString *)parseEPGURLFromText:(NSString *)text {
+    if (text.length == 0) return nil;
+    __block NSString *found = nil;
+    [text enumerateSubstringsInRange:NSMakeRange(0, text.length)
+        options:NSStringEnumerationByLines
+        usingBlock:^(NSString *line, NSRange sr, NSRange er, BOOL *stop) {
+        NSString *t = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        // #EXTM3U x-tvg-url="a.xml,b.xml.gz" 或独立 #EXTINF 外的 #KITIP:... 变体
+        if ([t.uppercaseString hasPrefix:@"#EXTM3U"] || [t.lowercaseString containsString:@"x-tvg-url"]) {
+            NSString *u = [self attribute:@"x-tvg-url" inLine:t];
+            if (u.length > 0) { found = u; *stop = YES; }
+        }
+    }];
+    return found;
+}
+
 /// 逐行解析；M3U 与 TXT 各自维护解析状态
 + (NSArray<YGLiveGroup *> *)parseGroupsFromText:(NSString *)text {
     if (text.length == 0) return @[];
@@ -72,6 +103,8 @@
                 YGLiveGroup *g = groupNamed(group);
                 YGLiveChannel *ch = [[YGLiveChannel alloc] init];
                 ch.name = title.length ? title : @"未命名频道";
+                ch.tvgId = [self attribute:@"tvg-id" inLine:t];   // 13c EPG 匹配
+                ch.tvgName = [self attribute:@"tvg-name" inLine:t];
                 ch.urls = [NSArray array]; // 暂空，URL 行补
                 [g.channels addObject:ch];
                 lastGroup = g;

@@ -10,6 +10,8 @@
 #import "YGPlayback.h"
 #import "YGModels.h"
 #import "YGUIHelpers.h"
+#import "YGEPG.h"
+#import "YGProgramGuideViewController.h"
 
 #pragma mark - 直播源页
 
@@ -98,6 +100,7 @@
 @property (nonatomic, strong) NSArray<YGLiveGroup *> *groups;
 @property (nonatomic, copy) NSString *searchText;   ///< 非空时仅显示搜索结果
 @property (nonatomic, assign) BOOL loaded;
+@property (nonatomic, copy, nullable) NSString *epgText; ///< EPG 地址（13c）：x-tvg-url / epg 字段
 @end
 
 @implementation YGLiveChannelsController
@@ -116,12 +119,78 @@
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithTitle:@"搜索" style:UIBarButtonItemStylePlain
         target:self action:@selector(searchTapped)];
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"节目单" style:UIBarButtonItemStylePlain
+        target:self action:@selector(guideTapped)];
     [self loadChannels];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self.tableView reloadData]; // 常用频道集合可能已在子页变化
+}
+
+/// 节目单入口（13c）：选频道 → 拉当天节目
+- (void)guideTapped {
+    if (!self.loaded) { [self showNotice:@"频道列表尚未加载完成"]; return; }
+    if (self.epgText.length == 0) {
+        [self showNotice:@"该直播源未提供 EPG 地址（x-tvg-url / epg）"];
+        return;
+    }
+    // 汇总全部频道去重，action sheet 最多列 12 个，其余走频道名输入
+    NSMutableArray<YGLiveChannel *> *all = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (YGLiveGroup *g in self.groups) {
+        for (YGLiveChannel *ch in g.channels) {
+            if (ch.name.length && ![seen containsObject:ch.name]) {
+                [seen addObject:ch.name];
+                [all addObject:ch];
+            }
+        }
+    }
+    if (all.count == 0) { [self showNotice:@"没有可选频道"]; return; }
+
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择频道查看节目单"
+        message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    NSUInteger limit = MIN(all.count, 12);
+    for (NSUInteger i = 0; i < limit; i++) {
+        YGLiveChannel *ch = all[i];
+        [sheet addAction:[UIAlertAction actionWithTitle:ch.name style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [self openGuideForChannel:ch];
+        }]];
+    }
+    if (all.count > limit) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"输入频道名…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [self promptChannelNameFrom:all];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)promptChannelNameFrom:(NSArray<YGLiveChannel *> *)all {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"节目单"
+        message:@"输入频道名（可部分匹配）" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"如 CCTV5";
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"查看" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *kw = [alert.textFields[0].text stringByTrimmingCharactersInSet:
+                        [NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+        if (kw.length == 0) return;
+        for (YGLiveChannel *ch in all) {
+            if ([ch.name.lowercaseString containsString:kw]) { [self openGuideForChannel:ch]; return; }
+        }
+        [self showNotice:@"未找到匹配频道"];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)openGuideForChannel:(YGLiveChannel *)channel {
+    YGProgramGuideViewController *guide = [[YGProgramGuideViewController alloc]
+        initWithChannel:channel epgText:self.epgText relativeTo:self.live.url];
+    [self.navigationController pushViewController:guide animated:YES];
 }
 
 /// 站内频道搜索：过滤所有分组的频道名
@@ -169,6 +238,9 @@
                 message = @"响应内容无法解码（UTF-8/GBK 均失败）";
             } else {
                 sself.groups = [YGLiveParser parseGroupsFromText:text];
+                // 13c：从 M3U 的 x-tvg-url 抓 EPG 地址（源定义自带 epg 优先）
+                NSString *epg = sself.live.epg.length ? sself.live.epg : [YGLiveParser parseEPGURLFromText:text];
+                sself.epgText = epg;
                 sself.loaded = YES;
                 dispatch_async(dispatch_get_main_queue(), ^{ [sself.tableView reloadData]; });
                 if (sself.groups.count == 0) {
