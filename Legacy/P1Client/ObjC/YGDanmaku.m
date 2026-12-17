@@ -212,7 +212,7 @@ static NSData *YGDanmakuInflate(NSData *data) {
 - (void)startDisplayLinkIfNeeded {
     if (self.displayLink != nil || self.hostView == nil) return;
     CADisplayLink *link = [CADisplayLink displayLinkWithTarget:self selector:@selector(step:)];
-    link.frameInterval = 2; // 30fps：A7 上足够顺滑且省电省 CPU
+    link.preferredFramesPerSecond = 30; // 30fps：A7 上足够顺滑且省电省 CPU（iOS 10+）
     [link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
     self.displayLink = link;
     self.lastFrameTime = CACurrentMediaTime();

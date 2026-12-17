@@ -102,7 +102,7 @@ set +e  # 临时关闭 errexit：编译失败也要把错误写进 report 再退
 xcrun -sdk iphoneos clang -fobjc-arc -miphoneos-version-min="${MIN_OS}" \
   -framework UIKit -framework AVKit -framework AVFoundation -framework CoreMedia \
   -framework MediaPlayer -framework Foundation \
-  -framework ImageIO -framework CoreGraphics -framework Security -lz \
+  -framework ImageIO -framework CoreGraphics -framework Security -framework QuartzCore -lz \
   -IVendor/QuickJS -IVendor/QuickJS/include \
   ${P1_SOURCES} $QJS_SOURCES -o "$BUILD/YingxiaP1" 2>&1 | tee "$BUILD/p1-clang.log"
 P1_CLANG_RC=${PIPESTATUS[0]}
