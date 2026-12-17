@@ -13,7 +13,7 @@
 #import "YGTheme.h"
 
 /// 分区与行布局（13d 重构为显式枚举，避免魔法数字错位）：
-///   0 播放设置：0 默认倍速 / 1 播放手势 / 2 历史续播
+///   0 播放设置：0 默认倍速 / 1 播放手势 / 2 历史续播 / 3 播放控制条
 ///   1 辅助服务端（可选）：0 服务端地址 / 1 测试连接
 ///   2 数据管理：0 清图片缓存 / 1 清观看历史 / 2 清收藏 / 3 重置全部配置
 ///   3 关于：0 App 版本 / 1 设备
@@ -28,8 +28,9 @@ typedef NS_ENUM(NSInteger, YGSettingsSection) {
 
 /// 开关 cell 的 UISwitch tag（cell 复用，靠 tag 区分动作）
 typedef NS_ENUM(NSInteger, YGSwitchTag) {
-    YGSwitchTagGestures = 7001,
-    YGSwitchTagResume   = 7002,
+    YGSwitchTagGestures   = 7001,
+    YGSwitchTagResume     = 7002,
+    YGSwitchTagControlBar = 7003,
 };
 
 @implementation YGSettingsViewController
@@ -52,7 +53,7 @@ typedef NS_ENUM(NSInteger, YGSwitchTag) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
-        case YGSettingsSectionPlayback: return 3;
+        case YGSettingsSectionPlayback: return 4;
         case YGSettingsSectionServer:   return 2;
         case YGSettingsSectionData:     return 4;
         case YGSettingsSectionAbout:    return 2;
@@ -73,7 +74,7 @@ typedef NS_ENUM(NSInteger, YGSwitchTag) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
         case YGSettingsSectionPlayback:
-            return @"播放手势：双击播放/暂停，横向滑动快进快退，竖滑左侧亮度、右侧音量。关闭历史续播后每次从片头播放。";
+            return @"播放控制条：底部进度条/暂停/时间，单击画面显示或隐藏。手势：双击播放/暂停，横滑快进快退，竖滑左侧亮度、右侧音量。关闭历史续播后每次从片头播放。";
         case YGSettingsSectionServer:
             return @"填写 AssistServer 地址（如 http://192.168.1.10:8787）。留空表示不使用服务端，功能不受影响。";
         case YGSettingsSectionData:
@@ -111,10 +112,14 @@ typedef NS_ENUM(NSInteger, YGSwitchTag) {
                     cell.textLabel.text = @"播放手势";
                     sw.tag = YGSwitchTagGestures;
                     sw.on = [YGPlayerViewController gesturesEnabled];
-                } else {
+                } else if (indexPath.row == 2) {
                     cell.textLabel.text = @"历史续播";
                     sw.tag = YGSwitchTagResume;
                     sw.on = [YGPlayerViewController resumeEnabled];
+                } else {
+                    cell.textLabel.text = @"播放控制条";
+                    sw.tag = YGSwitchTagControlBar;
+                    sw.on = [YGPlayerViewController controlBarEnabled];
                 }
                 cell.detailTextLabel.text = nil;
                 cell.accessoryView = sw;
@@ -230,6 +235,8 @@ typedef NS_ENUM(NSInteger, YGSwitchTag) {
         [YGPlayerViewController setGesturesEnabled:sender.on];
     } else if (sender.tag == YGSwitchTagResume) {
         [YGPlayerViewController setResumeEnabled:sender.on];
+    } else if (sender.tag == YGSwitchTagControlBar) {
+        [YGPlayerViewController setControlBarEnabled:sender.on];
     }
 }
 
@@ -286,6 +293,7 @@ typedef NS_ENUM(NSInteger, YGSwitchTag) {
     [YGPlayerViewController setDefaultSpeed:1.0];
     [YGPlayerViewController setGesturesEnabled:YES];
     [YGPlayerViewController setResumeEnabled:YES];
+    [YGPlayerViewController setControlBarEnabled:YES];
     [self showNotice:@"已重置全部配置"];
     [self.tableView reloadData];
 }

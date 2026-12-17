@@ -51,6 +51,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 历史续播开关（起播自动跳到上次进度）；默认开
 + (BOOL)resumeEnabled;
 + (void)setResumeEnabled:(BOOL)enabled;
+/// 自绘播放控制条（播放/暂停 + 进度拖动 + 时间），默认开；关闭则仅用系统控制
++ (BOOL)controlBarEnabled;
++ (void)setControlBarEnabled:(BOOL)enabled;
 
 @end
 

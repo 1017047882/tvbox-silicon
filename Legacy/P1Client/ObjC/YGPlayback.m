@@ -8,6 +8,7 @@ static const NSInteger kYGSpeedCount = 6;
 static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
 static NSString * const kYGGesturesDefaultsKey = @"yg.playback.gestures";
 static NSString * const kYGResumeDefaultsKey = @"yg.playback.resume";
+static NSString * const kYGControlBarDefaultsKey = @"yg.playback.controlbar";
 
 #pragma mark - 剧集上下文
 
@@ -45,6 +46,16 @@ typedef NS_ENUM(NSInteger, YGGestureMode) {
 @property (nonatomic, assign) CGPoint gestureStart;
 @property (nonatomic, assign) NSTimeInterval seekStart;
 @property (nonatomic, assign) CGFloat levelStart;      ///< 手势起始亮度或音量（0~1）
+
+// 13f 自绘控制条（流畅优先：静态浮层 + 1Hz 刷新，无模糊/阴影/常驻动画）
+@property (nonatomic, strong) UIView *controlBar;        ///< 底部控制条容器
+@property (nonatomic, strong) UIButton *playPauseButton; ///< 播放/暂停
+@property (nonatomic, strong) UISlider *timeSlider;      ///< 进度拖动（系统控件，最省）
+@property (nonatomic, strong) UILabel *timeLabel;        ///< 当前/总时长
+@property (nonatomic, strong, nullable) id timeObserver; ///< AVPlayer 周期观察 token（1Hz）
+@property (nonatomic, assign) BOOL sliderDragging;       ///< 拖动中暂停回写
+@property (nonatomic, strong, nullable) UITapGestureRecognizer *doubleTapRecognizer; ///< 供单击等待双击失败
+@property (nonatomic, strong, nullable) UITapGestureRecognizer *barToggleTap;        ///< 单击显示/隐藏控制条
 @end
 
 @implementation YGPlayerViewController
@@ -84,6 +95,15 @@ typedef NS_ENUM(NSInteger, YGGestureMode) {
 
 + (void)setResumeEnabled:(BOOL)enabled {
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kYGResumeDefaultsKey];
+}
+
++ (BOOL)controlBarEnabled {
+    id value = [[NSUserDefaults standardUserDefaults] objectForKey:kYGControlBarDefaultsKey];
+    return value == nil ? YES : [value boolValue];
+}
+
++ (void)setControlBarEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kYGControlBarDefaultsKey];
 }
 
 - (instancetype)initWithURLString:(NSString *)urlString title:(NSString *)title {
@@ -159,6 +179,8 @@ typedef NS_ENUM(NSInteger, YGGestureMode) {
 
     [self buildEpisodeBarIfNeeded];
     [self setupGestures];
+    [self setupControlBar];
+    [self attachTimeObserver];
 }
 
 #pragma mark - 播放器手势（13b）
@@ -174,6 +196,7 @@ typedef NS_ENUM(NSInteger, YGGestureMode) {
     doubleTap.numberOfTapsRequired = 2;
     doubleTap.delegate = self; // 与 AVPlayerViewController 自带单击手势共存
     [surface addGestureRecognizer:doubleTap];
+    self.doubleTapRecognizer = doubleTap;
 
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
         initWithTarget:self action:@selector(handlePan:)];
@@ -204,6 +227,17 @@ typedef NS_ENUM(NSInteger, YGGestureMode) {
 /// 允许播放器系统手势（显示 controls）与本页手势同时识别，互不吞掉
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
 shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+
+/// 控制条/剧集条上的触点交给控件本身，单击手势不抢（否则按钮收不到点击）
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    UIView *v = touch.view;
+    while (v != nil) {
+        if (v == self.controlBar || v == self.episodeBar) return NO;
+        if (v == self.view || v == self.contentOverlayView) break;
+        v = v.superview;
+    }
     return YES;
 }
 
@@ -293,6 +327,135 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 
 - (void)hideGestureHint {
     self.gestureHint.hidden = YES;
+}
+
+#pragma mark - 自绘控制条（13f，流畅优先）
+
+/// 静态浮层：播放/暂停 + 进度 slider + 时间；仅 1Hz 回写，无模糊/阴影/常驻动画
+- (void)setupControlBar {
+    if (self.player == nil || ![[self class] controlBarEnabled]) return;
+    UIView *host = self.contentOverlayView ?: self.view;
+    CGFloat barW = 300.0, barH = 34.0;
+
+    _controlBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, barW, barH)];
+    _controlBar.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+    _controlBar.layer.cornerRadius = barH / 2.0;
+    _controlBar.clipsToBounds = YES;
+    [host addSubview:_controlBar];
+
+    _playPauseButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _playPauseButton.frame = CGRectMake(2, 0, 42, barH);
+    _playPauseButton.titleLabel.font = [UIFont systemFontOfSize:15.0];
+    [_playPauseButton setTitle:@"⏸" forState:UIControlStateNormal];
+    [_playPauseButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [_playPauseButton addTarget:self action:@selector(playPauseTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_controlBar addSubview:_playPauseButton];
+
+    _timeSlider = [[UISlider alloc] initWithFrame:CGRectMake(46, barH / 2.0 - 9.0, barW - 46 - 66, 18.0)];
+    _timeSlider.minimumTrackTintColor = [UIColor colorWithRed:0.30 green:0.52 blue:1.0 alpha:1.0];
+    _timeSlider.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.3];
+    _timeSlider.thumbTintColor = [UIColor whiteColor];
+    [_timeSlider addTarget:self action:@selector(sliderBegan:) forControlEvents:UIControlEventTouchDown];
+    [_timeSlider addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
+    [_timeSlider addTarget:self action:@selector(sliderEnded:)
+        forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+    [_controlBar addSubview:_timeSlider];
+
+    _timeLabel = [[UILabel alloc] initWithFrame:CGRectMake(barW - 64, 0, 62, barH)];
+    _timeLabel.font = [UIFont systemFontOfSize:11.0];
+    _timeLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.85];
+    _timeLabel.textAlignment = NSTextAlignmentRight;
+    [_controlBar addSubview:_timeLabel];
+
+    // 单击显示/隐藏控制条（与剧集条同隐同显；有双击手势时单击需等双击失败）
+    _barToggleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleBarToggle:)];
+    _barToggleTap.delegate = self;
+    _barToggleTap.numberOfTapsRequired = 1;
+    [host addGestureRecognizer:_barToggleTap];
+    if (self.doubleTapRecognizer != nil) {
+        [_barToggleTap requireGestureRecognizerToFail:self.doubleTapRecognizer]; // 方法非属性，必须方括号
+    }
+}
+
+/// 周期回写（1Hz）：仅更新进度/时间/图标，控制条隐藏时直接跳过省 CPU
+- (void)attachTimeObserver {
+    if (self.player == nil || ![[self class] controlBarEnabled]) return;
+    __weak typeof(self) wself = self;
+    self.timeObserver = [self.player addPeriodicTimeObserverForInterval:CMTimeMake(1, 1)
+                                                                  queue:dispatch_get_main_queue()
+                                                             usingBlock:^(CMTime time) {
+        __strong typeof(wself) sself = wself;
+        [sself refreshControlBar];
+    }];
+}
+
+- (void)refreshControlBar {
+    if (self.controlBar == nil || self.controlBar.hidden) return; // 隐藏时不做任何计算
+    BOOL live = self.item == nil || !CMTIME_IS_NUMERIC(self.item.duration)
+                || CMTimeGetSeconds(self.item.duration) <= 0;
+    CMTime t = self.player.currentTime;
+    double cur = CMTIME_IS_NUMERIC(t) && CMTimeGetSeconds(t) > 0 ? CMTimeGetSeconds(t) : 0;
+    self.timeSlider.hidden = live;
+    if (!self.sliderDragging && !live) {
+        double dur = CMTimeGetSeconds(self.item.duration);
+        if (dur > 0) self.timeSlider.value = (float)(cur / dur);
+    }
+    self.timeLabel.text = live ? [self formatTime:cur]
+                               : [NSString stringWithFormat:@"%@ / %@", [self formatTime:cur],
+                                  [self formatTime:CMTimeGetSeconds(self.item.duration)]];
+    [self refreshPlayPauseIcon];
+}
+
+- (void)refreshPlayPauseIcon {
+    BOOL playing = self.player.timeControlStatus == AVPlayerTimeControlStatusPlaying;
+    NSString *icon = playing ? @"⏸" : @"▶";
+    if (![self.playPauseButton.currentTitle isEqualToString:icon]) {
+        [self.playPauseButton setTitle:icon forState:UIControlStateNormal];
+    }
+}
+
+- (NSString *)formatTime:(double)seconds {
+    if (!(seconds > 0)) seconds = 0; // 负数/NaN 归零
+    return [NSString stringWithFormat:@"%ld:%02ld", (long)seconds / 60, (long)seconds % 60];
+}
+
+- (void)playPauseTapped {
+    if (self.player == nil) return;
+    if (self.player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
+        [self.player pause];
+    } else {
+        [self.player play];
+    }
+    [self refreshPlayPauseIcon];
+}
+
+- (void)sliderBegan:(UISlider *)slider {
+    self.sliderDragging = YES;
+}
+
+- (void)sliderChanged:(UISlider *)slider {
+    if (self.item == nil || !CMTIME_IS_NUMERIC(self.item.duration)) return;
+    double dur = CMTimeGetSeconds(self.item.duration);
+    if (dur > 0) self.timeLabel.text = [NSString stringWithFormat:@"%@ / %@",
+                                        [self formatTime:slider.value * dur], [self formatTime:dur]];
+}
+
+/// 拖动结束才 seek（拖动中只改文字，避免连续 seek 造成卡顿）
+- (void)sliderEnded:(UISlider *)slider {
+    self.sliderDragging = NO;
+    if (self.player == nil || self.item == nil || !CMTIME_IS_NUMERIC(self.item.duration)) return;
+    double dur = CMTimeGetSeconds(self.item.duration);
+    if (dur <= 0) return;
+    [self.player seekToTime:CMTimeMakeWithSeconds(slider.value * dur, 600)
+            toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+}
+
+- (void)handleBarToggle:(UITapGestureRecognizer *)tap {
+    if (self.controlBar == nil) return;
+    BOOL hide = !self.controlBar.hidden;
+    self.controlBar.hidden = hide;
+    if (self.episodeBar != nil) self.episodeBar.hidden = hide;
+    if (!hide) [self refreshControlBar];
 }
 
 /// 屏幕常亮（观看时不要自动锁屏）；离开时恢复系统默认并停进度回写
@@ -407,8 +570,10 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     CGFloat w = host.bounds.size.width;
     CGFloat h = host.bounds.size.height;
     if (w <= 0 || h <= 0) return;
-    self.episodeBar.center = CGPointMake(w / 2.0, h - 28.0);
-    self.toastLabel.center = CGPointMake(w / 2.0, h - 70.0);
+    BOOL stacked = self.controlBar != nil && self.context != nil; // 双条并存：控制条上移
+    if (self.episodeBar != nil) self.episodeBar.center = CGPointMake(w / 2.0, h - 28.0);
+    if (self.controlBar != nil) self.controlBar.center = CGPointMake(w / 2.0, stacked ? h - 72.0 : h - 28.0);
+    self.toastLabel.center = CGPointMake(w / 2.0, stacked ? h - 112.0 : h - 70.0);
 }
 
 - (void)viewWillLayoutSubviews {
@@ -488,6 +653,10 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 
 - (void)dealloc {
     if (self.progressTimer != nil) [self.progressTimer invalidate];
+    if (self.timeObserver != nil && self.player != nil) {
+        [self.player removeTimeObserver:self.timeObserver]; // 必须先于 player 释放
+        _timeObserver = nil;
+    }
     if (self.observing && self.player != nil) {
         [self.player removeObserver:self forKeyPath:@"timeControlStatus" context:NULL];
         _observing = NO;
@@ -505,6 +674,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
             self.spinner.hidden = playing || !self.errorLabel.hidden;
             if (playing) [self.spinner stopAnimating];
             if (playing && self.speed > 1.001) self.player.rate = self.speed;
+            [self refreshPlayPauseIcon];
         });
         return;
     }
