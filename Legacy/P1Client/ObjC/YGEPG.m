@@ -91,7 +91,7 @@ static NSInteger YGDateNumber(const char *digits, NSInteger count) {
         const char *z = zone.UTF8String;
         if ((z[0] == '+' || z[0] == '-') && z[1] >= '0' && z[1] <= '9' && z[2] >= '0' && z[2] <= '9'
             && z[3] >= '0' && z[3] <= '9' && z[4] >= '0' && z[4] <= '9') {
-            offset = (((z[1] - '0') * 10 + (z[2] - '0')) * 3600 + ((z[3] - '0') * 10 + (z[4] - '0')) * 60;
+            offset = ((z[1] - '0') * 10 + (z[2] - '0')) * 3600 + ((z[3] - '0') * 10 + (z[4] - '0')) * 60;
             if (z[0] == '-') offset = -offset;
         }
     }
@@ -107,7 +107,7 @@ static NSInteger YGDateNumber(const char *digits, NSInteger count) {
     NSString *s = [m uppercaseString];
     // 去常见的画质/高清后缀与空白
     s = [s stringByReplacingOccurrencesOfString:@" " withString:@""];
-    NSArray *suffixes = @[@"1080P", @"720P", @"4K", @"HD", "高清", @"-HD", @"_HD"];
+    NSArray *suffixes = @[@"1080P", @"720P", @"4K", @"HD", @"高清", @"-HD", @"_HD"];
     BOOL changed = YES;
     while (changed) {
         changed = NO;
