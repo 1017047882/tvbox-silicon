@@ -292,6 +292,32 @@ int main(int argc, char **argv) {
             check(undefJSON != nil && [undefJSON containsString:@"returned undefined"],
                   @"undefined 返回显式报错（不再静默吞成空对象）",
                   undefJSON ?: @"(nil)");
+
+            // WeakSet replacer 挡不住 getter/toJSON 每次返回新对象造成的递归，
+            // 新版 __tvJsonSafe 用属性描述符跳过 accessor，不再触发它们。
+            NSString *getterJSON = [runtime callExpression:
+                @"(function(){ const o={ok:1}; Object.defineProperty(o,'trap',"
+                @"{enumerable:true,get(){ return {again:{again:o}}; }}); return o; })()"
+                                 timeoutSeconds:15];
+            check(getterJSON != nil && [getterJSON containsString:@"\"ok\":1"]
+                  && ![getterJSON containsString:@"trap"]
+                  && ![getterJSON containsString:@"error"],
+                  @"getter 递归属性被跳过（不再 Maximum call stack size exceeded）",
+                  getterJSON ?: @"(nil)");
+            NSString *toJSONString = [runtime callExpression:
+                @"(function(){ const o={ok:1}; o.toJSON=function(){ return {again:o}; }; return o; })()"
+                                 timeoutSeconds:15];
+            check(toJSONString != nil && [toJSONString containsString:@"\"ok\":1"]
+                  && ![toJSONString containsString:@"error"],
+                  @"toJSON 自递归被忽略（直接序列化自有数据属性）",
+                  toJSONString ?: @"(nil)");
+            NSString *deepJSON = [runtime callExpression:
+                @"(function(){ let o={leaf:1}; for(let i=0;i<40;i++) o={child:o}; return o; })()"
+                                 timeoutSeconds:15];
+            check(deepJSON != nil && [deepJSON containsString:@"[MaxDepth]"]
+                  && ![deepJSON containsString:@"error"],
+                  @"深度嵌套被有界截断（MaxDepth 而非栈溢出）",
+                  deepJSON ?: @"(nil)");
         }
 
         BOOL siteOK = [runtime evalModuleNamed:@"assets://sites/Auete.js"

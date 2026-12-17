@@ -1,5 +1,6 @@
 // 倍速播放器实现
 #import "YGPlayback.h"
+#import "YGSniffer.h"
 
 static const CGFloat kYGSpeedLevels[6] = {1.0, 1.25, 1.5, 2.0, 0.5, 0.75};
 static const NSInteger kYGSpeedCount = 6;
@@ -38,6 +39,8 @@ static NSString * const kYGSpeedDefaultsKey = @"yg.playback.speed";
                           context:(YGEpisodeContext *)context {
     self = [super initWithNibName:nil bundle:nil];
     if (self) {
+        // 真正开始播放前撤销嗅探期的全局协议拦截，防止取消自身拉流
+        [YGSniffer cancelActiveSniff];
         self.title = title ?: @"";
         _context = context;
         NSNumber *saved = [[NSUserDefaults standardUserDefaults] objectForKey:kYGSpeedDefaultsKey];

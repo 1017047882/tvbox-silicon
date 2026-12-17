@@ -22,6 +22,15 @@ static UIWebView *kSniffWebView = nil;
 /// 仅嗅探激活期间拦截视频特征请求；其余请求全部放行（不影响 app 其余网络）
 + (BOOL)canInitWithRequest:(NSURLRequest *)request {
     if (!kSniffActive) return NO;
+    // 关键豁免：协议是全局注册的，默认会话的所有请求都会过这里。
+    // 本地回环代理的上游转发（B 站/嗅探直链的 CDN 拉流）必须放行，
+    // 否则嗅探窗口内会把正在播放的流当成候选地址取消掉（"操作停止"/加载失败）。
+    if ([NSURLProtocol propertyForKey:@"YGMediaProxyRequest" inRequest:request]) return NO;
+    NSString *host = request.URL.host.lowercaseString;
+    if ([host isEqualToString:@"127.0.0.1"] || [host isEqualToString:@"localhost"]) return NO;
+    // AVPlayer 直连（CMS 直链不经代理）：UA 带 AVFoundation/CoreMedia，同样放行
+    NSString *ua = [[request valueForHTTPHeaderField:@"User-Agent"] lowercaseString];
+    if ([ua containsString:@"avfoundation"] || [ua containsString:@"coremedia"]) return NO;
     NSString *s = request.URL.absoluteString;
     if (s.length == 0) return NO;
     s = s.lowercaseString;
@@ -118,6 +127,16 @@ static UIWebView *kSniffWebView = nil;
             target:[YGSniffer class]
             selector:@selector(sniffTimedOut)
             userInfo:nil repeats:NO];
+    });
+}
+
+/// 播放器创建/切集时主动收尾：哪怕嗅探尚未捕获/未超时，也要先撤销全局拦截
++ (void)cancelActiveSniff {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!kSniffActive) return;
+        [YGSniffer finishWithURL:nil
+            error:[NSError errorWithDomain:@"YGSniffer" code:-4
+                userInfo:@{ NSLocalizedDescriptionKey: @"嗅探已被播放操作取消" }]];
     });
 }
 

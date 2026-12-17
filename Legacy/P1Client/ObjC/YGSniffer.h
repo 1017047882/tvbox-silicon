@@ -15,6 +15,11 @@ NS_ASSUME_NONNULL_BEGIN
               timeout:(NSTimeInterval)timeout
            completion:(void (^)(NSString *playURL, NSError *error))done;
 
+/// 立即关闭协议拦截（播放器创建/切集时调用）。
+/// 全局 NSURLProtocol 在嗅探窗口内会影响所有 .mp4/.m3u8 请求，
+/// 必须在真正开始播放前收尾，避免取消掉播放器自己的拉流。
++ (void)cancelActiveSniff;
+
 @end
 
 NS_ASSUME_NONNULL_END

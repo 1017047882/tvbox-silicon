@@ -180,18 +180,54 @@ TVScript *tv_script_create(void *opaque, TVScriptHost host, size_t memory_limit,
     JS_SetPropertyStr(script->context, global, "__host", JS_NewCFunction(script->context, host_call, "__host", 2));
     JS_SetPropertyStr(script->context, global, "__tvboxTimerScope", JS_NewCFunction(script->context, current_timer_scope, "__tvboxTimerScope", 0));
     JS_FreeValue(script->context, global);
-    // 循环安全序列化：spider 返回对象可能带环（真实源踩过；JSON.stringify 无限递归
+    // 安全序列化：spider 返回对象可能带环、深层嵌套、getter 或 toJSON（真实源踩过
     // → RangeError "Maximum call stack size exceeded"，整次调用报废）。
-    // WeakSet 断环，环处替换为 "[Circular]"，BigInt 转字符串。
+    // 不再让 JSON.stringify 递归遍历原对象（replacer 里的 WeakSet 挡不住 getter/toJSON
+    // 每次返回新对象造成的无限递归），改为有界结构化复制：
+    //   * 自有属性用 getOwnPropertyDescriptor 取 value，跳过 accessor（不触发 getter）
+    //   * 显式深度/节点数上限，环替换为 "[Circular]"
+    //   * 复制产物是纯 JSON 结构，最后才 stringify，故不会栈溢出
     static const char *json_safe_source =
         "(function(){"
-        "globalThis.__tvJsonSafe = function(v){"
-        " const seen = new WeakSet();"
-        " try { return JSON.stringify(v, function(k, val){"
-        "  if (typeof val === 'bigint') return val.toString();"
-        "  if (val && typeof val === 'object'){ if (seen.has(val)) return '[Circular]'; seen.add(val); }"
-        "  return val;"
-        " }); } catch (e) { return null; }"
+        "var MAX_DEPTH=24, MAX_NODES=8000, MAX_ARRAY=2000, count=0;"
+        "function clean(x,depth,seen){"
+        " if(x===null) return null;"
+        " var t=typeof x;"
+        " if(t==='string'||t==='boolean') return x;"
+        " if(t==='number') return isFinite(x)?x:null;"
+        " if(t==='bigint') return x.toString();"
+        " if(t!=='object') return undefined;"
+        " if(depth>=MAX_DEPTH) return '[MaxDepth]';"
+        " if(seen.has(x)) return '[Circular]';"
+        " if(++count>MAX_NODES) return '[MaxNodes]';"
+        " seen.add(x);"
+        " var d,v,out,i,k,keys;"
+        " if(Array.isArray(x)){"
+        "  out=[];"
+        "  var n=x.length<MAX_ARRAY?x.length:MAX_ARRAY;"
+        "  for(i=0;i<n;i++){"
+        "   d=Object.getOwnPropertyDescriptor(x,String(i));"
+        "   v=(d&&'value' in d)?clean(d.value,depth+1,seen):null;"
+        "   out.push(v===undefined?null:v);"
+        "  }"
+        "  return out;"
+        " }"
+        " out={}; keys=Object.keys(x);"
+        " for(i=0;i<keys.length;i++){"
+        "  k=keys[i]; d=Object.getOwnPropertyDescriptor(x,k);"
+        "  if(!d||!('value' in d)) continue;"
+        "  v=clean(d.value,depth+1,seen);"
+        "  if(v!==undefined) Object.defineProperty(out,k,"
+        "   {value:v,enumerable:true,writable:true,configurable:true});"
+        " }"
+        " return out;"
+        "}"
+        "globalThis.__tvJsonSafe=function(v){"
+        " count=0;"
+        " var c;"
+        " try{ c=clean(v,0,new WeakSet()); }catch(e){ return null; }"
+        " if(c===undefined) return null;"
+        " try{ return JSON.stringify(c); }catch(e){ return null; }"
         "};"
         "})()";
     JSValue json_safe = JS_Eval(script->context, json_safe_source, strlen(json_safe_source), "<jsonSafe>", JS_EVAL_TYPE_GLOBAL);
@@ -349,12 +385,14 @@ static char *call_result(TVScript *script, const char *expression) {
             JS_SetPropertyStr(context, envelope, "value", result);
         }
     }
-    // 首选循环安全序列化（__tvJsonSafe：WeakSet 断环 + BigInt 转字符串）；
-    // helper 不存在或自身失败时回退到 C 端 stringify。
+    // 安全序列化：__tvJsonSafe 做有界结构化复制后再 stringify，不会递归原对象。
+    // 注意：helper 已经尝试过却失败时，不能回退 C 端 stringify —— 同一份对象只会再炸一次栈。
     char *answer = NULL;
+    bool safe_attempted = false;
     JSValue global = JS_GetGlobalObject(context);
     JSValue safe_fn = JS_GetPropertyStr(context, global, "__tvJsonSafe");
     if (JS_IsFunction(context, safe_fn) > 0) {
+        safe_attempted = true;
         JSValue text = JS_Call(context, safe_fn, JS_UNDEFINED, 1, (JSValueConst *)&envelope);
         if (JS_IsException(text)) { JS_FreeValue(context, JS_GetException(context)); }
         else if (JS_IsString(text)) {
@@ -367,6 +405,10 @@ static char *call_result(TVScript *script, const char *expression) {
     JS_FreeValue(context, safe_fn);
     JS_FreeValue(context, global);
     if (answer) { JS_FreeValue(context, envelope); return answer; }
+    if (safe_attempted) {
+        JS_FreeValue(context, envelope);
+        return copy("{\"error\":\"script result could not be serialized safely\"}");
+    }
 
     JSValue replacer = JS_NewCFunction(context, json_bigint_replacer, "bigintReplacer", 2);
     JSValue json = JS_JSONStringify(context, envelope, replacer, JS_UNDEFINED);

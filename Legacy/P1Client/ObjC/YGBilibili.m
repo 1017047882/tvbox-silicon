@@ -460,9 +460,11 @@ static YGVideoItem *BiliVideo(id raw) {
         }
         NSString *cookie = [[YGBilibiliSigner shared] cookieWithAccount:@""];
         // 参数实测（2026-12）：`bvid=&aid=`（空 bvid）与裸 `aid=` 均被 B 站拒绝（-400）；
-        // `avid=` 或 `bvid=BV..` 可用。qn=64 匿名 html5 可得 720P MP4（qn=32 实际只给 360P）。
+        // `avid=` 或 `bvid=BV..` 可用。
+        // qn=64 虽能拿到 720P，但 A7/iPad mini 2 解码吃力且可能是 HEVC，真机黑屏/加载慢；
+        // 回退到真机验证出画面的 qn=32（360P/480P），流畅优先。
         NSString *api = [NSString stringWithFormat:
-            @"https://api.bilibili.com/x/player/playurl?avid=%lld&cid=%lld&qn=64&platform=html5&high_quality=1",
+            @"https://api.bilibili.com/x/player/playurl?avid=%lld&cid=%lld&qn=32&platform=html5&high_quality=1",
             aid, cid];
         NSDictionary *reply = [[YGBilibiliSigner shared] jsonWithURLString:api cookie:cookie error:NULL];
         // 业务码检查（此前缺失：风控 -352 等会被静默当作空数据）

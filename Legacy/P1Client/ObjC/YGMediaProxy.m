@@ -378,6 +378,9 @@ static const NSUInteger YGProxyMaxConns = 8; ///< 并发上限（1GB 设备红�
         [req setValue:forwardHeaders[k] forHTTPHeaderField:k];
     }
     if (rangeHeader.length) [req setValue:rangeHeader forHTTPHeaderField:@"Range"];
+    // 嗅探器注册的全局 NSURLProtocol 在嗅探窗口内会拦截所有 .mp4/.m3u8；
+    // 给代理上游请求打豁免标记，避免正在播放的媒体流被误判为嗅探候选而取消。
+    [NSURLProtocol setProperty:@YES forKey:@"YGMediaProxyRequest" inRequest:req];
 
     // 6. 流式转发
     YGProxyConnection *conn = [[YGProxyConnection alloc] init];
